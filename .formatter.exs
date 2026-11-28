@@ -1,4 +1,1 @@
-# Used by "mix format"
-[
-  inputs: ["{mix,.formatter}.exs", "{config,lib,test}/**/*.{ex,exs}"]
-]
+[inputs: ["mix.exs", "build_support/*.exs"], subdirectories: ["apps/*"]]

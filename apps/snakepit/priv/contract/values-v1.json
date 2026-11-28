@@ -1,0 +1,28 @@
+{
+  "valid": [
+    {"t":"null"},
+    {"t":"bool","v":true},
+    {"t":"float","v":1.25},
+    {"t":"int","v":"9007199254740993"},
+    {"t":"int","v":"-1"},
+    {"t":"text","v":"λ"},
+    {"t":"bytes","v":"AP8="},
+    {"t":"list","v":[]},
+    {"t":"map","v":{"t":{"t":"null"},"v":{"t":"list","v":[]}}},
+    {"t":"ext","ns":"python","version":1,"v":{"t":"list","v":[{"t":"int","v":"3"}]}},
+    {"t":"handle","route":{"authority":"host","pool":"default","epoch":"e","slot":"0","generation":"g"},"scope_id":"s","id":"h","kind":"object"}
+  ],
+  "invalid": [
+    {"t":"null","v":null},
+    {"t":"int","v":900},
+    {"t":"int","v":"01"},
+    {"t":"int","v":"-0"},
+    {"t":"bool","v":1},
+    {"t":"bytes","v":"!"},
+    {"t":"bytes","v":"Af=="},
+    {"t":"map","v":[]},
+    {"t":"ext","ns":"python","version":false,"v":{"t":"null"}},
+    {"t":"ext","ns":"","version":1,"v":{"t":"null"}},
+    {"t":"custom-eval","v":"inert"}
+  ]
+}

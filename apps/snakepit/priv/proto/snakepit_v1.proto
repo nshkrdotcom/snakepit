@@ -1,0 +1,132 @@
+syntax = "proto3";
+package snakepit.v1;
+
+// Normative envelope schema. Generated bindings are deliberately absent until
+// the pinned generator/runtime conformance gate runs. Language payloads use the
+// canonical tagged-json/1 codec owned by Snakepit, never arbitrary protobuf Any.
+service Guest {
+  // Host initiates one ordered, authenticated channel to one guest incarnation.
+  rpc Connect(stream Frame) returns (stream Frame);
+}
+
+message Route {
+  string authority = 1;
+  string pool = 2;
+  string epoch = 3;
+  string slot = 4;
+  string generation = 5;
+}
+
+message Frame {
+  Route route = 1;
+  oneof body {
+    Hello hello = 10;
+    Ready ready = 11;
+    Invoke invoke = 12;
+    Terminal terminal = 13;
+    Event event = 14;
+    Credit credit = 15;
+    CloseScope close_scope = 16;
+    ScopeClosed scope_closed = 17;
+    CallbackInvoke callback_invoke = 18;
+    CallbackResult callback_result = 19;
+  }
+}
+
+message Dialect {
+  string name = 1;
+  uint32 version = 2;
+}
+
+message Hello {
+  uint32 contract_version = 1;
+  string launch_token = 2; // identity, not the authentication credential
+  string codec = 3;       // exactly tagged-json/1 in the initial profile
+  uint32 max_frame_bytes = 4;
+  repeated Dialect dialects = 5;
+  repeated string required_capabilities = 6;
+  string environment_digest = 7;
+}
+
+message Ready {
+  uint32 contract_version = 1;
+  string launch_token = 2;
+  string codec = 3;
+  uint32 max_frame_bytes = 4;
+  repeated Dialect dialects = 5;
+  repeated string capabilities = 6;
+  string environment_digest = 7;
+  uint32 execution_slots = 8; // initial profile requires exactly one
+}
+
+message Invoke {
+  string request_id = 1;
+  string attempt_id = 2;
+  optional string scope_id = 3;
+  string dialect = 4;
+  uint32 dialect_version = 5;
+  string opcode = 6;
+  bytes value_json = 7;
+  uint64 remaining_budget_ms = 8; // receiving guest derives its own clock deadline
+  bool streaming = 9;
+}
+
+message Diagnostic {
+  string code = 1; // closed host mapping; unknown names stay strings
+  string message = 2;
+  bytes details_json = 3;
+}
+
+message Terminal {
+  string attempt_id = 1;
+  // A terminal asserts this handler has ceased and will emit no more events.
+  // It cannot assert rollback or cessation of effects delegated outside guest.
+  oneof result {
+    bytes value_json = 2;
+    Diagnostic guest_error = 3;
+  }
+  uint64 last_sequence = 4; // zero when no stream events were emitted
+}
+
+message Event {
+  string attempt_id = 1;
+  uint64 sequence = 2; // starts at one; contiguous; never wraps
+  bytes value_json = 3;
+}
+
+message Credit {
+  string attempt_id = 1;
+  uint64 through_sequence = 2; // cumulative application consumption acknowledgment
+  uint32 frames = 3;          // maximum outstanding events, not additive credit
+  uint64 bytes = 4;           // maximum outstanding encoded event payload bytes
+}
+
+message CloseScope {
+  string scope_id = 1;
+  string close_id = 2;
+}
+
+message ScopeClosed {
+  string scope_id = 1;
+  string close_id = 2;
+  // Ack only after all adapter resources/callback registrations for this exact
+  // scope have been dropped. No receipt-only success. An error retires guest.
+}
+
+message CallbackInvoke {
+  string scope_id = 1;
+  string attempt_id = 2;
+  string registration_id = 3;
+  string invocation_id = 4;
+  bytes value_json = 5;
+  uint64 remaining_budget_ms = 6;
+}
+
+message CallbackResult {
+  string attempt_id = 1;
+  string invocation_id = 2;
+  oneof result {
+    bytes value_json = 3;
+    Diagnostic error = 4;
+  }
+}

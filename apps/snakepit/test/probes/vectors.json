@@ -1,0 +1,18 @@
+[
+  {
+    "name": "map-key-tag-is-ordinary-user-data",
+    "opcode": "echo",
+    "payload": {"t":"map","v":{"t":{"t":"text","v":"handle"},"null":{"t":"null"},"bytes":{"t":"bytes","v":"AP8="},"label":{"t":"text","v":"λ"}}},
+    "status": "completed",
+    "value": {"t":"map","v":{"t":{"t":"text","v":"handle"},"null":{"t":"null"},"bytes":{"t":"bytes","v":"AP8="},"label":{"t":"text","v":"λ"}}}
+  },
+  {
+    "name": "exact-arithmetic-above-binary64-precision",
+    "opcode": "add",
+    "payload": {"t":"list","v":[{"t":"int","v":"9007199254740993"},{"t":"int","v":"8"}]},
+    "status": "completed",
+    "value": {"t":"int","v":"9007199254741001"}
+  },
+  {"name":"guest-error-is-completed","opcode":"raise","payload":{"t":"null"},"status":"completed","code":"guest_error"},
+  {"name":"unknown-dialect-version","opcode":"echo","version":2,"payload":{"t":"null"},"status":"rejected","code":"unsupported_operation"}
+]
