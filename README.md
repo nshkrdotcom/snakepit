@@ -83,7 +83,7 @@ mix docs
 - [Build and release commands](guides/build_and_release.md)
 - [Verification and implementation status](guides/verification.md)
 
-The guides here define the source skeleton contracts. The separate implementation-phase plan covers feature migration and deferred profiles.
+The [shared Snakepit & SnakeBridge architecture specification](https://github.com/nshkrdotcom/docs/tree/main/snake-v2-architecture) contains the cross-repository architecture, diagrams, decisions, requirements, and implementation-phase plan.
 
 ## License
 
