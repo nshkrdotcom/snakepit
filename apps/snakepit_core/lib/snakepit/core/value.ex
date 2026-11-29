@@ -1,0 +1,282 @@
+defmodule Snakepit.Core.Value.Bytes do
+  @moduledoc "Explicit opaque bytes, distinct from UTF-8 strings."
+  @enforce_keys [:data]
+  defstruct [:data]
+  @type t :: %__MODULE__{data: binary()}
+end
+
+defmodule Snakepit.Core.Value.Extension do
+  @moduledoc "Namespaced guest semantics around a recursively portable value."
+  @enforce_keys [:namespace, :name, :value]
+  defstruct [:namespace, :name, :value]
+  @type t :: %__MODULE__{namespace: binary(), name: binary(), value: Snakepit.Core.Value.t()}
+end
+
+defmodule Snakepit.Core.Value do
+  @moduledoc "Bounded portable values and a fully tagged wire representation; user maps are always data."
+  alias Snakepit.Core.{Contract, Error, Handle}
+  alias __MODULE__.{Bytes, Extension}
+
+  @type t ::
+          nil
+          | boolean()
+          | integer()
+          | float()
+          | binary()
+          | [t()]
+          | %{optional(binary()) => t()}
+          | Bytes.t()
+          | Extension.t()
+          | Handle.t()
+  @defaults [max_depth: 32, max_items: 10_000, max_bytes: 1_048_576]
+
+  def validate(value, opts \\ []) do
+    case walk(value, 0, {0, 0}, bounds(opts)) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  def encode(value, opts \\ []) do
+    with :ok <- validate(value, opts), do: {:ok, to_wire(value)}
+  end
+
+  def decode(wire, opts \\ []) do
+    limits = bounds(opts)
+
+    with {:ok, value, _} <- from_wire(wire, 0, {0, 0}, limits),
+         :ok <- validate(value, opts),
+         do: {:ok, value}
+  end
+
+  defp bounds(opts), do: Map.new(Keyword.merge(@defaults, opts))
+  defp invalid(message), do: {:error, Error.new(:invalid_value, message)}
+
+  defp charge(depth, {items, bytes}, extra, limits) do
+    cond do
+      depth > limits.max_depth -> invalid("Value exceeds nesting depth")
+      items + 1 > limits.max_items -> invalid("Value exceeds node count")
+      bytes + extra > limits.max_bytes -> invalid("Value exceeds byte budget")
+      true -> {:ok, {items + 1, bytes + extra}}
+    end
+  end
+
+  defp walk(nil, depth, state, limits), do: charge(depth, state, 0, limits)
+
+  defp walk(value, depth, state, limits) when is_boolean(value),
+    do: charge(depth, state, 1, limits)
+
+  defp walk(value, depth, state, limits) when is_integer(value),
+    do: charge(depth, state, byte_size(Integer.to_string(value)), limits)
+
+  defp walk(value, depth, state, limits) when is_float(value) do
+    if finite?(value),
+      do: charge(depth, state, 8, limits),
+      else: invalid("Only finite floats are portable")
+  end
+
+  defp walk(value, depth, state, limits) when is_binary(value) do
+    if String.valid?(value),
+      do: charge(depth, state, byte_size(value), limits),
+      else: invalid("Use Value.Bytes for non-UTF-8 data")
+  end
+
+  defp walk(%Bytes{data: data}, depth, state, limits) when is_binary(data),
+    do: charge(depth, state, byte_size(data), limits)
+
+  defp walk(%Extension{} = extension, depth, state, limits) do
+    if Contract.id?(extension.namespace) and Contract.id?(extension.name) do
+      with {:ok, next} <-
+             charge(
+               depth,
+               state,
+               byte_size(extension.namespace) + byte_size(extension.name),
+               limits
+             ),
+           do: walk(extension.value, depth + 1, next, limits)
+    else
+      invalid("Extension needs bounded namespace and name")
+    end
+  end
+
+  defp walk(%Handle{} = handle, depth, state, limits) do
+    with :ok <- Handle.validate(handle), do: walk(Handle.to_map(handle), depth, state, limits)
+  end
+
+  defp walk(%_{} = _value, _depth, _state, _limits),
+    do: invalid("Arbitrary structs are not portable values")
+
+  defp walk(value, depth, state, limits) when is_list(value) do
+    with {:ok, next} <- charge(depth, state, 0, limits) do
+      walk_list(value, depth + 1, next, limits)
+    end
+  end
+
+  defp walk(value, depth, state, limits) when is_map(value) do
+    with {:ok, next} <- charge(depth, state, 0, limits) do
+      Enum.reduce_while(value, {:ok, next}, fn {key, item}, {:ok, current} ->
+        result =
+          if is_binary(key) and String.valid?(key) do
+            with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
+                 do: walk(item, depth + 1, after_key, limits)
+          else
+            invalid("Neutral map keys must be UTF-8 strings")
+          end
+
+        case result do
+          {:ok, updated} -> {:cont, {:ok, updated}}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp walk(_, _, _, _), do: invalid("Value contains a nonportable term")
+  defp walk_list([], _depth, state, _limits), do: {:ok, state}
+
+  defp walk_list([head | tail], depth, state, limits) do
+    with {:ok, next} <- walk(head, depth, state, limits), do: walk_list(tail, depth, next, limits)
+  end
+
+  defp walk_list(_, _, _, _), do: invalid("Improper lists are not portable values")
+
+  defp finite?(value) do
+    <<_::1, exponent::11, _::52>> = <<value::float-64>>
+    exponent != 2047
+  end
+
+  defp to_wire(nil), do: %{"type" => "null"}
+  defp to_wire(value) when is_boolean(value), do: %{"type" => "boolean", "value" => value}
+
+  defp to_wire(value) when is_integer(value),
+    do: %{"type" => "integer", "value" => Integer.to_string(value)}
+
+  defp to_wire(value) when is_float(value), do: %{"type" => "float", "value" => value}
+  defp to_wire(value) when is_binary(value), do: %{"type" => "string", "value" => value}
+  defp to_wire(%Bytes{data: data}), do: %{"type" => "bytes", "value" => Base.encode64(data)}
+
+  defp to_wire(%Extension{} = value),
+    do: %{
+      "type" => "extension",
+      "namespace" => value.namespace,
+      "name" => value.name,
+      "value" => to_wire(value.value)
+    }
+
+  defp to_wire(%Handle{} = handle), do: %{"type" => "handle", "value" => Handle.to_map(handle)}
+
+  defp to_wire(value) when is_list(value),
+    do: %{"type" => "list", "value" => Enum.map(value, &to_wire/1)}
+
+  defp to_wire(value) when is_map(value),
+    do: %{
+      "type" => "map",
+      "value" =>
+        value
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.map(fn {key, item} -> [key, to_wire(item)] end)
+    }
+
+  defp from_wire(%{"type" => "null"}, depth, state, limits),
+    do: decoded(nil, depth, state, limits)
+
+  defp from_wire(%{"type" => "boolean", "value" => value}, depth, state, limits)
+       when is_boolean(value),
+       do: decoded(value, depth, state, limits)
+
+  defp from_wire(%{"type" => "string", "value" => value}, depth, state, limits)
+       when is_binary(value),
+       do: decoded(value, depth, state, limits)
+
+  defp from_wire(%{"type" => "float", "value" => value}, depth, state, limits)
+       when is_float(value),
+       do: decoded(value, depth, state, limits)
+
+  defp from_wire(%{"type" => "integer", "value" => value}, depth, state, limits)
+       when is_binary(value) do
+    with {:ok, _} <- charge(depth, state, byte_size(value), limits) do
+      if Regex.match?(~r/\A-?(0|[1-9][0-9]*)\z/, value),
+        do: decoded(String.to_integer(value), depth, state, limits),
+        else: invalid("Integer must be a canonical decimal string")
+    end
+  end
+
+  defp from_wire(%{"type" => "bytes", "value" => value}, depth, state, limits)
+       when is_binary(value) do
+    # Base64 adds at most one third plus padding; reject before allocating decoded bytes.
+    if byte_size(value) <= div(limits.max_bytes * 4, 3) + 4 do
+      case Base.decode64(value) do
+        {:ok, bytes} -> decoded(%Bytes{data: bytes}, depth, state, limits)
+        :error -> invalid("Bytes must be valid base64")
+      end
+    else
+      invalid("Encoded bytes exceed budget")
+    end
+  end
+
+  defp from_wire(%{"type" => "handle", "value" => map}, depth, state, limits) do
+    with {:ok, handle} <- Handle.from_map(map), do: decoded(handle, depth, state, limits)
+  end
+
+  defp from_wire(
+         %{"type" => "extension", "namespace" => namespace, "name" => name, "value" => child},
+         depth,
+         state,
+         limits
+       ) do
+    if Contract.id?(namespace) and Contract.id?(name) do
+      with {:ok, next} <- charge(depth, state, byte_size(namespace) + byte_size(name), limits),
+           {:ok, value, after_child} <- from_wire(child, depth + 1, next, limits),
+           do: {:ok, %Extension{namespace: namespace, name: name, value: value}, after_child}
+    else
+      invalid("Extension name is invalid")
+    end
+  end
+
+  defp from_wire(%{"type" => "list", "value" => values}, depth, state, limits)
+       when is_list(values) do
+    with {:ok, next} <- charge(depth, state, 0, limits) do
+      Enum.reduce_while(values, {:ok, [], next}, fn wire, {:ok, result, current} ->
+        case from_wire(wire, depth + 1, current, limits) do
+          {:ok, value, updated} -> {:cont, {:ok, [value | result], updated}}
+          error -> {:halt, error}
+        end
+      end)
+      |> reverse_list()
+    end
+  end
+
+  defp from_wire(%{"type" => "map", "value" => pairs}, depth, state, limits)
+       when is_list(pairs) do
+    with {:ok, next} <- charge(depth, state, 0, limits) do
+      Enum.reduce_while(pairs, {:ok, %{}, next}, fn
+        [key, wire], {:ok, result, current} when is_binary(key) ->
+          if Map.has_key?(result, key) or not String.valid?(key) do
+            {:halt, invalid("Duplicate or invalid map key")}
+          else
+            result_tuple =
+              with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
+                   {:ok, value, updated} <- from_wire(wire, depth + 1, after_key, limits),
+                   do: {:ok, Map.put(result, key, value), updated}
+
+            case result_tuple do
+              {:ok, _, _} = ok -> {:cont, ok}
+              error -> {:halt, error}
+            end
+          end
+
+        _, _ ->
+          {:halt, invalid("Map must contain string-key/value pairs")}
+      end)
+    end
+  end
+
+  defp from_wire(_, _, _, _), do: invalid("Unknown or malformed wire value")
+
+  defp decoded(value, depth, state, limits) do
+    with {:ok, updated} <- walk(value, depth, state, limits), do: {:ok, value, updated}
+  end
+
+  defp reverse_list({:ok, values, state}), do: {:ok, Enum.reverse(values), state}
+  defp reverse_list(error), do: error
+end

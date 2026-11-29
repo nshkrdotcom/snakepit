@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package snakepit.channel;
+
+// The body is the versioned, bounded JSON envelope documented in PROTOCOL.md.
+// The full protobuf message plus the five-byte gRPC prefix is bounded to 8 MiB.
+message Frame {
+  uint32 protocol = 1;
+  bytes body = 2;
+}
+
+service Endpoint {
+  rpc Hello(Frame) returns (Frame);
+  rpc Invoke(Frame) returns (Frame);
+  rpc Close(Frame) returns (Frame);
+  rpc Renew(Frame) returns (Frame);
+}

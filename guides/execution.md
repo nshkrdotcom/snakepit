@@ -1,0 +1,49 @@
+# Execution choices and settlement
+
+## One invocation, several selectors
+
+A request contains a neutral operation, request/attempt IDs, remaining budget, trace, and an optional scope. It is sent to a `Core.Target` through an injected `Core.Executor`. Generated and dynamic Bridge calls share this boundary.
+
+A direct worker target resolves an endpoint immediately. There is no implicit resource-scope allocation, pool, discovery scan, or scheduler for a copied-value call. The endpoint still serializes access to its guest incarnation: “direct” means bypassing pool selection, not bypassing ownership and safety checks. Serialization-free embedded execution is a different binding with different crash semantics and is not implemented by the gRPC profile.
+
+Several explicit endpoints use the same direct API. The host selects a target using its own actor, partitioning rule, or orchestration. A pool is not needed to make endpoints independently supervisable.
+
+A pool target selects from its configured worker targets. `max_active`, `max_queue`, and pure `policy` belong to that pool instance. `implementation` selects a different pool service at composition time. The initial pool uses round robin among members not reserved by that coordinator. An implementation replacement must satisfy `Core.Service`; a different selection policy satisfies `Pool.Policy`. Neither replacement changes Bridge lowering or the binding.
+
+## Final admission belongs to the endpoint
+
+An endpoint accepts one operation at a time and has no hidden direct-call queue. Busy, invalid ownership, stale reference, expired budget, invalid value, and unavailable capability are pre-dispatch refusals when they can be established before handing control to the binding.
+
+A pool reservation says only that **this pool** selected a member. A direct caller, another pool, or another selector can compete for that endpoint. The endpoint remains the final execution gate. The pool does not silently retry a busy endpoint on another worker; any such policy must be restricted to a proven non-dispatch response. No automatic retry exists in the initial implementation.
+
+The pool queue physically removes expired/cancelled entries. It does not retain tombstones. First-admissible selection lets a scoped call waiting for its worker coexist with work for an unrelated idle member; relative order for the same worker is preserved. Limits bound accepted jobs/tasks and payloads. They do not claim to bound a BEAM mailbox against arbitrary trusted-node senders. A host accepting untrusted external traffic must cap caller concurrency at its ingress. The network guest has its own RPC and frame bounds.
+
+## Scopes are endpoint-owned
+
+A copied result needs no scope. A live guest object needs an explicit scope opened by an owner process. The scope contains authority/epoch, worker/incarnation, scope/owner identity and generation. A pool derives affinity from those fields and its member list. It does not maintain a second authoritative affinity table.
+
+The original owner PID is carried as trusted **local execution metadata**, outside Request/Target/Trace/wire data. A pool forwards it through dispatch tasks. The endpoint monitors that owner. Passing a handle/context to another PID transfers no authority. The initial same-node implementation trusts its own application code; `caller:` is not an authentication boundary against malicious code running in the BEAM.
+
+Pool provenance in `Scope.pool` is informational. Restarting a pool drops its queued work and reservations but does not invalidate endpoint scopes. A scope can remain valid while temporarily unroutable because its endpoint is unavailable or removed from membership. Validity and reachability are different facts.
+
+## Settlement contract
+
+| Outcome | Evidence | What it does not promise |
+|---|---|---|
+| `rejected` | The operation was not dispatched for execution. | Another attempt with the same application intent was never made. |
+| `completed` | A matching terminal value or guest exception arrived. | External side effects can be rolled back, or returned handles remain alive forever. |
+| `unknown` | Execution may have occurred and the caller cannot establish the result. | That a worker was killed, that capacity was reclaimed, or that retry is safe. |
+
+The endpoint records possible dispatch before starting the effect. A binding can return stronger `:not_dispatched` evidence, but an arbitrary timeout/exception cannot. Request ID, attempt ID, and trace are retained on all three outcomes. Late/duplicate responses cannot produce a second settlement or turn an already returned `unknown` into a success.
+
+A pool may disappear after submitting to an endpoint. The endpoint can finish the attempt although the original caller receives `unknown` from the lost authority. The pool cannot reconstruct a response it never observed. Scope survival therefore does not imply durable result storage.
+
+## Cancellation and resource release
+
+A caller death or deadline before dispatch removes pending work. After possible dispatch, stopping a BEAM task or cancelling an RPC does not establish guest cessation. The endpoint quarantines uncertain execution. Owned policy additionally requests reclamation; attached policy closes/quarantines the session and requires a new incarnation or a separately designed quiescence capability. The initial implementation does not implement quiescent same-incarnation resumption.
+
+`open_scope` publishes a descriptor only after confirmed creation. Possible creation without a validated descriptor returns `:scope_open_unknown` with request/attempt/trace correlation; no handle is fabricated. `close_scope` and `release` use the same dispatch and outcome rules as invocation. A close is not acknowledged merely because local bookkeeping was deleted. Guest cleanup can run user finalizers, fail, or hang; failure leaves a bounded ownership obligation and uncertain execution rather than a fabricated “released” result.
+
+A durable job service, with stored acceptance/progress/results and resubmission semantics, is a different completion contract. A synchronous invocation or a local task handle does not implement it. Durable jobs are outside this initial profile.
+
+Sources: `0210_distributed_architecture_reset.md`; `snake20261128.zip::snake/historical_designs/03_snakepit_decomposition/snakepit_rearch/03_pool_layer.md`; `snake20261128.zip::snake/historical_designs/01_snakepit_next_gen/new_snakepit_arch/06_worker_job_queue_mode.md`; `snake20261127.zip::snakepit_bridge_slop_report/snakepit/06-findings.md`.

@@ -1,0 +1,9 @@
+**/_build/
+**/deps/
+**/doc/
+.blitz/
+.weld/
+__pycache__/
+*.pyc
+.venv/
+verification-runs/

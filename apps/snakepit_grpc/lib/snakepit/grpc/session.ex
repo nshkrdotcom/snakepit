@@ -1,0 +1,267 @@
+defmodule Snakepit.GRPC.Session do
+  @moduledoc """
+  One effect process owns an authenticated guest session and its channel.
+
+  It monitors the owning endpoint and renews the monotonic guest lease while
+  invocation tasks use the channel independently. Losing this process never
+  transfers a session to another owner; the guest's bounded lease still applies.
+  """
+  use GenServer
+  alias Snakepit.Channel.Endpoint.Stub
+  alias Snakepit.Core.Error
+  alias Snakepit.GRPC.{Codec, Config}
+
+  def start(owner, options) do
+    with {:ok, config} <- Config.validate(options) do
+      GenServer.start(__MODULE__, {owner, config}, timeout: 2 * config.connect_timeout_ms + 1000)
+    end
+  catch
+    :exit, _ -> {:error, Error.new(:connect_failed, "Channel session could not start")}
+  end
+
+  def hello(session), do: GenServer.call(session, :hello, 1000)
+  def checkout(session, timeout), do: GenServer.call(session, :checkout, timeout)
+  def lost(session), do: GenServer.cast(session, :lost)
+
+  def close(session) do
+    GenServer.call(session, :close, 7000)
+  catch
+    :exit, _ -> :ok
+  end
+
+  @impl true
+  def init({owner, config}) do
+    owner_monitor = Process.monitor(owner)
+    connect_deadline = now() + config.connect_timeout_ms
+
+    with {:ok, metadata} <- Config.credentials(config),
+         {:ok, channel} <- connect_ready(config, connect_deadline) do
+      body = %{
+        "client_id" => Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false),
+        "worker_id" => config.worker_id,
+        "session_ttl_ms" => config.session_ttl_ms,
+        "max_frame_bytes" => config.max_frame_bytes
+      }
+
+      result =
+        with {:ok, frame} <- Codec.frame(body, config.max_frame_bytes),
+             {:ok, reply, started} <- hello_ready(channel, frame, metadata, connect_deadline),
+             {:ok, decoded} <- Codec.unframe(reply, config.max_frame_bytes),
+             {:ok, hello, session_id} <-
+               Codec.hello(
+                 decoded,
+                 config.worker_id,
+                 config.session_ttl_ms,
+                 config.max_frame_bytes
+               ),
+             true <- now() < started + config.session_ttl_ms do
+          {:ok, hello, session_id, started}
+        end
+
+      case result do
+        {:ok, hello, session_id, started} ->
+          timer = Process.send_after(self(), :renew, div(config.session_ttl_ms, 3))
+
+          fence = %{
+            "worker_id" => hello.worker_id,
+            "incarnation_id" => hello.incarnation_id,
+            "session_id" => session_id
+          }
+
+          {:ok,
+           %{
+             owner_monitor: owner_monitor,
+             config: config,
+             channel: channel,
+             metadata: metadata,
+             hello: hello,
+             fence: fence,
+             expires_at: started + config.session_ttl_ms,
+             timer: timer,
+             lost: false
+           }}
+
+        _ ->
+          disconnect_channel(channel)
+          {:stop, Error.new(:handshake_failed, "Authenticated guest handshake failed")}
+      end
+    else
+      {:error, %Error{} = error} -> {:stop, error}
+      _ -> {:stop, Error.new(:connect_failed, "Could not establish the configured channel")}
+    end
+  end
+
+  @impl true
+  def handle_call(:hello, _from, state), do: {:reply, {:ok, state.hello}, state}
+
+  def handle_call(:checkout, _from, state) do
+    if not state.lost and now() < state.expires_at and
+         Config.transport_limit(state.config.max_frame_bytes) == :ok do
+      lease =
+        Map.take(state, [:channel, :metadata, :fence, :hello, :expires_at])
+        |> Map.put(:max_frame_bytes, state.config.max_frame_bytes)
+
+      {:reply, {:ok, lease}, state}
+    else
+      {:reply, {:error, Error.new(:session_lost, "Guest session is unavailable")}, lose(state)}
+    end
+  end
+
+  def handle_call(:close, _from, state) do
+    {:stop, :normal, :ok, close_state(state)}
+  end
+
+  @impl true
+  def handle_cast(:lost, state), do: {:noreply, lose(state)}
+
+  @impl true
+  def handle_info(:renew, %{lost: true} = state), do: {:noreply, state}
+
+  def handle_info(:renew, state) do
+    started = now()
+    timeout = min(min(div(state.config.session_ttl_ms, 3), 1000), state.expires_at - started)
+
+    result =
+      with true <- timeout > 0,
+           :ok <- Config.transport_limit(state.config.max_frame_bytes),
+           {:ok, frame} <- Codec.frame(state.fence, state.config.max_frame_bytes),
+           {:ok, reply} <- rpc(:renew, state.channel, frame, state.metadata, timeout),
+           {:ok, body} <- Codec.unframe(reply, state.config.max_frame_bytes),
+           :ok <- Codec.fence(body, state.fence),
+           true <- Codec.keys?(body, ~w(worker_id incarnation_id session_id lease_ms)),
+           true <- body["lease_ms"] === state.config.session_ttl_ms,
+           true <- now() < state.expires_at do
+        :ok
+      end
+
+    if result == :ok do
+      timer = Process.send_after(self(), :renew, div(state.config.session_ttl_ms, 3))
+      {:noreply, %{state | expires_at: started + state.config.session_ttl_ms, timer: timer}}
+    else
+      {:noreply, lose(state)}
+    end
+  end
+
+  def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{owner_monitor: monitor} = state),
+    do: {:stop, :normal, close_state(state)}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    close_state(state)
+    :ok
+  end
+
+  @impl true
+  def format_status(status), do: Map.put(status, :state, :redacted_channel_session)
+
+  def rpc(method, channel, frame, metadata, timeout) do
+    safe(fn ->
+      apply(Stub, method, [
+        channel,
+        frame,
+        [metadata: metadata, timeout: timeout, accepted_compressors: []]
+      ])
+    end)
+  end
+
+  defp connect_ready(config, deadline) do
+    remaining = deadline - now()
+
+    if remaining > 0 do
+      attempt = %{config | connect_timeout_ms: min(remaining, 1000)}
+
+      case safe(fn -> GRPC.Stub.connect(attempt.endpoint, Config.connect_options(attempt)) end) do
+        {:ok, channel} ->
+          {:ok, channel}
+
+        _ ->
+          pause(deadline)
+          connect_ready(config, deadline)
+      end
+    else
+      {:error,
+       Error.new(:connect_timeout, "Guest did not become ready within the connection budget")}
+    end
+  end
+
+  defp hello_ready(channel, frame, metadata, deadline) do
+    started = now()
+    remaining = deadline - started
+
+    if remaining > 0 do
+      case rpc(:hello, channel, frame, metadata, min(remaining, 1000)) do
+        {:ok, reply} ->
+          {:ok, reply, started}
+
+        {:error, %GRPC.RPCError{status: status}}
+        when status in [4, 14, :unavailable, :deadline_exceeded] ->
+          # This frame retains one claim nonce; a duplicate live Hello returns
+          # the same session. Authentication/conflict/fence failures are final.
+          pause(deadline)
+          hello_ready(channel, frame, metadata, deadline)
+
+        error ->
+          error
+      end
+    else
+      {:error, Error.new(:connect_timeout, "Guest handshake exceeded the connection budget")}
+    end
+  end
+
+  defp pause(deadline) do
+    remaining = deadline - now()
+    if remaining > 0, do: Process.sleep(min(50, remaining))
+  end
+
+  defp lose(%{lost: true} = state), do: state
+
+  defp lose(state) do
+    Process.cancel_timer(state.timer)
+    disconnect_channel(state.channel)
+    %{state | lost: true, channel: nil, metadata: %{}, timer: nil}
+  end
+
+  defp close_state(%{channel: nil} = state), do: state
+
+  defp close_state(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+
+    if not state.lost do
+      with {:ok, frame} <- Codec.frame(state.fence, state.config.max_frame_bytes) do
+        # A Close acknowledgment is not proof that arbitrary Python stopped or
+        # that finalizers completed. The server re-admits only after quiescence.
+        rpc(
+          :close,
+          state.channel,
+          frame,
+          state.metadata,
+          min(1000, div(state.config.session_ttl_ms, 3))
+        )
+      end
+    end
+
+    disconnect_channel(state.channel)
+    %{state | lost: true, channel: nil, metadata: %{}, timer: nil}
+  end
+
+  defp disconnect_channel(nil), do: :ok
+
+  defp disconnect_channel(channel) do
+    # grpc's disconnect uses a bounded GenServer.call (5 seconds). It closes
+    # this anonymous connection and never kills an operating-system process.
+    safe(fn -> GRPC.Stub.disconnect(channel) end)
+    :ok
+  end
+
+  defp safe(fun) do
+    fun.()
+  rescue
+    _ -> {:error, Error.new(:transport_error, "gRPC operation failed")}
+  catch
+    _, _ -> {:error, Error.new(:transport_error, "gRPC operation failed")}
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+end

@@ -1,0 +1,65 @@
+defmodule Snakepit.Core.Handle do
+  @moduledoc "Inert guest-resource reference. Possession alone never transfers scope ownership."
+  alias Snakepit.Core.{Contract, Scope}
+
+  @enforce_keys [
+    :authority_id,
+    :authority_epoch,
+    :worker_id,
+    :incarnation_id,
+    :scope_id,
+    :scope_generation,
+    :owner_id,
+    :id,
+    :kind
+  ]
+  defstruct @enforce_keys
+
+  @type t :: %__MODULE__{
+          authority_id: binary(),
+          authority_epoch: binary(),
+          worker_id: binary(),
+          incarnation_id: binary(),
+          scope_id: binary(),
+          scope_generation: non_neg_integer(),
+          owner_id: binary(),
+          id: binary(),
+          kind: binary()
+        }
+  @fields @enforce_keys
+
+  def validate(%__MODULE__{} = handle) do
+    if Contract.fields(handle, @fields -- [:scope_generation]) and
+         is_integer(handle.scope_generation) and
+         handle.scope_generation >= 0,
+       do: :ok,
+       else:
+         Contract.error(:invalid_handle, "Handle requires complete scope and incarnation fences")
+  end
+
+  def validate(_), do: Contract.error(:invalid_handle, "Expected a Handle")
+
+  def valid_for?(%__MODULE__{} = handle, %Scope{} = scope) do
+    handle.scope_id == scope.id and handle.scope_generation == scope.generation and
+      Enum.all?(
+        [:authority_id, :authority_epoch, :worker_id, :incarnation_id, :owner_id],
+        &(Map.get(handle, &1) == Map.get(scope, &1))
+      )
+  end
+
+  def valid_for?(_, _), do: false
+
+  def to_map(%__MODULE__{} = handle),
+    do: Map.new(@fields, &{Atom.to_string(&1), Map.get(handle, &1)})
+
+  def from_map(map) when is_map(map) do
+    handle = struct(__MODULE__, Map.new(@fields, &{&1, Map.get(map, Atom.to_string(&1))}))
+
+    case validate(handle) do
+      :ok -> {:ok, handle}
+      error -> error
+    end
+  end
+
+  def from_map(_), do: Contract.error(:invalid_handle, "Expected a handle map")
+end

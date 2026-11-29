@@ -1,0 +1,75 @@
+defmodule Snakepit do
+  @moduledoc """
+  Initial single-Elixir-authority composition. Targets are portable data; the local executor
+  resolves them. A local authority may manage a guest on any authenticated network endpoint.
+  Add `Snakepit.Runtime` to your supervision tree explicitly; application loading starts no workers.
+  """
+  alias Snakepit.Core.{Target, Trace}
+
+  def worker(id, opts \\ []), do: target({:worker, id}, opts)
+  def pool(id, opts \\ []), do: target({:pool, id}, opts)
+  def target(selector, opts \\ []) do
+    target = %Target{authority_id: Keyword.get(opts, :authority_id, "snakepit"),
+      selector: selector, node: Keyword.get(opts, :node, :local)}
+    case Target.validate(target) do
+      :ok -> target
+      {:error, error} -> raise ArgumentError, error.message
+    end
+  end
+
+  def trace(opts \\ []) do
+    %Trace{trace_id: Keyword.get_lazy(opts, :trace_id, fn -> id(16) end),
+      span_id: Keyword.get_lazy(opts, :span_id, fn -> id(8) end),
+      parent_span_id: Keyword.get(opts, :parent_span_id), metadata: Keyword.get(opts, :metadata, %{})}
+  end
+  defp id(bytes), do: :crypto.strong_rand_bytes(bytes) |> Base.encode16(case: :lower)
+
+  @doc "Start a previously unavailable configured worker; no invocation is replayed."
+  def start_worker(id), do: Supervisor.restart_child(Snakepit.Runtime.Children, {:worker, id})
+
+  @doc "Explicitly restart one worker authority (and its custody pair if owned), fencing old scopes."
+  def restart_worker(id) do
+    case Supervisor.terminate_child(Snakepit.Runtime.Children, {:worker, id}) do
+      :ok -> start_worker(id)
+      error -> error
+    end
+  end
+
+  @doc "Inspect a registered service or its bounded startup error. No credentials are returned."
+  def status(%Target{authority_id: authority, selector: {kind, id}} = target) do
+    case Snakepit.Executor.resolve(target) do
+      {:ok, pid, adapter} ->
+        try do
+          if function_exported?(adapter, :status, 1), do: adapter.status(pid),
+            else: %{eligibility: :unknown, error: Snakepit.Core.Error.new(:status_unsupported)}
+        catch
+          :exit, _ -> %{eligibility: :unavailable, error: Snakepit.Core.Error.new(:authority_lost)}
+        end
+      {:error, %{code: :target_unavailable} = error} ->
+        try do
+          unavailable = case Registry.meta(Snakepit.Registry, {:start_error, {authority, kind, id}}) do
+            {:ok, start_error} -> %{eligibility: :unavailable, error: start_error}
+            :error -> %{eligibility: :unavailable, error: error}
+          end
+          case {kind, Registry.lookup(Snakepit.Registry, {authority, :custodian, id})} do
+            {:worker, [{pid, Snakepit.Worker.Lifecycle}]} ->
+              # Raw provider/start exceptions may contain credentials or unbounded terms.
+              custody = Snakepit.Worker.Lifecycle.status(pid)
+              Map.put(unavailable, :custody, Map.take(custody, [:phase, :capacity_owned, :identity]))
+            _ -> unavailable
+          end
+        rescue
+          ArgumentError -> %{eligibility: :unavailable, error: error}
+        catch
+          :exit, _ -> %{eligibility: :unavailable, error: error}
+        end
+      {:error, error} -> %{eligibility: :unavailable, error: error}
+    end
+  end
+
+  defdelegate invoke(target, request), to: Snakepit.Executor
+  defdelegate invoke(target, request, opts), to: Snakepit.Executor
+  defdelegate open_scope(target, owner_id, opts), to: Snakepit.Executor
+  defdelegate close_scope(target, scope, opts), to: Snakepit.Executor
+  defdelegate release(target, scope, handles, opts), to: Snakepit.Executor
+end

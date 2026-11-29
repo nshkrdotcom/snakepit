@@ -1,0 +1,15 @@
+defmodule Snakepit.MixProject do
+  use Mix.Project
+  def project do
+    [app: :snakepit, version: "1.0.0", elixir: "~> 1.18",
+     deps: [
+       {:snakepit_core, path: "../snakepit_core"},
+       {:snakepit_worker, path: "../snakepit_worker"},
+       {:snakepit_grpc, path: "../snakepit_grpc"},
+       {:snakepit_pool, path: "../snakepit_pool"},
+       {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
+     ], docs: [main: "readme", extras: ["../../README.md" | Path.wildcard("../../guides/*.md")]]]
+  end
+  # Application loading is inert. The host explicitly adds Snakepit.Runtime to its own tree.
+  def application, do: [extra_applications: [:logger, :crypto]]
+end

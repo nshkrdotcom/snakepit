@@ -1,0 +1,32 @@
+Mix.start()
+
+expected = [
+  snakepit_core: [],
+  snakepit_worker: [:snakepit_core],
+  snakepit_grpc: [:snakepit_core],
+  snakepit_pool: [:snakepit_core],
+  snakepit: [:snakepit_core, :snakepit_worker, :snakepit_grpc, :snakepit_pool]
+]
+
+for {app, required} <- expected do
+  Mix.Project.in_project(app, Path.join([__DIR__, "..", "apps", Atom.to_string(app)]), fn _ ->
+    config = Mix.Project.config()
+    unless config[:app] == app, do: raise("Wrong source app for #{app}")
+    deps = Keyword.get(config, :deps, [])
+    names = Enum.map(deps, &elem(&1, 0))
+    internal = Enum.filter(names, &String.starts_with?(Atom.to_string(&1), "snakepit"))
+
+    unless Enum.sort(internal) == Enum.sort(required),
+      do: raise("Wrong internal dependencies for #{app}: #{inspect(internal)}")
+
+    if app in [:snakepit_core, :snakepit_pool, :snakepit_worker] do
+      unless Enum.sort(names) == Enum.sort(required),
+        do: raise("Unexpected external dependency in independent component #{app}")
+    end
+
+    unless Enum.all?([:blitz, :weld], &(&1 not in names)),
+      do: raise("Tooling dependency entered #{app}")
+  end)
+end
+
+IO.puts("Native Mix source dependency boundaries match the five-project composition.")
