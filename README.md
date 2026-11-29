@@ -1,4 +1,13 @@
+<div align="center">
+  <img src="assets/snakepit-logo.svg" alt="Snakepit Logo" width="200" height="200">
+</div>
+
 # Snakepit
+
+[![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
+[![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/snakepit)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Elixir](https://img.shields.io/badge/Elixir-1.18%2B-purple.svg)](https://elixir-lang.org)
 
 Composable foreign execution for Elixir: call a standalone worker, manage several workers yourself, or select a pool. The initial communication binding is gRPC and supports local and networked guests. Python's calling conventions and guest implementation live in SnakeBridge.
 
@@ -73,3 +82,7 @@ mix docs
 - [Verification and implementation status](guides/verification.md)
 
 The companion `architecture/` docset explains cross-repository decisions and requirement dispositions. The guides here are authoritative for this repository's semantics; they are not copied implementation plans.
+
+## License
+
+MIT License - see [LICENSE](LICENSE) for details.
