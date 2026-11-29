@@ -46,4 +46,13 @@ A caller death or deadline before dispatch removes pending work. After possible 
 
 A durable job service, with stored acceptance/progress/results and resubmission semantics, is a different completion contract. A synchronous invocation or a local task handle does not implement it. Durable jobs are outside this initial profile.
 
+
+## Eligibility, safe reselection and drain
+
+`Endpoint.describe/1` gives a point-in-time description. `subscribe/2` returns token, source PID and initial structural snapshot; `unsubscribe/2` removes it. The Executor resolves targets with explicit local options and provides optional corresponding observation callbacks. Snapshots carry authority, epoch, worker, incarnation, session and observed sequence; the pool monitors the source and resubscribes when absent/replaced. Structural notifications do not broadcast transient busy changes. Requirements are bounded neutral conjunctions (including optional approved worker/session fences), not remote authorization. Pool filters candidates; Endpoint checks suitability and negotiated namespace support atomically before dispatch. Existing custom executors can omit observation ports for direct execution or no-requirement pool selection.
+
+Only unscoped invocation with a matching proven pre-dispatch rejection in the bounded retryable vocabulary may reselect an untried member within the original deadline. Scope creation, scoped calls, completed and unknown outcomes never reselect. A pool may exclude a member from new selection without removing scope cleanup routing (`Pool.exclude_member/2`). `Endpoint.drain/2` refuses new scope/unscoped admission; `:wait` permits existing scoped work and cleanup, `:close_scopes` initiates closure, `:invalidate` disruptively revokes local access. A drain deadline does not establish guest cessation or containment reclamation.
+
+A healthy pre-dispatch close rejection preserves a live scope. Post-dispatch cleanup failure or uncertainty quarantines the incarnation. Session loss invalidates local access and reports bounded unresolved cleanup rather than inventing a remote cleanup acknowledgement.
+
 Sources: `0210_distributed_architecture_reset.md`; `snake20261128.zip::snake/historical_designs/03_snakepit_decomposition/snakepit_rearch/03_pool_layer.md`; `snake20261128.zip::snake/historical_designs/01_snakepit_next_gen/new_snakepit_arch/06_worker_job_queue_mode.md`; `snake20261127.zip::snakepit_bridge_slop_report/snakepit/06-findings.md`.

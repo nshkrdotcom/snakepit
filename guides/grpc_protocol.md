@@ -167,3 +167,7 @@ Primary library references: [gRPC 1.1.0 connection options](https://hex.pm/packa
 [protobuf generation](https://protobuf.hexdocs.pm/readme.html),
 [Jason ordered objects](https://jason.hexdocs.pm/Jason.OrderedObject.html), and
 [Python gRPC server API](https://grpc.github.io/grpc/python/grpc.html).
+
+## Local binding contract versus the wire
+
+The existing envelope and protocol version establish worker/incarnation/session identity. The local Binding exposes these via hello and sends `{:snakepit_binding_event, binding_ref, {:session_lost, fence}}`. This reference is local-only. Endpoint accepts only the current binding fence. Host-local `Request.requirements` is deliberately not serialized; a remote client is still subject to guest-side authentication, operation authorization and resource checks. Structural capability facts are carried in the existing bounded tagged capabilities map, with schema `snakepit.capabilities/1` and exact versioned namespaces. No new RPC or protobuf field is introduced.

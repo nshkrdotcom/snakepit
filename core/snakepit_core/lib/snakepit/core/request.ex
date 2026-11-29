@@ -1,8 +1,16 @@
 defmodule Snakepit.Core.Request do
   @moduledoc "One invocation attempt. Budget is a remaining duration, never an absolute clock reading."
-  alias Snakepit.Core.{Contract, Operation, Scope, Trace}
+  alias Snakepit.Core.{Contract, Operation, Requirements, Scope, Trace}
   @enforce_keys [:request_id, :attempt_id, :operation, :budget_ms, :trace]
-  defstruct [:request_id, :attempt_id, :operation, :budget_ms, :trace, scope: nil]
+  defstruct [
+    :request_id,
+    :attempt_id,
+    :operation,
+    :budget_ms,
+    :trace,
+    scope: nil,
+    requirements: nil
+  ]
 
   @type t :: %__MODULE__{
           request_id: binary(),
@@ -10,7 +18,8 @@ defmodule Snakepit.Core.Request do
           operation: Operation.t(),
           budget_ms: pos_integer(),
           trace: Trace.t(),
-          scope: Scope.t() | nil
+          scope: Scope.t() | nil,
+          requirements: Requirements.t() | nil
         }
 
   def validate(%__MODULE__{} = request) do
@@ -19,6 +28,7 @@ defmodule Snakepit.Core.Request do
       with :ok <- Operation.validate(request.operation),
            :ok <- Trace.validate(request.trace),
            :ok <- validate_scope(request.scope),
+           :ok <- Requirements.validate(request.requirements),
            do: :ok
     else
       Contract.error(:invalid_request, "Request needs identity and a positive remaining budget")

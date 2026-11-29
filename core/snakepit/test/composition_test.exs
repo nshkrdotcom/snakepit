@@ -103,7 +103,7 @@ defmodule Snakepit.CompositionTest do
       lifecycle_stores: [[id: "retained", provider: RecoveryStore,
         provider_options: [observer: self()]]]})
     assert_receive :reconciled_retained_store
-    assert Supervisor.which_children(Snakepit.Runtime.Children) == []
+    assert Supervisor.which_children({:via, Registry, {Snakepit.Registry, :runtime_children}}) == []
   end
 
   test "status never substitutes a local startup error for unsupported owner placement" do

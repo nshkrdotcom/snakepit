@@ -41,4 +41,9 @@ The complete encoded response is bounded before newly exported handles are commi
 
 The concrete channel is unary invocation plus explicit control operations and pull cursors. It does not advertise push streaming, host callbacks, same-incarnation resume, shared-memory transfer, or durable jobs. Those capabilities require their own demand, authority, lifetime and failure contracts; adding a flag is insufficient. Core's target/value/outcome vocabulary remains reusable when another binding earns such a profile.
 
+
+## Fenced session loss and capability facts
+
+Local Binding hello exposes the already validated session ID, protocol version, local binding reference and event source. Session loss sends a fenced local event to the Endpoint and is also detected on matching guest session-loss refusal. Old events cannot affect a replacement binding. Session loss changes eligibility immediately, without fabricating cleanup, cessation or an active attempt's settlement. The neutral capability schema uses exact versioned operation identifiers; language-specific feature data stays namespaced. No protobuf service or frame change is required for host-local requirements.
+
 Sources: `0200_architecture_requirements.md`; `snake20261128.zip::snake/historical_designs/01_snakepit_next_gen/new_snakepit_arch/07_language_agnostic_protocol.md`; `snake20261128.zip::snake/historical_designs/06_alternative_runtimes_and_distribution/ferrousbridge/02_a_transport_behaviour_design.md`. Current library constraints and primary references are recorded in the component guide.

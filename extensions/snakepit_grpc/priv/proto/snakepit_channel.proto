@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package snakepit.channel;
 
-// The body is the versioned, bounded JSON envelope documented in PROTOCOL.md.
+// The body is the versioned, bounded JSON envelope documented in guides/grpc_protocol.md.
 // The full protobuf message plus the five-byte gRPC prefix is bounded to 8 MiB.
 message Frame {
   uint32 protocol = 1;

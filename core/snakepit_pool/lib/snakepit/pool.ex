@@ -6,7 +6,8 @@ defmodule Snakepit.Pool do
   """
   use GenServer
   @behaviour Snakepit.Core.Service
-  alias Snakepit.Core.{Error, Operation, Outcome, Request, Scope, Trace}
+  alias Snakepit.Pool.Observation
+  alias Snakepit.Core.{Eligibility, Error, Operation, Outcome, Request, Scope, Trace}
   alias Snakepit.Pool.Model
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -19,6 +20,7 @@ defmodule Snakepit.Pool do
   def close_scope(server, scope, opts \\ []), do: call(server, {:close_scope, scope}, opts)
   @impl Snakepit.Core.Service
   def release(server, scope, handles, opts \\ []), do: call(server, {:release, scope, handles}, opts)
+  def exclude_member(server, target), do: GenServer.call(server, {:exclude_member, target})
   def status(server), do: GenServer.call(server, :status)
 
   defp call(server, command, opts) do
@@ -31,11 +33,49 @@ defmodule Snakepit.Pool do
     # This private supervisor is linked to the coordinator. Loss of the coordinator cancels
     # only its local dispatch tasks. Endpoint timers and original-owner monitors remain authoritative.
     {:ok, tasks} = Task.Supervisor.start_link()
-    {:ok, %{model: Model.new(Keyword.fetch!(opts, :workers), opts),
-      executor: Keyword.fetch!(opts, :executor), tasks: tasks, jobs: %{}, task_refs: %{}}}
+    executor = Keyword.fetch!(opts, :executor)
+    observe? = Code.ensure_loaded?(executor) and function_exported?(executor, :subscribe, 3)
+    state = %{model: Model.new(Keyword.fetch!(opts, :workers), Keyword.put(opts, :observe?, observe?)),
+      executor: executor, executor_options: Keyword.get(opts, :executor_options, []),
+      telemetry_sink: Keyword.get(opts, :telemetry_sink), subscriptions: %{}, resubscribe_timer: nil, tasks: tasks, jobs: %{}, task_refs: %{}}
+    {:ok, state, {:continue, :subscribe}}
   end
 
   @impl true
+  def handle_continue(:subscribe, state), do: {:noreply, subscribe_missing(state)}
+
+  defp subscribe_missing(%{model: %{observe?: false}} = state), do: state
+  defp subscribe_missing(state) do
+    next = Enum.reduce(state.model.workers, state, fn target, acc ->
+      key = Model.key(target)
+      if Map.has_key?(acc.subscriptions, key) do
+        acc
+      else
+        case acc.executor.subscribe(target, self(), acc.executor_options) do
+          {:ok, token, pid, %Eligibility{} = snapshot} when is_pid(pid) and is_reference(token) ->
+            if {snapshot.authority_id, snapshot.worker_id} != Model.identity(target) do
+              if function_exported?(acc.executor, :unsubscribe, 3), do: acc.executor.unsubscribe(target, token, acc.executor_options)
+              acc
+            else
+            %{acc | subscriptions: Map.put(acc.subscriptions, key, %{token: token, monitor: Process.monitor(pid), target: target}),
+              model: Model.update_eligibility(acc.model, target, snapshot)}
+            end
+          _ -> acc
+        end
+      end
+    end)
+    next = if map_size(next.subscriptions) < length(next.model.workers), do: schedule_resubscribe(next), else: next
+    dispatch_ready(next)
+  end
+
+  @impl true
+  def handle_call({:exclude_member, target}, _, state) do
+    if target in state.model.workers do
+      {:reply, :ok, dispatch_ready(%{state | model: Model.exclude_member(state.model, target)})}
+    else
+      {:reply, {:error, Error.new(:target_unavailable)}, state}
+    end
+  end
   def handle_call(:status, _, state) do
     {:reply, %{active: map_size(state.model.active), queued: length(state.model.queue),
       max_active: state.model.max_active, max_queue: state.model.max_queue}, state}
@@ -59,7 +99,7 @@ defmodule Snakepit.Pool do
 
   defp admit(command, request, opts, from, state) do
     id = make_ref()
-    case Model.offer(state.model, id, request.scope) do
+    case Model.offer(state.model, id, request.scope, request.requirements) do
       {:error, code, _} -> {:reply, rejection(command, request, Error.new(code)), state}
       selection ->
         {:ok, model, target} = case selection do
@@ -69,7 +109,7 @@ defmodule Snakepit.Pool do
         caller = Keyword.fetch!(opts, :caller)
         job = %{command: command, request: request, opts: opts, from: from,
           owner: Process.monitor(caller), timer: Process.send_after(self(), {:deadline, id}, request.budget_ms),
-          deadline: System.monotonic_time(:millisecond) + request.budget_ms, task: nil, target: nil}
+          deadline: System.monotonic_time(:millisecond) + request.budget_ms, task: nil, target: nil, tried: MapSet.new()}
         next = %{state | model: model, jobs: Map.put(state.jobs, id, job)}
         {:noreply, if(is_nil(target), do: next, else: dispatch(next, id, target))}
     end
@@ -78,12 +118,13 @@ defmodule Snakepit.Pool do
   defp dispatch(state, id, target) do
     job = Map.fetch!(state.jobs, id)
     executor = state.executor
+    local_options = state.executor_options
     task = Task.Supervisor.async_nolink(state.tasks, fn ->
       remaining = max(0, job.deadline - System.monotonic_time(:millisecond))
       if remaining == 0 do
         rejection(job.command, job.request, Error.new(:deadline))
       else
-        opts = job.opts |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
+        opts = Keyword.merge(job.opts, local_options) |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
           |> Keyword.put(:request_id, job.request.request_id) |> Keyword.put(:attempt_id, job.request.attempt_id)
         case job.command do
           {:invoke, _request} -> executor.invoke(target, %{job.request | budget_ms: remaining}, opts)
@@ -93,7 +134,7 @@ defmodule Snakepit.Pool do
         end
       end
     end)
-    %{state | jobs: Map.put(state.jobs, id, %{job | task: task, target: target}),
+    %{state | jobs: Map.put(state.jobs, id, %{job | task: task, target: target, tried: MapSet.put(job.tried, Model.key(target))}),
       task_refs: Map.put(state.task_refs, task.ref, id)}
   end
 
@@ -104,11 +145,23 @@ defmodule Snakepit.Pool do
         job = Map.fetch!(state.jobs, id)
         Process.demonitor(ref, [:flush])
         result = validate_result(job, result)
-        {:noreply, finish(state, id, result)}
+        {:noreply, maybe_reselect(state, id, result)}
       :error -> {:noreply, state}
     end
   end
 
+  def handle_info({:snakepit_eligibility, token, %Eligibility{} = snapshot}, state) do
+    case Enum.find_value(state.subscriptions, fn {_key, sub} -> if sub.token == token, do: sub.target end) do
+      nil -> {:noreply, state}
+      target ->
+        old = Map.get(state.model.eligibility, Model.key(target))
+        valid = {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) and
+          (is_nil(old) or old.authority_epoch != snapshot.authority_epoch or snapshot.observed_seq > old.observed_seq)
+        if valid, do: {:noreply, dispatch_ready(%{state | model: Model.update_eligibility(state.model, target, snapshot)})},
+          else: {:noreply, state}
+    end
+  end
+  def handle_info(:resubscribe, state), do: {:noreply, subscribe_missing(%{state | resubscribe_timer: nil})}
   def handle_info({:deadline, id}, state) do
     case Map.fetch(state.jobs, id) do
       {:ok, job} ->
@@ -126,12 +179,43 @@ defmodule Snakepit.Pool do
         job = Map.fetch!(state.jobs, id)
         {:noreply, finish(state, id, uncertainty(job.command, job.request, :executor_lost))}
       :error ->
+        state = case Enum.find(state.subscriptions, fn {_key, sub} -> sub.monitor == ref end) do
+          {key, sub} ->
+            schedule_resubscribe(%{state | subscriptions: Map.delete(state.subscriptions, key), model: Model.update_eligibility(state.model, sub.target, nil)})
+          nil -> state
+        end
         ids = for {id, job} <- state.jobs, job.owner == ref, do: id
         next = Enum.reduce(ids, state, fn id, acc -> finish(acc, id, :owner_gone) end)
         {:noreply, next}
     end
   end
   def handle_info(_, state), do: {:noreply, state}
+
+  defp schedule_resubscribe(%{resubscribe_timer: nil} = state),
+    do: %{state | resubscribe_timer: Process.send_after(self(), :resubscribe, 500)}
+  defp schedule_resubscribe(state), do: state
+
+  defp dispatch_ready(state) do
+    {model, dispatches} = Model.refresh(state.model)
+    Enum.reduce(dispatches, %{state | model: model}, fn {id, target}, acc -> dispatch(acc, id, target) end)
+  end
+
+  defp maybe_reselect(state, id, %Outcome{status: :rejected, error: %{code: code}} = result) do
+    job = Map.fetch!(state.jobs, id)
+    if match?({:invoke, _}, job.command) and is_nil(job.request.scope) and
+         to_string(code) in ~w(busy worker_busy draining quarantined target_unavailable session_lost) and
+         job.deadline > System.monotonic_time(:millisecond) and Process.alive?(Keyword.fetch!(job.opts, :caller)) do
+      case Model.reselect(state.model, id, job.request.requirements, job.tried) do
+        {:ok, model, target} ->
+          next = %{state | model: model, task_refs: Map.delete(state.task_refs, job.task.ref)}
+          dispatch(next, id, target)
+        :busy -> finish(state, id, result)
+      end
+    else
+      finish(state, id, result)
+    end
+  end
+  defp maybe_reselect(state, id, result), do: finish(state, id, result)
 
   defp finish(state, id, result) do
     {job, jobs} = Map.pop(state.jobs, id)
@@ -149,6 +233,7 @@ defmodule Snakepit.Pool do
     else
       result
     end
+    Observation.emit(state.telemetry_sink, [:snakepit, :pool, :settlement], %{}, %{request_id: job.request.request_id})
     GenServer.reply(job.from, result)
     refs = if job.task, do: Map.delete(state.task_refs, job.task.ref), else: state.task_refs
     {model, dispatches} = Model.finish(state.model, id)
@@ -189,6 +274,7 @@ defmodule Snakepit.Pool do
     %Request{request_id: Keyword.get_lazy(opts, :request_id, &id/0),
       attempt_id: Keyword.get_lazy(opts, :attempt_id, &id/0), trace: trace,
       budget_ms: Keyword.get(opts, :budget_ms, 5_000), scope: scope,
+      requirements: if(match?({:open_scope, _}, command), do: Keyword.get(opts, :requirements), else: nil),
       operation: %Operation{namespace: "snakepit.resource", name: command |> elem(0) |> Atom.to_string(), payload: %{}}}
   end
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)

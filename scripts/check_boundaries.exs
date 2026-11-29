@@ -11,6 +11,7 @@ expected = [
 for {app, required} <- expected do
   group = if app == :snakepit_grpc, do: "extensions", else: "core"
   path = Path.join([__DIR__, "..", group, Atom.to_string(app)])
+
   Mix.Project.in_project(app, path, fn _ ->
     config = Mix.Project.config()
     unless config[:app] == app, do: raise("Wrong source app for #{app}")

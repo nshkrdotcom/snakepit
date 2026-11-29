@@ -45,4 +45,9 @@ Core structs may contain immutable state. A reducer accepts old state and an exp
 
 `Attempt` distinguishes a call admitted but not sent from one possibly dispatched. It does not decide worker retirement. `Value` validates and encodes neutral values with explicit bounds and unambiguous tags. Python tuple/dictionary/object meaning stays in Bridge.
 
+
+## Structural eligibility and configuration
+
+Core also declares pure `Requirements` and `Eligibility` data and optional observation ports. The Worker publishes structural facts, not reservations; the Pool filters candidates and maintains its own bounded reservation accounting. Endpoint performs authoritative admission again. Composition owns restart-stable Runtime references and explicit topology configuration. Worker and Pool have dependency-free synchronous observation sink hooks; composition declares Telemetry directly. No application-wide project OS environment variables configure these mechanisms.
+
 Sources: `0220_mix_composition_and_rebuild_spec.md`; `snake20261127.zip::snakepit_bridge_slop_report/0005_what_about_weld.md`; `snake20261127.zip::snakepit_bridge_slop_report/0006_why_decompose.md`; `snake20261128.zip::snake/historical_designs/06_alternative_runtimes_and_distribution/ferrousbridge/01_c_snakebridge_dependency_analysis.md`.

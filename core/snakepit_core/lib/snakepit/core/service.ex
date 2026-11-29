@@ -13,4 +13,9 @@ defmodule Snakepit.Core.Service do
               {:ok, Scope.t()} | {:error, Error.t()}
   @callback close_scope(local_handle(), Scope.t(), keyword()) :: Outcome.t()
   @callback release(local_handle(), Scope.t(), [Handle.t()], keyword()) :: Outcome.t()
+  @callback describe(local_handle()) :: {:ok, Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
+  @callback subscribe(local_handle(), pid()) ::
+              {:ok, reference(), pid(), Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
+  @callback unsubscribe(local_handle(), reference()) :: :ok
+  @optional_callbacks describe: 1, subscribe: 2, unsubscribe: 2
 end

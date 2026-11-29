@@ -1,6 +1,6 @@
 defmodule ProjectionCheck do
   @internal ~w(snakepit_core snakepit_worker snakepit_grpc snakepit_pool
-               snakebridge_runtime snakebridge_compiler blitz weld)a
+               snakebridge_runtime snakebridge_compiler snakebridge_env snakebridge_observer blitz weld)a
 
   def run([name, path]) when name in ["snakepit", "snakebridge"] do
     root = Path.expand(path)

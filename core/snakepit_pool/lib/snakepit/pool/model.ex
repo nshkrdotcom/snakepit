@@ -34,8 +34,8 @@ defmodule Snakepit.Pool.Model do
   Active reservations are this coordinator's accounting; endpoint eligibility is a separate fact.
   Scopes carry endpoint identity, so restarting a pool needs no resource-affinity reconstruction.
   """
-  alias Snakepit.Core.{Scope, Target}
-  defstruct [:workers, :max_active, :max_queue, :policy, cursor: 0, queue: [], active: %{}]
+  alias Snakepit.Core.{Eligibility, Requirements, Scope, Target}
+  defstruct [:workers, :max_active, :max_queue, :policy, cursor: 0, queue: [], active: %{}, eligibility: %{}, observe?: false, excluded_members: MapSet.new()]
 
   def new(workers, opts) when is_list(workers) and workers != [] do
     max_active = Keyword.get(opts, :max_active, length(workers))
@@ -49,7 +49,7 @@ defmodule Snakepit.Pool.Model do
     unless length(Enum.uniq_by(workers, &identity/1)) == length(workers),
       do: raise(ArgumentError, "pool member authority/worker identities must be unique")
     %__MODULE__{workers: workers, max_active: max_active, max_queue: max_queue,
-      policy: Keyword.get(opts, :policy, Snakepit.Pool.RoundRobin)}
+      policy: Keyword.get(opts, :policy, Snakepit.Pool.RoundRobin), observe?: Keyword.get(opts, :observe?, false)}
   end
 
   def key(%Target{} = t), do: {t.authority_id, t.selector, t.node}
@@ -57,7 +57,7 @@ defmodule Snakepit.Pool.Model do
   def hint(nil), do: nil
   def hint(%Scope{authority_id: authority, worker_id: id}), do: {authority, id}
 
-  def offer(state, id, scope) do
+  def offer(state, id, scope, requirements \\ nil, excluded \\ MapSet.new()) do
     affinity = hint(scope)
     cond do
       affinity != nil and not Enum.any?(state.workers, &(identity(&1) == affinity)) ->
@@ -65,25 +65,30 @@ defmodule Snakepit.Pool.Model do
       true ->
         # finish/2 drains every earlier admissible job. Remaining queued jobs are
         # blocked by capacity or affinity, so they must not hold an unrelated idle member.
-        case reserve(state, id, affinity) do
+        case reserve(state, id, affinity, requirements, excluded) do
           {:ok, next, target} -> {:dispatch, next, target}
-          :busy -> enqueue(state, id, affinity)
+          :busy -> enqueue(state, id, affinity, requirements, excluded)
         end
     end
   end
 
-  defp enqueue(state, id, affinity) do
+  defp enqueue(state, id, affinity, requirements, excluded) do
     if length(state.queue) < state.max_queue,
-      do: {:queued, %{state | queue: state.queue ++ [{id, affinity}]}},
+      do: {:queued, %{state | queue: state.queue ++ [{id, affinity, requirements, excluded}]}},
       else: {:error, :queue_full, state}
   end
 
-  defp reserve(state, id, affinity) when map_size(state.active) < state.max_active do
+  defp reserve(state, id, affinity, requirements, excluded) when map_size(state.active) < state.max_active do
     busy = state.active |> Map.values() |> Enum.map(&key/1) |> MapSet.new()
-    case state.policy.select(state.workers, busy, affinity, state.cursor) do
+    candidates = Enum.filter(state.workers, fn target ->
+      not MapSet.member?(excluded, key(target)) and
+        (not is_nil(affinity) or (not MapSet.member?(state.excluded_members, key(target)) and suitable?(state, target, requirements)))
+    end)
+    selection = if candidates == [], do: :busy, else: state.policy.select(candidates, busy, affinity, state.cursor)
+    case selection do
       {:ok, target, cursor} ->
         # The shell may choose another policy, but it may not invent a member or reuse a reservation.
-        if target in state.workers and not MapSet.member?(busy, key(target)) and
+        if target in candidates and not MapSet.member?(busy, key(target)) and
              (is_nil(affinity) or identity(target) == affinity) do
           {:ok, %{state | active: Map.put(state.active, id, target), cursor: cursor}, target}
         else
@@ -92,10 +97,30 @@ defmodule Snakepit.Pool.Model do
       :busy -> :busy
     end
   end
-  defp reserve(_, _, _), do: :busy
+  defp reserve(_, _, _, _, _), do: :busy
+
+  defp suitable?(%{observe?: false}, _target, nil), do: true
+  defp suitable?(state, target, requirements) do
+    case Map.get(state.eligibility, key(target)) do
+      %Eligibility{} = facts -> Eligibility.selectable?(facts) and Requirements.satisfied?(requirements, facts) == :ok
+      _ -> false
+    end
+  end
+
+  def update_eligibility(state, target, snapshot) do
+    %{state | eligibility: Map.put(state.eligibility, key(target), snapshot)}
+  end
+  def exclude_member(state, target), do: %{state | excluded_members: MapSet.put(state.excluded_members, key(target))}
+  def refresh(state), do: drain(state, [])
+  def reselect(state, id, requirements, excluded) do
+    case reserve(remove(state, id), id, nil, requirements, excluded) do
+      {:ok, next, target} -> {:ok, next, target}
+      :busy -> :busy
+    end
+  end
 
   def remove(state, id) do
-    %{state | queue: Enum.reject(state.queue, fn {key, _} -> key == id end),
+    %{state | queue: Enum.reject(state.queue, fn {key, _, _, _} -> key == id end),
       active: Map.delete(state.active, id)}
   end
 
@@ -104,8 +129,8 @@ defmodule Snakepit.Pool.Model do
   # First admissible queued call: a busy scoped worker does not block unrelated idle members.
   # Relative order for a particular worker is preserved.
   defp drain(state, dispatches) do
-    found = Enum.find_value(state.queue, fn {id, affinity} ->
-      case reserve(state, id, affinity) do
+    found = Enum.find_value(state.queue, fn {id, affinity, requirements, excluded} ->
+      case reserve(state, id, affinity, requirements, excluded) do
         {:ok, next, target} -> {id, next, target}
         :busy -> nil
       end
@@ -113,7 +138,7 @@ defmodule Snakepit.Pool.Model do
     case found do
       nil -> {state, Enum.reverse(dispatches)}
       {id, next, target} ->
-        next = %{next | queue: Enum.reject(next.queue, fn {key, _} -> key == id end)}
+        next = %{next | queue: Enum.reject(next.queue, fn {key, _, _, _} -> key == id end)}
         drain(next, [{id, target} | dispatches])
     end
   end

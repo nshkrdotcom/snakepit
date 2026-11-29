@@ -41,7 +41,8 @@ defmodule Snakepit.Worker.Owned do
       intent: Keyword.fetch!(opts, :intent),
       provider_options: Keyword.get(opts, :provider_options, []),
       start_timeout: Keyword.get(opts, :start_timeout, 60_000),
-      shutdown_timeout_ms: Keyword.get(opts, :shutdown_timeout_ms, 10_000)
+      shutdown_timeout_ms: Keyword.get(opts, :shutdown_timeout_ms, 10_000),
+      telemetry_sink: Keyword.get(Keyword.fetch!(opts, :endpoint), :telemetry_sink)
     ]
 
     endpoint =

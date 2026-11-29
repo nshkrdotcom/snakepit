@@ -23,12 +23,31 @@ defmodule Snakepit.Worker.Lifecycle.Provider do
   An adapter for bare Ports cannot promise descendant containment by implementing
   these callbacks with only an exit status. No provider is silently substituted.
   """
+  alias Snakepit.Worker.Observation
   alias Snakepit.Core.Error
   @callback reconcile(term()) :: :ok | {:error, Error.t()}
   @callback persist_intent(map(), term()) :: :ok | {:error, Error.t()}
   @callback inspect(map(), term()) :: {:ok, :absent | {:present, term()}} | {:error, Error.t()}
   @callback launch(map(), term()) :: {:ok, term()} | {:error, Error.t()}
   @callback reclaim(map(), term(), term(), term()) :: {:ok, :gone} | {:error, Error.t()}
+  @callback inventory(term()) :: {:ok, [map()]} | {:error, Error.t()}
+  @optional_callbacks inventory: 1
+
+  @doc "Optional deployment-owned authority predicate; not an atomic OS lock."
+  def authority?(options) when is_list(options) do
+    case Keyword.get(options, :authority_check) do
+      # Deployment guarantees exclusivity for the full custody lifetime.
+      nil -> true
+      check when is_function(check, 0) -> check.() == true
+      _ -> false
+    end
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  def authority?(_), do: true
 end
 
 defmodule Snakepit.Worker.Lifecycle do
@@ -52,6 +71,7 @@ defmodule Snakepit.Worker.Lifecycle do
   """
   use GenServer
   alias Snakepit.Core.Error
+  alias Snakepit.Worker.Lifecycle.Provider
 
   def start_link(opts),
     do:
@@ -75,6 +95,7 @@ defmodule Snakepit.Worker.Lifecycle do
     do: GenServer.call(server, {:attach, endpoint, identity})
 
   def retire(server, reason), do: GenServer.cast(server, {:retire, reason})
+  def authority_lost(server), do: GenServer.call(server, :authority_lost)
   def status(server), do: GenServer.call(server, :status)
 
   @impl true
@@ -107,6 +128,8 @@ defmodule Snakepit.Worker.Lifecycle do
         manager_monitor: manager,
         phase: :quarantined,
         capacity_owned: true,
+        authority_valid: true,
+        telemetry_sink: Keyword.get(opts, :telemetry_sink),
         reason: nil,
         last_error: nil,
         shutdown_timeout_ms: shutdown_timeout
@@ -182,10 +205,31 @@ defmodule Snakepit.Worker.Lifecycle do
 
   @impl true
   def handle_call(:status, _from, state) do
-    {:reply, Map.take(state, [:phase, :capacity_owned, :identity, :last_error, :reason]), state}
+    {:reply,
+     Map.take(state, [:phase, :capacity_owned, :identity, :last_error, :reason, :authority_valid]),
+     state}
   end
 
-  def handle_call({:attach, endpoint, identity}, _from, %{phase: :running} = state) do
+  def handle_call(:authority_lost, _from, state) do
+    if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
+    # A previously accepted OS command cannot be cancelled by killing its controller.
+    if state.task, do: Task.shutdown(state.task, :brutal_kill)
+
+    {:reply, :ok,
+     %{
+       state
+       | authority_valid: false,
+         phase: :quarantined,
+         task: nil,
+         last_error: Error.new(:store_authority_lost)
+     }}
+  end
+
+  def handle_call(
+        {:attach, endpoint, identity},
+        _from,
+        %{phase: :running, authority_valid: true} = state
+      ) do
     if state.endpoint_monitor, do: Process.demonitor(state.endpoint_monitor, [:flush])
 
     {:reply, :ok,
@@ -250,12 +294,25 @@ defmodule Snakepit.Worker.Lifecycle do
 
   def handle_info(_, state), do: {:noreply, state}
 
+  defp reclaim(%{authority_valid: false} = state, _), do: state
   defp reclaim(%{phase: :gone} = state, _), do: state
   defp reclaim(%{task: task} = state, _) when not is_nil(task), do: state
 
   defp reclaim(state, reason) do
-    task = cleanup_task(state, reason)
-    %{state | task: task, phase: :reclaiming, reason: reason, last_error: nil}
+    if Provider.authority?(state.options) do
+      task = cleanup_task(state, reason)
+      Observation.emit(state.telemetry_sink, [:snakepit, :lifecycle, :reclaiming], %{}, %{})
+      %{state | task: task, phase: :reclaiming, reason: reason, last_error: nil}
+    else
+      if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
+
+      %{
+        state
+        | authority_valid: false,
+          phase: :quarantined,
+          last_error: Error.new(:store_authority_lost)
+      }
+    end
   end
 
   defp cleanup_task(state, reason) do
@@ -277,7 +334,10 @@ defmodule Snakepit.Worker.Lifecycle do
   end
 
   defp provider_call(provider, callback, arguments) do
-    apply(provider, callback, arguments)
+    if callback in [:persist_intent, :launch, :reclaim] and
+         not Provider.authority?(List.last(arguments)),
+       do: {:error, Error.new(:store_authority_lost)},
+       else: apply(provider, callback, arguments)
   rescue
     _ ->
       {:error,
@@ -297,7 +357,7 @@ defmodule Snakepit.Worker.Lifecycle do
     # Timeout kills only the controller task; the immutable provider record
     # remains the recovery obligation and never becomes synthetic :gone proof.
     try do
-      if state.capacity_owned do
+      if state.capacity_owned and state.authority_valid and Provider.authority?(state.options) do
         task = state.task || cleanup_task(state, {:host_shutdown, reason})
         Task.yield(task, state.shutdown_timeout_ms) || Task.shutdown(task, :brutal_kill)
       end

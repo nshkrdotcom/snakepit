@@ -8,7 +8,18 @@ defmodule Snakepit.Core.Binding do
   Hello does not authorize retrying `execute/2`.
   """
   alias Snakepit.Core.{Error, Outcome, Request}
-  @type hello :: %{worker_id: binary(), incarnation_id: binary(), capabilities: map()}
+
+  @type hello :: %{
+          required(:worker_id) => binary(),
+          required(:incarnation_id) => binary(),
+          required(:capabilities) => map(),
+          optional(:session_id) => binary(),
+          optional(:binding_ref) => term(),
+          optional(:event_source) => pid(),
+          optional(:protocol_version) => pos_integer()
+        }
+  # A session-bearing binding sends {:snakepit_binding_event, binding_ref,
+  # {:session_lost, fence}} to its connecting owner. This is not cessation evidence.
   @callback connect(map() | keyword()) :: {:ok, term(), hello()} | {:error, Error.t()}
   @callback execute(term(), Request.t()) ::
               Outcome.t()

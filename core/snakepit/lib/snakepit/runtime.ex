@@ -1,3 +1,9 @@
+defmodule Snakepit.Runtime.Ref do
+  @moduledoc "Restart-stable effect-local composition identity; never serialized."
+  @enforce_keys [:authority_id, :registry]
+  defstruct [:authority_id, :registry]
+end
+
 defmodule Snakepit.Runtime do
   @moduledoc """
   Host-owned composition root. One Registry resolves authority/selector pairs on this node.
@@ -5,14 +11,18 @@ defmodule Snakepit.Runtime do
   An owned endpoint and its custodian restart together, independently of pools.
   """
   use Supervisor
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  def child_spec(opts) do
+    %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}, type: :supervisor}
+  end
+  def ref(opts \\ []), do: %Snakepit.Runtime.Ref{authority_id: Keyword.get(opts, :authority_id, "snakepit"), registry: Keyword.get(opts, :registry, Snakepit.Registry)}
 
   @impl true
   def init(opts) do
     Snakepit.Config.validate!(opts)
     reconcile_owned!(opts)
     children = [
-      {Registry, keys: :unique, name: Snakepit.Registry},
+      {Registry, keys: :unique, name: Keyword.get(opts, :registry, Snakepit.Registry)},
       {Snakepit.Runtime.Children, opts}
     ]
     Supervisor.init(children, strategy: :rest_for_one)
@@ -25,6 +35,7 @@ defmodule Snakepit.Runtime do
       {Keyword.fetch!(store, :provider), Keyword.get(store, :provider_options, [])}
     end
     Enum.each(Enum.uniq(providers), fn {provider, options} ->
+      unless Snakepit.Worker.Lifecycle.Provider.authority?(options), do: raise("lifecycle store authority unavailable")
       case provider.reconcile(options) do
         :ok -> :ok
         {:error, _error} -> raise "owned workload reconciliation did not establish safe startup"
@@ -37,26 +48,29 @@ end
 defmodule Snakepit.Runtime.Children do
   @moduledoc false
   use Supervisor
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts,
+    name: {:via, Registry, {Keyword.get(opts, :registry, Snakepit.Registry), :runtime_children}})
 
   @impl true
   def init(opts) do
     authority = Keyword.get(opts, :authority_id, "snakepit")
+    registry = Keyword.get(opts, :registry, Snakepit.Registry)
     workers = for worker <- Keyword.get(opts, :workers, []) do
       id = Keyword.fetch!(worker, :id)
       options = worker |> Keyword.put(:authority_id, authority)
-        |> Keyword.put(:name, via(authority, :worker, id, Snakepit.Worker.Endpoint))
+        |> Keyword.put(:name, via(registry, authority, :worker, id, Snakepit.Worker.Endpoint))
+        |> Keyword.put_new(:telemetry_sink, &:telemetry.execute/3)
       spec = case Keyword.get(worker, :lifecycle) do
         nil -> Supervisor.child_spec({Snakepit.Worker.Endpoint, options}, id: {:worker, id})
         lifecycle ->
           store_id = Keyword.fetch!(lifecycle, :store)
           store = Enum.find(Keyword.fetch!(opts, :lifecycle_stores), &(Keyword.fetch!(&1, :id) == store_id))
           owned = store |> Keyword.delete(:id) |> Keyword.merge(Keyword.delete(lifecycle, :store))
-            |> Keyword.put(:custodian_name, via(authority, :custodian, id, Snakepit.Worker.Lifecycle))
+            |> Keyword.put(:custodian_name, via(registry, authority, :custodian, id, Snakepit.Worker.Lifecycle))
             |> Keyword.put(:endpoint, Keyword.delete(options, :lifecycle))
           Supervisor.child_spec({Snakepit.Worker.Owned, owned}, id: {:worker, id})
       end
-      start_boundary(spec, authority, :worker, id)
+      start_boundary(spec, registry, authority, :worker, id)
     end
     pools = for pool <- Keyword.get(opts, :pools, []) do
       id = Keyword.fetch!(pool, :id)
@@ -65,19 +79,20 @@ defmodule Snakepit.Runtime.Children do
         if is_binary(member), do: Snakepit.worker(member, authority_id: authority), else: member
       end
       options = pool |> Keyword.delete(:implementation) |> Keyword.put(:workers, targets)
-        |> Keyword.put(:executor, Snakepit.Executor) |> Keyword.put(:name, via(authority, :pool, id, adapter))
+        |> Keyword.put(:executor, Snakepit.Executor) |> Keyword.put(:executor_options, [runtime: Snakepit.Runtime.ref(opts)])
+        |> Keyword.put_new(:telemetry_sink, &:telemetry.execute/3) |> Keyword.put(:name, via(registry, authority, :pool, id, adapter))
       Supervisor.child_spec({adapter, options}, id: {:pool, id})
-      |> start_boundary(authority, :pool, id)
+      |> start_boundary(registry, authority, :pool, id)
     end
     Supervisor.init(workers ++ pools, strategy: :one_for_one)
   end
 
-  defp start_boundary(spec, authority, kind, id) do
-    %{spec | start: {Snakepit.Runtime.Start, :start_link, [spec.start, {authority, kind, id}]}}
+  defp start_boundary(spec, registry, authority, kind, id) do
+    %{spec | start: {Snakepit.Runtime.Start, :start_link, [spec.start, registry, {authority, kind, id}]}}
   end
 
-  defp via(authority, kind, id, adapter),
-    do: {:via, Registry, {Snakepit.Registry, {authority, kind, id}, adapter}}
+  defp via(registry, authority, kind, id, adapter),
+    do: {:via, Registry, {registry, {authority, kind, id}, adapter}}
 end
 
 defmodule Snakepit.Config do
@@ -94,6 +109,14 @@ defmodule Snakepit.Config do
     unless Enum.all?(store_ids, &Contract.id?/1) and Enum.uniq(store_ids) == store_ids,
       do: raise(ArgumentError, "lifecycle store identities must be unique bounded strings")
     Enum.each(stores, &Keyword.fetch!(&1, :provider))
+    store_domains = for store <- stores, provider = Keyword.fetch!(store, :provider), provider == Snakepit.Worker.Systemd do
+      options = Keyword.get(store, :provider_options, [])
+      directory = Keyword.fetch!(options, :record_dir)
+      {Path.expand(directory), Keyword.get(options, :store_namespace, Path.expand(directory))}
+    end
+    unless length(Enum.uniq_by(store_domains, &elem(&1, 0))) == length(store_domains) and
+         length(Enum.uniq_by(store_domains, &elem(&1, 1))) == length(store_domains),
+      do: raise(ArgumentError, "Systemd stores require disjoint recovery locations and manager-domain namespaces")
     ids = Enum.map(workers, &Keyword.fetch!(&1, :id))
     pool_ids = Enum.map(pools, &Keyword.fetch!(&1, :id))
     unless Enum.all?(ids ++ pool_ids, &Contract.id?/1), do: raise(ArgumentError, "ids must be bounded strings")
@@ -132,6 +155,15 @@ defmodule Snakepit.Config do
         _ -> raise ArgumentError, "pool member must be an id or Target"
       end)
     end)
+    memberships = for pool <- pools, member <- Keyword.fetch!(pool, :workers) do
+      case member do
+        id when is_binary(id) -> {authority, id, :local}
+        %Target{authority_id: a, selector: {:worker, id}, node: node} -> {a, id, node}
+        _ -> raise ArgumentError, "pool members must be worker targets"
+      end
+    end
+    unless Keyword.get(opts, :allow_shared_workers, false) or Enum.uniq(memberships) == memberships,
+      do: raise(ArgumentError, "shared workers require explicit allow_shared_workers: true")
     :ok
   end
 end
@@ -144,7 +176,7 @@ defmodule Snakepit.Runtime.Start do
   # Supervisor retains an ignored attached child's specification. An Owned unit
   # must first establish a live custodian: init timeout can occur after OS launch.
   # Endpoint-only failure inside an established Owned unit is handled there.
-  def start_link({module, function, arguments}, key) do
+  def start_link({module, function, arguments}, registry, key) do
     result = try do
       apply(module, function, arguments)
     rescue
@@ -154,23 +186,23 @@ defmodule Snakepit.Runtime.Start do
     end
     case result do
       {:ok, pid} = result when is_pid(pid) ->
-        Registry.delete_meta(Snakepit.Registry, {:start_error, key})
+        Registry.delete_meta(registry, {:start_error, key})
         result
       {:ok, pid, _info} = result when is_pid(pid) ->
-        Registry.delete_meta(Snakepit.Registry, {:start_error, key})
+        Registry.delete_meta(registry, {:start_error, key})
         result
-      {:error, %Error{} = error} -> unavailable(key, error, module)
-      {:error, _reason} -> unavailable(key, Error.new(:component_start_failed,
+      {:error, %Error{} = error} -> unavailable(registry, key, error, module)
+      {:error, _reason} -> unavailable(registry, key, Error.new(:component_start_failed,
         "Component did not start; no execution authority was published"), module)
-      :ignore -> unavailable(key, Error.new(:component_not_started), module)
+      :ignore -> unavailable(registry, key, Error.new(:component_not_started), module)
     end
   end
 
-  defp unavailable(key, error, module) do
+  defp unavailable(registry, key, error, module) do
     code = if is_atom(error.code) or (is_binary(error.code) and byte_size(error.code) <= 128),
       do: error.code, else: :component_start_failed
     bounded = Error.new(code, "Configured component is unavailable; inspect its binding or lifecycle provider")
-    Registry.put_meta(Snakepit.Registry, {:start_error, key}, bounded)
+    Registry.put_meta(registry, {:start_error, key}, bounded)
     if module == Snakepit.Worker.Owned, do: {:error, bounded}, else: :ignore
   end
 end

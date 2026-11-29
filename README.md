@@ -21,7 +21,7 @@ This repository is an architectural skeleton. It contains real types, reducers, 
 | `core/snakepit_worker` | Core | Independently started endpoints and lifecycle authority |
 | `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
 | `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `core/snakepit` | All four | Initial supervision and local authority resolution |
+| `core/snakepit` | All four; Telemetry | Explicit supervision, local authority resolution and instrumentation |
 
 The root `mix.exs` contains Blitz, Weld, and documentation tooling only. Native projects have independent compile and test entry points. Weld aggregates the internal closure rooted at `core/snakepit` into the existing `snakepit` artifact. No component requires a new Hex package.
 
@@ -72,6 +72,8 @@ mix docs
 
 ## Guides
 
+- [Explicit configuration](guides/configuration.md)
+
 - [Architecture and source closures](guides/architecture.md)
 - [Direct, pooled, and custom execution](guides/execution.md)
 - [Supervision, ownership, and reclamation](guides/ownership.md)
@@ -81,7 +83,7 @@ mix docs
 - [Build and release commands](guides/build_and_release.md)
 - [Verification and implementation status](guides/verification.md)
 
-The companion `architecture/` docset explains cross-repository decisions and requirement dispositions. The guides here are authoritative for this repository's semantics; they are not copied implementation plans.
+The guides here define the source skeleton contracts. The separate implementation-phase plan covers feature migration and deferred profiles.
 
 ## License
 

@@ -18,4 +18,10 @@ defmodule Snakepit.Core.Executor do
   @callback open_scope(Target.t(), binary(), keyword()) :: {:ok, Scope.t()} | {:error, Error.t()}
   @callback close_scope(Target.t(), Scope.t(), keyword()) :: Outcome.t()
   @callback release(Target.t(), Scope.t(), [Handle.t()], keyword()) :: Outcome.t()
+  @callback describe(Target.t(), keyword()) ::
+              {:ok, Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
+  @callback subscribe(Target.t(), pid(), keyword()) ::
+              {:ok, reference(), pid(), Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
+  @callback unsubscribe(Target.t(), reference(), keyword()) :: :ok
+  @optional_callbacks describe: 2, subscribe: 3, unsubscribe: 3
 end

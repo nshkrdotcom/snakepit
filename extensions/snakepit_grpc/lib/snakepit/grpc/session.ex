@@ -70,11 +70,18 @@ defmodule Snakepit.GRPC.Session do
 
           {:ok,
            %{
+             owner: owner,
              owner_monitor: owner_monitor,
              config: config,
              channel: channel,
              metadata: metadata,
-             hello: hello,
+             hello:
+               Map.merge(hello, %{
+                 session_id: session_id,
+                 binding_ref: self(),
+                 event_source: self(),
+                 protocol_version: 1
+               }),
              fence: fence,
              expires_at: started + config.session_ttl_ms,
              timer: timer,
@@ -219,6 +226,7 @@ defmodule Snakepit.GRPC.Session do
 
   defp lose(state) do
     Process.cancel_timer(state.timer)
+    send(state.owner, {:snakepit_binding_event, self(), {:session_lost, state.fence}})
     disconnect_channel(state.channel)
     %{state | lost: true, channel: nil, metadata: %{}, timer: nil}
   end

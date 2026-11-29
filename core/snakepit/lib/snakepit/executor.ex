@@ -9,7 +9,7 @@ defmodule Snakepit.Executor do
 
   @impl true
   def invoke(target, request, opts \\ []) do
-    with :ok <- Request.validate(request), {:ok, pid, adapter} <- resolve(target) do
+    with :ok <- Request.validate(request), {:ok, pid, adapter} <- resolve(target, opts) do
       opts = Keyword.put_new(opts, :caller, self())
       try do
         adapter.invoke(pid, request, opts)
@@ -25,7 +25,7 @@ defmodule Snakepit.Executor do
   def open_scope(target, owner_id, opts) do
     request = control_request(:open_scope, nil, opts)
     opts = control_options(request, opts)
-    with {:ok, pid, adapter} <- resolve(target) do
+    with {:ok, pid, adapter} <- resolve(target, opts) do
       try do
         adapter.open_scope(pid, owner_id, opts)
       catch
@@ -44,7 +44,7 @@ defmodule Snakepit.Executor do
   defp resource(target, action, args, scope, opts) do
     request = control_request(action, scope, opts)
     opts = control_options(request, opts)
-    with {:ok, pid, adapter} <- resolve(target) do
+    with {:ok, pid, adapter} <- resolve(target, opts) do
       try do
         apply(adapter, action, [pid | args] ++ [opts])
       catch
@@ -68,12 +68,13 @@ defmodule Snakepit.Executor do
       |> Keyword.put(:attempt_id, request.attempt_id) |> Keyword.put(:trace, request.trace)
   end
 
-  def resolve(%Target{node: node}) when node != :local,
+  def resolve(target, opts \\ [])
+  def resolve(%Target{node: node}, _opts) when node != :local,
     do: {:error, Error.new(:unsupported_placement, "this composition owns only node: :local")}
-  def resolve(%Target{authority_id: authority, selector: {kind, id}} = target) do
-    with :ok <- Target.validate(target) do
+  def resolve(%Target{authority_id: authority, selector: {kind, id}} = target, opts) do
+    with :ok <- Target.validate(target), :ok <- local_authority(target, opts) do
       try do
-        case Registry.lookup(Snakepit.Registry, {authority, kind, id}) do
+        case Registry.lookup(registry(opts), {authority, kind, id}) do
           [{pid, adapter}] when is_atom(adapter) -> {:ok, pid, adapter}
           [] -> {:error, Error.new(:target_unavailable, "target is not registered")}
         end
@@ -82,6 +83,29 @@ defmodule Snakepit.Executor do
       end
     end
   end
-  def resolve(_), do: {:error, Error.new(:invalid_target)}
+  def resolve(_, _), do: {:error, Error.new(:invalid_target)}
+  def registry(opts), do: Keyword.get(opts, :runtime, Snakepit.Runtime.ref()).registry
+  defp local_authority(target, opts) do
+    case Keyword.get(opts, :runtime) do
+      nil -> :ok
+      %Snakepit.Runtime.Ref{authority_id: authority} when authority == target.authority_id -> :ok
+      _ -> {:error, Error.new(:authority_unavailable)}
+    end
+  end
+
+  @impl true
+  def describe(target, opts), do: observe(target, opts, :describe, [])
+  @impl true
+  def subscribe(target, pid, opts), do: observe(target, opts, :subscribe, [pid])
+  @impl true
+  def unsubscribe(target, token, opts), do: observe(target, opts, :unsubscribe, [token])
+  defp observe(target, opts, method, args) do
+    with {:ok, pid, service} <- resolve(target, opts) do
+      if function_exported?(service, method, length(args) + 1),
+        do: apply(service, method, [pid | args]), else: {:error, Error.new(:observation_unsupported)}
+    end
+  catch
+    :exit, _ -> {:error, Error.new(:target_unavailable)}
+  end
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 end

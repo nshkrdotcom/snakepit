@@ -16,9 +16,10 @@ defmodule Snakepit.Worker.Systemd do
   @behaviour Snakepit.Worker.Lifecycle.Provider
   alias Snakepit.Core.{Contract, Error, Value}
   alias Snakepit.Worker.Command
+  alias Snakepit.Worker.Lifecycle.Provider
 
   @properties ~w(Id LoadState ActiveState SubState Job ControlGroup InvocationID Description Type ExitType KillMode SendSIGKILL Restart MemoryMax TasksMax)
-  @record_keys ~w(id user command working_directory environment_file unit control_group cgroup_root stop_timeout_ms memory_max_bytes max_tasks)
+  @record_keys ~w(store_namespace id user command working_directory environment_file unit control_group cgroup_root stop_timeout_ms memory_max_bytes max_tasks)
 
   @impl true
   def reconcile(opts) do
@@ -27,7 +28,8 @@ defmodule Snakepit.Worker.Systemd do
     budget = Keyword.get(opts, :reconcile_timeout_ms, 60_000)
 
     result =
-      if absolute?(directory) and is_integer(maximum) and maximum in 1..8_192 and
+      if Provider.authority?(opts) and absolute?(directory) and is_integer(maximum) and
+           maximum in 1..8_192 and
            is_integer(budget) and budget in 1..3_600_000 do
         bounded_opts =
           opts
@@ -72,6 +74,42 @@ defmodule Snakepit.Worker.Systemd do
       :ok -> :ok
       {:error, %Error{}} = error -> error
       {:error, _} -> failure(:reconciliation_io_failed)
+    end
+  end
+
+  @impl true
+  def inventory(opts) do
+    directory = Keyword.get(opts, :record_dir)
+    maximum = Keyword.get(opts, :max_records, 1_024)
+    budget = Keyword.get(opts, :reconcile_timeout_ms, 60_000)
+
+    if absolute?(directory) and is_integer(maximum) and maximum in 1..8_192 and
+         is_integer(budget) and budget in 1..3_600_000 do
+      bounded =
+        opts
+        |> Keyword.put(:controller_deadline_ms, System.monotonic_time(:millisecond) + budget)
+        |> Keyword.put(:max_output_bytes, min(1_048_576, (maximum + 1) * 128))
+
+      with {:ok, %File.Stat{type: :directory, mode: mode}} <- File.lstat(directory),
+           true <- Bitwise.band(mode, 0o077) == 0,
+           {:ok, names} <- inventory(directory, maximum, bounded) do
+        Enum.reduce_while(names, {:ok, []}, fn name, {:ok, records} ->
+          with {:ok, record} <- read_record(Path.join(directory, name)),
+               intent = intent_from_record(record),
+               {:ok, plan} <- plan(intent, bounded),
+               true <- name == plan.unit <> ".intent" and record == plan.record,
+               {:ok, status} <- inspect(intent, bounded) do
+            {:cont, {:ok, [%{id: record["id"], unit: plan.unit, status: status} | records]}}
+          else
+            _ -> {:halt, failure(:inventory_unproven)}
+          end
+        end)
+      else
+        {:error, :enoent} -> {:ok, []}
+        _ -> failure(:inventory_unproven)
+      end
+    else
+      failure(:invalid_reconciliation_limits)
     end
   end
 
@@ -133,7 +171,8 @@ defmodule Snakepit.Worker.Systemd do
   @impl true
   def persist_intent(intent, opts) do
     result =
-      with {:ok, plan} <- plan(intent, opts),
+      with :ok <- authority(opts),
+           {:ok, plan} <- plan(intent, opts),
            :ok <- private_directory(plan.record_dir),
            :ok <-
              immutable_record(
@@ -183,10 +222,12 @@ defmodule Snakepit.Worker.Systemd do
 
   @impl true
   def launch(intent, opts) do
-    with {:ok, plan} <- plan(intent, opts),
+    with :ok <- authority(opts),
+         {:ok, plan} <- plan(intent, opts),
          :ok <- verify_record(plan),
          :ok <- unified_hierarchy(plan),
          :ok <- prove_empty(plan),
+         :ok <- authority(opts),
          :ok <- start_unit(plan, opts),
          {:ok, properties} <- show(plan.unit, opts),
          :ok <- configured_unit(plan, properties) do
@@ -200,7 +241,8 @@ defmodule Snakepit.Worker.Systemd do
 
   @impl true
   def reclaim(intent, original, _reason, opts) do
-    with {:ok, plan} <- plan(intent, opts),
+    with :ok <- authority(opts),
+         {:ok, plan} <- plan(intent, opts),
          :ok <- verify_record(plan),
          :ok <- unified_hierarchy(plan),
          {:ok, properties} <- show(plan.unit, opts) do
@@ -219,6 +261,7 @@ defmodule Snakepit.Worker.Systemd do
 
         true ->
           with :ok <- configured_unit(plan, properties),
+               :ok <- authority(opts),
                {:ok, _output} <-
                  successful(
                    "systemctl",
@@ -235,11 +278,22 @@ defmodule Snakepit.Worker.Systemd do
     end
   end
 
+  defp authority(opts),
+    do: if(Provider.authority?(opts), do: :ok, else: failure(:store_authority_lost))
+
   @doc "Builds a deterministic local containment plan without executing it."
   def plan(intent, opts) when is_map(intent) do
     command = Map.get(intent, :command)
     user = Map.get(intent, :user)
     record_dir = Keyword.get(opts, :record_dir)
+
+    store_namespace =
+      Keyword.get(
+        opts,
+        :store_namespace,
+        if(is_binary(record_dir), do: Path.expand(record_dir), else: nil)
+      )
+
     cgroup_root = Keyword.get(opts, :cgroup_root, "/sys/fs/cgroup")
     stop_timeout = Map.get(intent, :stop_timeout_ms, Keyword.get(opts, :stop_timeout_ms, 5_000))
     memory_max = Map.get(intent, :memory_max_bytes, Keyword.get(opts, :memory_max_bytes))
@@ -247,16 +301,23 @@ defmodule Snakepit.Worker.Systemd do
 
     valid =
       Contract.id?(Map.get(intent, :id)) and Contract.id?(user) and absolute?(record_dir) and
+        is_binary(store_namespace) and byte_size(store_namespace) in 1..4096 and
+        String.valid?(store_namespace) and
         absolute?(cgroup_root) and is_integer(stop_timeout) and stop_timeout in 1..60_000 and
         valid_command?(command) and
         is_integer(memory_max) and memory_max in 1..9_223_372_036_854_775_807 and
         is_integer(max_tasks) and max_tasks in 1..4_294_967_295
 
     if valid do
-      unit = "snakepit-" <> digest(intent.id) <> ".service"
+      unit =
+        "snakepit-" <>
+          digest(:erlang.term_to_binary({store_namespace, intent.id}, [:deterministic])) <>
+          ".service"
+
       control_group = "/system.slice/" <> unit
 
       record = %{
+        "store_namespace" => store_namespace,
         "id" => intent.id,
         "user" => user,
         "command" => command,

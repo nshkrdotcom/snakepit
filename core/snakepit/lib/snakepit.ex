@@ -25,19 +25,19 @@ defmodule Snakepit do
   defp id(bytes), do: :crypto.strong_rand_bytes(bytes) |> Base.encode16(case: :lower)
 
   @doc "Start a previously unavailable configured worker; no invocation is replayed."
-  def start_worker(id), do: Supervisor.restart_child(Snakepit.Runtime.Children, {:worker, id})
+  def start_worker(id, opts \\ []), do: Supervisor.restart_child(children(opts), {:worker, id})
 
   @doc "Explicitly restart one worker authority (and its custody pair if owned), fencing old scopes."
-  def restart_worker(id) do
-    case Supervisor.terminate_child(Snakepit.Runtime.Children, {:worker, id}) do
-      :ok -> start_worker(id)
+  def restart_worker(id, opts \\ []) do
+    case Supervisor.terminate_child(children(opts), {:worker, id}) do
+      :ok -> start_worker(id, opts)
       error -> error
     end
   end
 
   @doc "Inspect a registered service or its bounded startup error. No credentials are returned."
-  def status(%Target{authority_id: authority, selector: {kind, id}} = target) do
-    case Snakepit.Executor.resolve(target) do
+  def status(%Target{authority_id: authority, selector: {kind, id}} = target, opts \\ []) do
+    case Snakepit.Executor.resolve(target, opts) do
       {:ok, pid, adapter} ->
         try do
           if function_exported?(adapter, :status, 1), do: adapter.status(pid),
@@ -47,11 +47,11 @@ defmodule Snakepit do
         end
       {:error, %{code: :target_unavailable} = error} ->
         try do
-          unavailable = case Registry.meta(Snakepit.Registry, {:start_error, {authority, kind, id}}) do
+          unavailable = case Registry.meta(Snakepit.Executor.registry(opts), {:start_error, {authority, kind, id}}) do
             {:ok, start_error} -> %{eligibility: :unavailable, error: start_error}
             :error -> %{eligibility: :unavailable, error: error}
           end
-          case {kind, Registry.lookup(Snakepit.Registry, {authority, :custodian, id})} do
+          case {kind, Registry.lookup(Snakepit.Executor.registry(opts), {authority, :custodian, id})} do
             {:worker, [{pid, Snakepit.Worker.Lifecycle}]} ->
               # Raw provider/start exceptions may contain credentials or unbounded terms.
               custody = Snakepit.Worker.Lifecycle.status(pid)
@@ -66,6 +66,13 @@ defmodule Snakepit do
       {:error, error} -> %{eligibility: :unavailable, error: error}
     end
   end
+
+  def describe(target, opts \\ []), do: Snakepit.Executor.describe(target, opts)
+  def drain_worker(target, opts \\ []) do
+    with {:ok, pid, Snakepit.Worker.Endpoint} <- Snakepit.Executor.resolve(target, opts),
+      do: Snakepit.Worker.Endpoint.drain(pid, opts)
+  end
+  defp children(opts), do: {:via, Registry, {Snakepit.Executor.registry(opts), :runtime_children}}
 
   defdelegate invoke(target, request), to: Snakepit.Executor
   defdelegate invoke(target, request, opts), to: Snakepit.Executor

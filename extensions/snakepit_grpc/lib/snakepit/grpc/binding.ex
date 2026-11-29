@@ -88,6 +88,10 @@ defmodule Snakepit.GRPC.Binding do
 
     case result do
       {:ok, outcome} ->
+        if (outcome.status == :rejected and outcome.error) &&
+             outcome.error.code in [:session_lost, "session_lost"],
+           do: Session.lost(session)
+
         outcome
 
       _ ->
