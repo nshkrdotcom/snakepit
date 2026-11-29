@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/snakepit.svg" alt="Snakepit Logo" width="200" height="200">
+  <img src="assets/snakepit.jpg" alt="Snakepit Logo" width="200">
 </div>
 
 # Snakepit

@@ -9,7 +9,12 @@ defmodule Snakepit.MixProject do
        {:snakepit_grpc, path: "../../extensions/snakepit_grpc"},
        {:snakepit_pool, path: "../snakepit_pool"},
        {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
-     ], docs: [main: "readme", extras: ["../../README.md" | Path.wildcard("../../guides/*.md")]]]
+     ],
+     docs: [
+       main: "readme",
+       extras: ["../../README.md" | Path.wildcard("../../guides/*.md")],
+       assets: %{"../../assets" => "assets"}
+     ]]
   end
   # Application loading is inert. The host explicitly adds Snakepit.Runtime to its own tree.
   def application, do: [extra_applications: [:logger, :crypto]]
