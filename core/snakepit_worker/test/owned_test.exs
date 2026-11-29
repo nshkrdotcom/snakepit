@@ -47,6 +47,8 @@ defmodule Snakepit.Worker.OwnedTest do
 
   defmodule FailingBinding do
     @behaviour Snakepit.Core.Binding
+    def connect_owned(opts, _proof), do: connect(opts)
+
     def connect(opts) do
       send(opts[:test], :connection_failed)
       {:error, Error.new(:connect_failed)}
@@ -58,6 +60,12 @@ defmodule Snakepit.Worker.OwnedTest do
 
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
+    # Fixture provider and binding share the same in-memory containment model.
+    def connect_owned(opts, proof) when is_binary(proof) and byte_size(proof) == 32 do
+      {:ok, connection, hello} = connect(opts)
+      {:ok, connection, Map.put(hello, :launch_verified, true)}
+    end
+
     def connect(opts) do
       {:present, incarnation} = Agent.get(opts[:store], & &1.workload)
       send(opts[:test], {:connected, incarnation})

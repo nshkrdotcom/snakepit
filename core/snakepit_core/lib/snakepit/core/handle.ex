@@ -31,7 +31,7 @@ defmodule Snakepit.Core.Handle do
   def validate(%__MODULE__{} = handle) do
     if Contract.fields(handle, @fields -- [:scope_generation]) and
          is_integer(handle.scope_generation) and
-         handle.scope_generation >= 0,
+         handle.scope_generation in 0..4_294_967_295,
        do: :ok,
        else:
          Contract.error(:invalid_handle, "Handle requires complete scope and incarnation fences")
@@ -53,11 +53,15 @@ defmodule Snakepit.Core.Handle do
     do: Map.new(@fields, &{Atom.to_string(&1), Map.get(handle, &1)})
 
   def from_map(map) when is_map(map) do
-    handle = struct(__MODULE__, Map.new(@fields, &{&1, Map.get(map, Atom.to_string(&1))}))
+    if MapSet.new(Map.keys(map)) != MapSet.new(Enum.map(@fields, &Atom.to_string/1)) do
+      Contract.error(:invalid_handle, "Unexpected identity fields")
+    else
+      handle = struct(__MODULE__, Map.new(@fields, &{&1, Map.get(map, Atom.to_string(&1))}))
 
-    case validate(handle) do
-      :ok -> {:ok, handle}
-      error -> error
+      case validate(handle) do
+        :ok -> {:ok, handle}
+        error -> error
+      end
     end
   end
 

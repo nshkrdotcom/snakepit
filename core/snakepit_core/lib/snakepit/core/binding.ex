@@ -25,4 +25,11 @@ defmodule Snakepit.Core.Binding do
               Outcome.t()
               | {:error, :not_dispatched | :possibly_dispatched, Error.t()}
   @callback disconnect(term()) :: :ok | {:error, Error.t()}
+  # Abandonment must not advertise a voluntary quiescent close. Session-bearing
+  # implementations must retain unsafe-incarnation evidence at the peer.
+  @callback abandon(term()) :: :ok | {:error, Error.t()}
+  @doc "Authenticate possession of the credential provisioned only to this owned launch."
+  @callback connect_owned(map() | keyword(), binary()) ::
+              {:ok, term(), hello()} | {:error, Error.t()}
+  @optional_callbacks abandon: 1, connect_owned: 2
 end

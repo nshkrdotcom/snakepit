@@ -86,12 +86,15 @@ defmodule Snakepit.GRPC.Codec do
     with true <-
            keys?(
              map,
-             ~w(worker_id incarnation_id session_id lease_ms max_frame_bytes capabilities)
+             ~w(worker_id incarnation_id session_id lease_ms max_frame_bytes body_contract capabilities)
            ),
          true <- map["worker_id"] == worker_id,
+         true <- map["body_contract"] == "snakepit.body/2",
          true <- Contract.id?(map["incarnation_id"]) and Contract.id?(map["session_id"]),
          true <- map["lease_ms"] === lease_ms and map["max_frame_bytes"] === maximum,
-         {:ok, capabilities} when is_map(capabilities) <- Value.decode(map["capabilities"]) do
+         {:ok, capabilities} when is_map(capabilities) <- Value.decode(map["capabilities"]),
+         true <- capabilities["capability_schema"] == "snakepit.capabilities/1",
+         true <- is_map(capabilities["operations"]) do
       {:ok,
        %{worker_id: worker_id, incarnation_id: map["incarnation_id"], capabilities: capabilities},
        map["session_id"]}
@@ -219,7 +222,19 @@ defmodule Snakepit.GRPC.Codec do
     do: scan(rest, depth - 1, false, false)
 
   defp scan(<<char, _rest::binary>>, _depth, false, false) when char in [93, 125], do: :error
+
+  defp scan(<<char, rest::binary>>, depth, false, false) when char == ?- or char in ?0..?9,
+    do: scan_number(rest, depth, 1)
+
   defp scan(<<_char, rest::binary>>, depth, false, false), do: scan(rest, depth, false, false)
+
+  defp scan_number(_, _, n) when n > 64, do: :error
+
+  defp scan_number(<<char, rest::binary>>, depth, n)
+       when char in [?-, ?+, ?., ?e, ?E, ?0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9],
+       do: scan_number(rest, depth, n + 1)
+
+  defp scan_number(rest, depth, _), do: scan(rest, depth, false, false)
 
   defp plain(%Jason.OrderedObject{values: pairs}) do
     Enum.reduce_while(pairs, {:ok, %{}}, fn {key, value}, {:ok, result} ->

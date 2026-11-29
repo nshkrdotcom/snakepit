@@ -24,8 +24,16 @@ defmodule Snakepit.GRPC.Binding do
   alias __MODULE__.Connection
 
   @impl true
-  def connect(options) do
-    with {:ok, session} <- Session.start(self(), options),
+  def connect(options), do: connect_session(options, nil)
+
+  @impl true
+  def connect_owned(options, proof) when is_binary(proof) and byte_size(proof) == 32,
+    do: connect_session(options, proof)
+
+  def connect_owned(_, _), do: {:error, Error.new(:launch_proof_required)}
+
+  defp connect_session(options, proof) do
+    with {:ok, session} <- Session.start(self(), options, proof),
          {:ok, hello} <- Session.hello(session) do
       {:ok, %Connection{session: session}, hello}
     else
@@ -107,6 +115,14 @@ defmodule Snakepit.GRPC.Binding do
   catch
     :exit, _ -> {:error, Error.new(:session_lost, "Guest session process is unavailable")}
   end
+
+  @impl true
+  def abandon(%Connection{session: session}) do
+    Session.lost(session)
+    Session.close(session)
+  end
+
+  def abandon(_), do: :ok
 
   @impl true
   def disconnect(%Connection{session: session}), do: Session.close(session)

@@ -84,14 +84,25 @@ defmodule Snakepit.Worker.LifecycleTest do
          intent: %{id: "slot-b", command: ["guest"]}}
       )
 
+    parent = self()
+
     endpoint =
       spawn(fn ->
+        send(
+          parent,
+          {:attached,
+           Lifecycle.attach(lifecycle, self(), %{
+             incarnation_id: "incarnation",
+             launch_verified: true
+           })}
+        )
+
         receive do
           :stop -> :ok
         end
       end)
 
-    assert :ok = Lifecycle.attach(lifecycle, endpoint, %{incarnation_id: "incarnation"})
+    assert_receive {:attached, :ok}
     Process.exit(endpoint, :kill)
     assert_receive {:reclaim, _}
     assert eventually(fn -> Lifecycle.status(lifecycle).phase == :gone end)

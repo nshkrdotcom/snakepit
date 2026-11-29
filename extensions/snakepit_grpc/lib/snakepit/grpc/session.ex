@@ -11,9 +11,11 @@ defmodule Snakepit.GRPC.Session do
   alias Snakepit.Core.Error
   alias Snakepit.GRPC.{Codec, Config}
 
-  def start(owner, options) do
+  def start(owner, options, launch_secret \\ nil) do
     with {:ok, config} <- Config.validate(options) do
-      GenServer.start(__MODULE__, {owner, config}, timeout: 2 * config.connect_timeout_ms + 1000)
+      GenServer.start(__MODULE__, {owner, config, launch_secret},
+        timeout: 2 * config.connect_timeout_ms + 1000
+      )
     end
   catch
     :exit, _ -> {:error, Error.new(:connect_failed, "Channel session could not start")}
@@ -30,7 +32,7 @@ defmodule Snakepit.GRPC.Session do
   end
 
   @impl true
-  def init({owner, config}) do
+  def init({owner, config, launch_secret}) do
     owner_monitor = Process.monitor(owner)
     connect_deadline = now() + config.connect_timeout_ms
 
@@ -40,16 +42,21 @@ defmodule Snakepit.GRPC.Session do
         "client_id" => Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false),
         "worker_id" => config.worker_id,
         "session_ttl_ms" => config.session_ttl_ms,
-        "max_frame_bytes" => config.max_frame_bytes
+        "max_frame_bytes" => config.max_frame_bytes,
+        "body_contract" => "snakepit.body/2"
       }
+
+      body =
+        if launch_secret, do: Map.put(body, "launch_challenge", body["client_id"]), else: body
 
       result =
         with {:ok, frame} <- Codec.frame(body, config.max_frame_bytes),
              {:ok, reply, started} <- hello_ready(channel, frame, metadata, connect_deadline),
              {:ok, decoded} <- Codec.unframe(reply, config.max_frame_bytes),
+             :ok <- verify_launch(decoded, body, launch_secret),
              {:ok, hello, session_id} <-
                Codec.hello(
-                 decoded,
+                 Map.delete(decoded, "launch_proof"),
                  config.worker_id,
                  config.session_ttl_ms,
                  config.max_frame_bytes
@@ -80,7 +87,8 @@ defmodule Snakepit.GRPC.Session do
                  session_id: session_id,
                  binding_ref: self(),
                  event_source: self(),
-                 protocol_version: 1
+                 protocol_version: 1,
+                 launch_verified: not is_nil(launch_secret)
                }),
              fence: fence,
              expires_at: started + config.session_ttl_ms,
@@ -150,13 +158,13 @@ defmodule Snakepit.GRPC.Session do
   end
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{owner_monitor: monitor} = state),
-    do: {:stop, :normal, close_state(state)}
+    do: {:stop, :normal, lose(state)}
 
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state) do
-    close_state(state)
+    disconnect_channel(state.channel)
     :ok
   end
 
@@ -171,6 +179,31 @@ defmodule Snakepit.GRPC.Session do
         [metadata: metadata, timeout: timeout, accepted_compressors: []]
       ])
     end)
+  end
+
+  defp verify_launch(body, _request, nil) do
+    if Map.has_key?(body, "launch_proof"), do: :error, else: :ok
+  end
+
+  defp verify_launch(body, request, secret) do
+    fields = [
+      request["launch_challenge"],
+      body["worker_id"],
+      body["incarnation_id"],
+      body["session_id"]
+    ]
+
+    # Length-prefix each field to make the authenticated identity tuple unambiguous.
+    if Enum.all?(fields, &Snakepit.Core.Contract.id?/1) do
+      data = Enum.map(fields, fn field -> [<<byte_size(field)::32>>, field] end)
+      expected = :crypto.mac(:hmac, :sha256, secret, data) |> Base.encode16(case: :lower)
+      supplied = body["launch_proof"]
+
+      if is_binary(supplied) and byte_size(supplied) == byte_size(expected) and
+           :crypto.hash_equals(expected, supplied), do: :ok, else: :error
+    else
+      :error
+    end
   end
 
   defp connect_ready(config, deadline) do

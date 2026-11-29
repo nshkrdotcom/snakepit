@@ -15,7 +15,9 @@ defmodule Snakepit.GRPC.Config do
   ]
 
   def validate(options) when is_list(options) do
-    if Keyword.keyword?(options), do: validate(Map.new(options)), else: invalid()
+    if Keyword.keyword?(options) and Enum.uniq(Keyword.keys(options)) == Keyword.keys(options),
+      do: validate(Map.new(options)),
+      else: invalid()
   end
 
   def validate(options) when is_map(options) do
@@ -135,7 +137,7 @@ defmodule Snakepit.GRPC.Config do
 
   defp tls(%{insecure_loopback: false, tls: options}, _host) when is_list(options) do
     valid =
-      Keyword.keyword?(options) and
+      Keyword.keyword?(options) and Enum.uniq(Keyword.keys(options)) == Keyword.keys(options) and
         Enum.all?(Keyword.keys(options), &(&1 in [:cacertfile, :certfile, :keyfile])) and
         is_binary(options[:cacertfile]) and options[:cacertfile] != "" and
         Enum.all?(options, fn {_key, path} -> is_binary(path) and path != "" end) and

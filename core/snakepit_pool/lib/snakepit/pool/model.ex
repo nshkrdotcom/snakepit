@@ -99,6 +99,20 @@ defmodule Snakepit.Pool.Model do
   end
   defp reserve(_, _, _, _, _), do: :busy
 
+  defp suitable?(%{observe?: false}, _target, {nil, _namespace}), do: true
+  defp suitable?(state, target, {requirements, namespace}) do
+    case Map.get(state.eligibility, key(target)) do
+      %Eligibility{} = facts ->
+        operations = facts.capabilities["operations"]
+        compatible = case facts.capabilities["capability_schema"] do
+          "snakepit.capabilities/1" -> is_map(operations) and operations[namespace] == true
+          nil -> is_nil(facts.session_id)
+          _ -> false
+        end
+        compatible and Eligibility.selectable?(facts) and Requirements.satisfied?(requirements, facts) == :ok
+      _ -> false
+    end
+  end
   defp suitable?(%{observe?: false}, _target, nil), do: true
   defp suitable?(state, target, requirements) do
     case Map.get(state.eligibility, key(target)) do

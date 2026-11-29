@@ -7,7 +7,7 @@ defmodule Snakepit.Pool do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Pool.Observation
-  alias Snakepit.Core.{Eligibility, Error, Operation, Outcome, Request, Scope, Trace}
+  alias Snakepit.Core.{Eligibility, Error, Operation, Outcome, Publication, Request, Scope, Trace}
   alias Snakepit.Pool.Model
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -26,16 +26,25 @@ defmodule Snakepit.Pool do
   defp call(server, command, opts) do
     caller = Keyword.get(opts, :caller, self())
     GenServer.call(server, {:submit, command, Keyword.put(opts, :caller, caller), System.monotonic_time(:millisecond)}, :infinity)
+    |> receive_publication()
   end
+
+  defp receive_publication(%Publication{owner: owner, result: result, confirm: confirm}) when owner == self(), do: confirm.(result)
+  defp receive_publication(result), do: result
 
   @impl true
   def init(opts) do
     # This private supervisor is linked to the coordinator. Loss of the coordinator cancels
     # only its local dispatch tasks. Endpoint timers and original-owner monitors remain authoritative.
-    {:ok, tasks} = Task.Supervisor.start_link()
     executor = Keyword.fetch!(opts, :executor)
     observe? = Code.ensure_loaded?(executor) and function_exported?(executor, :subscribe, 3)
-    state = %{model: Model.new(Keyword.fetch!(opts, :workers), Keyword.put(opts, :observe?, observe?)),
+    keys = [:id, :name, :workers, :executor, :executor_options, :max_active, :max_queue, :policy, :telemetry_sink]
+    unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
+           Enum.all?(Keyword.keys(opts), &(&1 in keys)) and is_atom(executor) and executor not in [nil, true, false] and
+           Keyword.keyword?(Keyword.get(opts, :executor_options, [])), do: raise(ArgumentError, "invalid pool configuration")
+    model = Model.new(Keyword.fetch!(opts, :workers), Keyword.put(opts, :observe?, observe?))
+    {:ok, tasks} = Task.Supervisor.start_link()
+    state = %{model: model,
       executor: executor, executor_options: Keyword.get(opts, :executor_options, []),
       telemetry_sink: Keyword.get(opts, :telemetry_sink), subscriptions: %{}, resubscribe_timer: nil, tasks: tasks, jobs: %{}, task_refs: %{}}
     {:ok, state, {:continue, :subscribe}}
@@ -99,7 +108,7 @@ defmodule Snakepit.Pool do
 
   defp admit(command, request, opts, from, state) do
     id = make_ref()
-    case Model.offer(state.model, id, request.scope, request.requirements) do
+    case Model.offer(state.model, id, request.scope, {request.requirements, request.operation.namespace}) do
       {:error, code, _} -> {:reply, rejection(command, request, Error.new(code)), state}
       selection ->
         {:ok, model, target} = case selection do
@@ -156,7 +165,7 @@ defmodule Snakepit.Pool do
       target ->
         old = Map.get(state.model.eligibility, Model.key(target))
         valid = {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) and
-          (is_nil(old) or old.authority_epoch != snapshot.authority_epoch or snapshot.observed_seq > old.observed_seq)
+          (is_nil(old) or (snapshot.observed_seq > old.observed_seq))
         if valid, do: {:noreply, dispatch_ready(%{state | model: Model.update_eligibility(state.model, target, snapshot)})},
           else: {:noreply, state}
     end
@@ -202,10 +211,10 @@ defmodule Snakepit.Pool do
 
   defp maybe_reselect(state, id, %Outcome{status: :rejected, error: %{code: code}} = result) do
     job = Map.fetch!(state.jobs, id)
-    if match?({:invoke, _}, job.command) and is_nil(job.request.scope) and
-         to_string(code) in ~w(busy worker_busy draining quarantined target_unavailable session_lost) and
+    if Outcome.valid_for?(result, job.request) and match?({:invoke, _}, job.command) and is_nil(job.request.scope) and
+         to_string(code) in ~w(busy worker_busy draining quarantined target_unavailable session_lost capability_unsupported requirements_unsatisfied) and
          job.deadline > System.monotonic_time(:millisecond) and Process.alive?(Keyword.fetch!(job.opts, :caller)) do
-      case Model.reselect(state.model, id, job.request.requirements, job.tried) do
+      case Model.reselect(state.model, id, {job.request.requirements, job.request.operation.namespace}, job.tried) do
         {:ok, model, target} ->
           next = %{state | model: model, task_refs: Map.delete(state.task_refs, job.task.ref)}
           dispatch(next, id, target)
@@ -241,6 +250,11 @@ defmodule Snakepit.Pool do
     Enum.reduce(dispatches, next, fn {key, target}, acc -> dispatch(acc, key, target) end)
   end
 
+  defp validate_result(job, %Publication{owner: owner, result: result} = publication) do
+    if owner == Keyword.fetch!(job.opts, :caller) and validate_result(job, result) == result,
+      do: publication, else: uncertainty(job.command, job.request, :invalid_publication)
+  end
+
   defp validate_result(%{command: {:open_scope, owner_id}, target: target} = job, {:ok, %Scope{} = scope} = result) do
     if Scope.validate(scope) == :ok and scope.owner_id == owner_id and
          {scope.authority_id, scope.worker_id} == Model.identity(target),
@@ -270,18 +284,21 @@ defmodule Snakepit.Pool do
       {:close_scope, scope} -> scope
       {:release, scope, _} -> scope
     end
-    trace = Keyword.get_lazy(opts, :trace, fn -> %Trace{trace_id: id(), span_id: id()} end)
-    %Request{request_id: Keyword.get_lazy(opts, :request_id, &id/0),
-      attempt_id: Keyword.get_lazy(opts, :attempt_id, &id/0), trace: trace,
-      budget_ms: Keyword.get(opts, :budget_ms, 5_000), scope: scope,
-      requirements: if(match?({:open_scope, _}, command), do: Keyword.get(opts, :requirements), else: nil),
-      operation: %Operation{namespace: "snakepit.resource", name: command |> elem(0) |> Atom.to_string(), payload: %{}}}
+    Request.resource(command |> elem(0) |> Atom.to_string(), scope, %{}, resource_ids(opts))
   end
-  defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
   @impl true
   def terminate(_, state) do
     if Process.alive?(state.tasks), do: Supervisor.stop(state.tasks)
     :ok
   end
+  defp resource_ids(opts) do
+    opts
+    |> Keyword.put_new_lazy(:request_id, &id/0)
+    |> Keyword.put_new_lazy(:attempt_id, &id/0)
+    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: id()} end)
+  end
+
+  defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+
 end

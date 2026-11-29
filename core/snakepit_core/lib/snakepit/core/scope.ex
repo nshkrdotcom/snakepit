@@ -28,7 +28,7 @@ defmodule Snakepit.Core.Scope do
 
   def validate(%__MODULE__{} = scope) do
     if Contract.fields(scope, @identities) and is_integer(scope.generation) and
-         scope.generation >= 0 and
+         scope.generation in 0..4_294_967_295 and
          (is_nil(scope.pool) or is_map(scope.pool)) do
       Value.validate(scope.pool, max_depth: 4, max_items: 64, max_bytes: 4096)
     else
@@ -51,11 +51,15 @@ defmodule Snakepit.Core.Scope do
     do: Map.new(@fields, &{Atom.to_string(&1), Map.get(scope, &1)})
 
   def from_map(map) when is_map(map) do
-    scope = struct(__MODULE__, Map.new(@fields, &{&1, Map.get(map, Atom.to_string(&1))}))
+    if MapSet.new(Map.keys(map)) != MapSet.new(Enum.map(@fields, &Atom.to_string/1)) do
+      Contract.error(:invalid_scope, "Unexpected identity fields")
+    else
+      scope = struct(__MODULE__, Map.new(@fields, &{&1, Map.get(map, Atom.to_string(&1))}))
 
-    case validate(scope) do
-      :ok -> {:ok, scope}
-      error -> error
+      case validate(scope) do
+        :ok -> {:ok, scope}
+        error -> error
+      end
     end
   end
 

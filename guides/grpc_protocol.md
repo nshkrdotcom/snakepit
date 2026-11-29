@@ -171,3 +171,16 @@ Primary library references: [gRPC 1.1.0 connection options](https://hex.pm/packa
 ## Local binding contract versus the wire
 
 The existing envelope and protocol version establish worker/incarnation/session identity. The local Binding exposes these via hello and sends `{:snakepit_binding_event, binding_ref, {:session_lost, fence}}`. This reference is local-only. Endpoint accepts only the current binding fence. Host-local `Request.requirements` is deliberately not serialized; a remote client is still subject to guest-side authentication, operation authorization and resource checks. Structural capability facts are carried in the existing bounded tagged capabilities map, with schema `snakepit.capabilities/1` and exact versioned namespaces. No new RPC or protobuf field is introduced.
+
+### Body contract and owned-peer authentication
+
+Hello requires `body_contract: "snakepit.body/2"` on both sides and a versioned
+capability map. The protobuf service remains protocol 1. Tagged integer text is
+canonical and limited to 4096 bytes, and scope generations are unsigned 32-bit.
+An owned binding also submits a fresh launch challenge and verifies an HMAC-SHA256
+of length-prefixed challenge, worker, incarnation and session identifiers. The
+custodian supplies the per-launch credential through controlled containment and
+checks the same receipt before admitting the endpoint. Attached sessions never
+claim that proof. Expired or abandoned sessions remain retired for that guest
+incarnation even after cleanup. Resource-producing responses require local
+confirmation by the original owner before the endpoint admits more work.

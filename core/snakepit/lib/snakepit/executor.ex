@@ -5,7 +5,7 @@ defmodule Snakepit.Executor do
   Dispatch loss is conservatively unknown. Lookup absence is provably rejected.
   """
   @behaviour Snakepit.Core.Executor
-  alias Snakepit.Core.{Error, Operation, Outcome, Request, Target}
+  alias Snakepit.Core.{Error, Outcome, Request, Target}
 
   @impl true
   def invoke(target, request, opts \\ []) do
@@ -55,13 +55,7 @@ defmodule Snakepit.Executor do
     end
   end
 
-  defp control_request(action, scope, opts) do
-    %Request{request_id: Keyword.get_lazy(opts, :request_id, &id/0),
-      attempt_id: Keyword.get_lazy(opts, :attempt_id, &id/0),
-      trace: Keyword.get_lazy(opts, :trace, fn -> Snakepit.trace() end),
-      budget_ms: Keyword.get(opts, :budget_ms, 5_000), scope: scope,
-      operation: %Operation{namespace: "snakepit.resource", name: Atom.to_string(action), payload: %{}}}
-  end
+  defp control_request(action, scope, opts), do: Request.resource(Atom.to_string(action), scope, %{}, resource_ids(opts))
 
   defp control_options(request, opts) do
     opts |> Keyword.put_new(:caller, self()) |> Keyword.put(:request_id, request.request_id)
@@ -107,5 +101,13 @@ defmodule Snakepit.Executor do
   catch
     :exit, _ -> {:error, Error.new(:target_unavailable)}
   end
+  defp resource_ids(opts) do
+    opts
+    |> Keyword.put_new_lazy(:request_id, &id/0)
+    |> Keyword.put_new_lazy(:attempt_id, &id/0)
+    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: id()} end)
+  end
+
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+
 end

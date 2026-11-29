@@ -66,8 +66,18 @@ defmodule Snakepit.Core.Value do
   defp walk(value, depth, state, limits) when is_boolean(value),
     do: charge(depth, state, 1, limits)
 
-  defp walk(value, depth, state, limits) when is_integer(value),
-    do: charge(depth, state, byte_size(Integer.to_string(value)), limits)
+  defp walk(value, depth, state, limits) when is_integer(value) do
+    # Bound the work before conversion; sign is part of the 4096 byte limit.
+    if abs(value) < Integer.pow(10, 4096) do
+      digits = byte_size(Integer.to_string(value))
+
+      if digits <= 4096,
+        do: charge(depth, state, digits, limits),
+        else: invalid("Integer exceeds decimal limit")
+    else
+      invalid("Integer exceeds decimal limit")
+    end
+  end
 
   defp walk(value, depth, state, limits) when is_float(value) do
     if finite?(value),
@@ -177,53 +187,62 @@ defmodule Snakepit.Core.Value do
         |> Enum.map(fn {key, item} -> [key, to_wire(item)] end)
     }
 
-  defp from_wire(%{"type" => "null"}, depth, state, limits),
+  defp from_wire(%{"type" => "null"} = wire, depth, state, limits) when map_size(wire) == 1,
     do: decoded(nil, depth, state, limits)
 
-  defp from_wire(%{"type" => "boolean", "value" => value}, depth, state, limits)
-       when is_boolean(value),
+  defp from_wire(%{"type" => "boolean", "value" => value} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_boolean(value),
        do: decoded(value, depth, state, limits)
 
-  defp from_wire(%{"type" => "string", "value" => value}, depth, state, limits)
-       when is_binary(value),
+  defp from_wire(%{"type" => "string", "value" => value} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_binary(value),
        do: decoded(value, depth, state, limits)
 
-  defp from_wire(%{"type" => "float", "value" => value}, depth, state, limits)
-       when is_float(value),
+  defp from_wire(%{"type" => "float", "value" => value} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_float(value),
        do: decoded(value, depth, state, limits)
 
-  defp from_wire(%{"type" => "integer", "value" => value}, depth, state, limits)
-       when is_binary(value) do
+  defp from_wire(%{"type" => "integer", "value" => value} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_binary(value) do
     with {:ok, _} <- charge(depth, state, byte_size(value), limits) do
-      if Regex.match?(~r/\A-?(0|[1-9][0-9]*)\z/, value),
-        do: decoded(String.to_integer(value), depth, state, limits),
-        else: invalid("Integer must be a canonical decimal string")
+      if byte_size(value) <= 4096 and value != "-0" and
+           Regex.match?(~r/\A-?(0|[1-9][0-9]*)\z/, value),
+         do: decoded(String.to_integer(value), depth, state, limits),
+         else: invalid("Integer must be a canonical decimal string")
     end
   end
 
-  defp from_wire(%{"type" => "bytes", "value" => value}, depth, state, limits)
-       when is_binary(value) do
+  defp from_wire(%{"type" => "bytes", "value" => value} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_binary(value) do
     # Base64 adds at most one third plus padding; reject before allocating decoded bytes.
     if byte_size(value) <= div(limits.max_bytes * 4, 3) + 4 do
       case Base.decode64(value) do
-        {:ok, bytes} -> decoded(%Bytes{data: bytes}, depth, state, limits)
-        :error -> invalid("Bytes must be valid base64")
+        {:ok, bytes} ->
+          if Base.encode64(bytes) == value,
+            do: decoded(%Bytes{data: bytes}, depth, state, limits),
+            else: invalid("Noncanonical base64")
+
+        :error ->
+          invalid("Bytes must be valid base64")
       end
     else
       invalid("Encoded bytes exceed budget")
     end
   end
 
-  defp from_wire(%{"type" => "handle", "value" => map}, depth, state, limits) do
+  defp from_wire(%{"type" => "handle", "value" => map} = wire, depth, state, limits)
+       when map_size(wire) == 2 do
     with {:ok, handle} <- Handle.from_map(map), do: decoded(handle, depth, state, limits)
   end
 
   defp from_wire(
-         %{"type" => "extension", "namespace" => namespace, "name" => name, "value" => child},
+         %{"type" => "extension", "namespace" => namespace, "name" => name, "value" => child} =
+           wire,
          depth,
          state,
          limits
-       ) do
+       )
+       when map_size(wire) == 4 do
     if Contract.id?(namespace) and Contract.id?(name) do
       with {:ok, next} <- charge(depth, state, byte_size(namespace) + byte_size(name), limits),
            {:ok, value, after_child} <- from_wire(child, depth + 1, next, limits),
@@ -233,8 +252,8 @@ defmodule Snakepit.Core.Value do
     end
   end
 
-  defp from_wire(%{"type" => "list", "value" => values}, depth, state, limits)
-       when is_list(values) do
+  defp from_wire(%{"type" => "list", "value" => values} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_list(values) do
     with {:ok, next} <- charge(depth, state, 0, limits) do
       Enum.reduce_while(values, {:ok, [], next}, fn wire, {:ok, result, current} ->
         case from_wire(wire, depth + 1, current, limits) do
@@ -246,8 +265,8 @@ defmodule Snakepit.Core.Value do
     end
   end
 
-  defp from_wire(%{"type" => "map", "value" => pairs}, depth, state, limits)
-       when is_list(pairs) do
+  defp from_wire(%{"type" => "map", "value" => pairs} = wire, depth, state, limits)
+       when map_size(wire) == 2 and is_list(pairs) do
     with {:ok, next} <- charge(depth, state, 0, limits) do
       Enum.reduce_while(pairs, {:ok, %{}, next}, fn
         [key, wire], {:ok, result, current} when is_binary(key) ->

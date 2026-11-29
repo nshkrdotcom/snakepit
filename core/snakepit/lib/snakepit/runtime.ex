@@ -100,11 +100,15 @@ defmodule Snakepit.Config do
   alias Snakepit.Core.{Contract, Target}
 
   def validate!(opts) do
+    keys!(opts, [:name, :registry, :authority_id, :workers, :pools, :lifecycle_stores, :allow_shared_workers])
+    unless is_boolean(Keyword.get(opts, :allow_shared_workers, false)), do: raise(ArgumentError, "invalid shared-worker policy")
     authority = Keyword.get(opts, :authority_id, "snakepit")
     unless Contract.id?(authority), do: raise(ArgumentError, "authority_id must be a bounded string")
     workers = Keyword.get(opts, :workers, [])
     pools = Keyword.get(opts, :pools, [])
     stores = Keyword.get(opts, :lifecycle_stores, [])
+    unless Enum.all?([workers, pools, stores], &is_list/1), do: raise(ArgumentError, "invalid topology collections")
+    Enum.each(stores, &keys!(&1, [:id, :provider, :provider_options, :shutdown_timeout_ms, :start_timeout, :max_restarts, :max_seconds]))
     store_ids = Enum.map(stores, &Keyword.fetch!(&1, :id))
     unless Enum.all?(store_ids, &Contract.id?/1) and Enum.uniq(store_ids) == store_ids,
       do: raise(ArgumentError, "lifecycle store identities must be unique bounded strings")
@@ -131,17 +135,29 @@ defmodule Snakepit.Config do
     unless Enum.uniq(owned_ids) == owned_ids,
       do: raise(ArgumentError, "owned intent identities must be unique across the topology")
     Enum.each(workers, fn worker ->
-      Keyword.fetch!(worker, :binding)
-      Keyword.fetch!(worker, :binding_options)
+      endpoint = worker |> Keyword.delete(:lifecycle) |> Keyword.put(:authority_id, authority)
+      unless Snakepit.Worker.Endpoint.validate_options(endpoint) == :ok,
+        do: raise(ArgumentError, "invalid worker configuration")
+      if worker[:binding] == Snakepit.GRPC.Binding do
+        unless match?({:ok, _}, apply(Snakepit.GRPC.Config, :validate, [worker[:binding_options]])),
+          do: raise(ArgumentError, "invalid gRPC binding configuration")
+      end
       if lifecycle = Keyword.get(worker, :lifecycle) do
         unless Keyword.fetch!(lifecycle, :store) in store_ids,
           do: raise(ArgumentError, "owned worker needs an explicitly declared lifecycle store")
-        unless Enum.all?(Keyword.keys(lifecycle), &(&1 in [:store, :intent, :start_timeout])),
+        unless Keyword.keyword?(lifecycle) and Enum.uniq(Keyword.keys(lifecycle)) == Keyword.keys(lifecycle) and Enum.all?(Keyword.keys(lifecycle), &(&1 in [:store, :intent, :start_timeout])),
           do: raise(ArgumentError, "provider and recovery options belong to the lifecycle store")
-        Keyword.fetch!(lifecycle, :intent)
+        intent = Keyword.fetch!(lifecycle, :intent)
+        store = Enum.find(stores, &(&1[:id] == lifecycle[:store]))
+        if store[:provider] == Snakepit.Worker.Systemd and
+           not match?({:ok, _}, Snakepit.Worker.Systemd.plan(intent, Keyword.get(store, :provider_options, []))),
+          do: raise(ArgumentError, "invalid owned worker intent")
       end
     end)
     Enum.each(pools, fn pool ->
+      if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
+        keys!(pool, [:id, :workers, :implementation, :max_active, :max_queue, :policy, :telemetry_sink])
+      end
       members = Keyword.fetch!(pool, :workers)
       unless is_list(members) and members != [], do: raise(ArgumentError, "a pool needs explicit members")
       Enum.each(members, fn
@@ -154,6 +170,10 @@ defmodule Snakepit.Config do
           end
         _ -> raise ArgumentError, "pool member must be an id or Target"
       end)
+      if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
+        targets = Enum.map(members, fn member -> if is_binary(member), do: Snakepit.worker(member, authority_id: authority), else: member end)
+        Snakepit.Pool.Model.new(targets, pool)
+      end
     end)
     memberships = for pool <- pools, member <- Keyword.fetch!(pool, :workers) do
       case member do
@@ -165,6 +185,12 @@ defmodule Snakepit.Config do
     unless Keyword.get(opts, :allow_shared_workers, false) or Enum.uniq(memberships) == memberships,
       do: raise(ArgumentError, "shared workers require explicit allow_shared_workers: true")
     :ok
+  end
+
+  defp keys!(opts, allowed) do
+    unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
+           Enum.all?(Keyword.keys(opts), &(&1 in allowed)),
+      do: raise(ArgumentError, "invalid, duplicate or unknown configuration keys")
   end
 end
 

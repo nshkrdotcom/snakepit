@@ -19,7 +19,7 @@ defmodule Snakepit.Worker.Systemd do
   alias Snakepit.Worker.Lifecycle.Provider
 
   @properties ~w(Id LoadState ActiveState SubState Job ControlGroup InvocationID Description Type ExitType KillMode SendSIGKILL Restart MemoryMax TasksMax)
-  @record_keys ~w(store_namespace id user command working_directory environment_file unit control_group cgroup_root stop_timeout_ms memory_max_bytes max_tasks)
+  @record_keys ~w(format identity_algorithm manager_domain launch_proof_ref store_namespace id user command working_directory environment_file unit control_group cgroup_root stop_timeout_ms memory_max_bytes max_tasks)
 
   @impl true
   def reconcile(opts) do
@@ -37,21 +37,24 @@ defmodule Snakepit.Worker.Systemd do
           |> Keyword.put(:max_output_bytes, min(1_048_576, (maximum + 1) * 128))
 
         with :ok <- private_directory(directory),
-             {:ok, names} <- inventory(directory, maximum, bounded_opts) do
+             :ok <- discard_pending_records(directory, maximum, bounded_opts),
+             {:ok, names} <- inventory(directory, maximum, bounded_opts),
+             :ok <- validate_inventory(directory, names, bounded_opts) do
           Enum.reduce_while(names, :ok, fn name, :ok ->
             result =
               with {:ok, record} <- read_record(Path.join(directory, name)),
                    intent <- intent_from_record(record),
-                   {:ok, plan} <- plan(intent, bounded_opts),
+                   recovery_opts <- record_options(record, bounded_opts),
+                   {:ok, plan} <- plan(intent, recovery_opts),
                    true <- name == plan.unit <> ".intent" and record == plan.record,
-                   {:ok, status} <- inspect(intent, bounded_opts) do
+                   {:ok, status} <- inspect(intent, recovery_opts) do
                 case status do
                   :absent ->
-                    :ok
+                    retire_record(intent, recovery_opts)
 
                   {:present, original} ->
-                    case reclaim(intent, original, :cold_start_reconciliation, bounded_opts) do
-                      {:ok, :gone} -> :ok
+                    case reclaim(intent, original, :cold_start_reconciliation, recovery_opts) do
+                      {:ok, :gone} -> retire_record(intent, recovery_opts)
                       {:error, _} = error -> error
                     end
                 end
@@ -77,6 +80,18 @@ defmodule Snakepit.Worker.Systemd do
     end
   end
 
+  defp validate_inventory(directory, names, opts) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      with {:ok, record} <- read_record(Path.join(directory, name)),
+           {:ok, plan} <- plan(intent_from_record(record), record_options(record, opts)),
+           true <- name == plan.unit <> ".intent" and record == plan.record do
+        {:cont, :ok}
+      else
+        _ -> {:halt, failure(:unsupported_or_conflicting_intent)}
+      end
+    end)
+  end
+
   @impl true
   def inventory(opts) do
     directory = Keyword.get(opts, :record_dir)
@@ -96,9 +111,10 @@ defmodule Snakepit.Worker.Systemd do
         Enum.reduce_while(names, {:ok, []}, fn name, {:ok, records} ->
           with {:ok, record} <- read_record(Path.join(directory, name)),
                intent = intent_from_record(record),
-               {:ok, plan} <- plan(intent, bounded),
+               recovery_opts <- record_options(record, bounded),
+               {:ok, plan} <- plan(intent, recovery_opts),
                true <- name == plan.unit <> ".intent" and record == plan.record,
-               {:ok, status} <- inspect(intent, bounded) do
+               {:ok, status} <- inspect(intent, recovery_opts) do
             {:cont, {:ok, [%{id: record["id"], unit: plan.unit, status: status} | records]}}
           else
             _ -> {:halt, failure(:inventory_unproven)}
@@ -121,11 +137,37 @@ defmodule Snakepit.Worker.Systemd do
 
       if length(names) <= maximum and
            Enum.all?(names, fn name ->
-             String.valid?(name) and
-               Regex.match?(~r/\Asnakepit-[0-9a-f]{64}\.service\.intent\z/, name)
+             String.valid?(name) and (record_name?(name) or pending_name?(name))
            end),
-         do: {:ok, Enum.sort(names)},
+         do: {:ok, names |> Enum.filter(&record_name?/1) |> Enum.sort()},
          else: failure(:intent_inventory_limit_or_unknown_entry)
+    end
+  end
+
+  defp record_name?(name), do: Regex.match?(~r/\Asnakepit-[0-9a-f]{64}\.service\.intent\z/, name)
+
+  defp pending_name?(name),
+    do: Regex.match?(~r/\Asnakepit-[0-9a-f]{64}\.service\.intent\.pending-[0-9a-f]{32}\z/, name)
+
+  defp discard_pending_records(directory, maximum, opts) do
+    with :ok <- authority(opts),
+         {:ok, _} <- inventory(directory, maximum, opts),
+         {:ok, names} <- File.ls(directory) do
+      result =
+        Enum.reduce_while(Enum.filter(names, &pending_name?/1), :ok, fn name, :ok ->
+          path = Path.join(directory, name)
+
+          with :ok <- authority(opts),
+               {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
+               true <- Bitwise.band(mode, 0o077) == 0,
+               :ok <- File.rm(path) do
+            {:cont, :ok}
+          else
+            _ -> {:halt, failure(:unsafe_pending_record)}
+          end
+        end)
+
+      with :ok <- result, {:ok, _} <- successful("sync", ["-f", directory], opts), do: :ok
     end
   end
 
@@ -147,14 +189,28 @@ defmodule Snakepit.Worker.Systemd do
     record = :erlang.binary_to_term(bytes, [:safe])
 
     if is_map(record) and Enum.sort(Map.keys(record)) == Enum.sort(@record_keys) and
+         record["format"] == "snakepit.systemd.intent/1" and
+         record["identity_algorithm"] == "etf-sha256/1" and record["manager_domain"] == "system" and
+         record["launch_proof_ref"] == "snakepit-launch-proof" and
          Value.validate(record, max_depth: 8, max_items: 1_024, max_bytes: 1_048_576) == :ok,
        do: {:ok, record},
-       else: failure(:invalid_intent_record)
+       else: failure(:unsupported_or_invalid_intent_record)
   rescue
     ArgumentError -> failure(:invalid_intent_record)
   end
 
   def decode_record(_), do: failure(:invalid_intent_record)
+
+  # Use the record's original containment inputs, not current desired defaults.
+  # A changed store namespace is a different authority and fails closed.
+  defp record_options(record, opts) do
+    namespace =
+      Keyword.get(opts, :store_namespace, Path.expand(Keyword.fetch!(opts, :record_dir)))
+
+    if namespace == record["store_namespace"],
+      do: Keyword.put(opts, :cgroup_root, record["cgroup_root"]),
+      else: opts
+  end
 
   defp intent_from_record(record),
     do: %{
@@ -317,6 +373,10 @@ defmodule Snakepit.Worker.Systemd do
       control_group = "/system.slice/" <> unit
 
       record = %{
+        "format" => "snakepit.systemd.intent/1",
+        "identity_algorithm" => "etf-sha256/1",
+        "manager_domain" => "system",
+        "launch_proof_ref" => "snakepit-launch-proof",
         "store_namespace" => store_namespace,
         "id" => intent.id,
         "user" => user,
@@ -342,6 +402,7 @@ defmodule Snakepit.Worker.Systemd do
         "--slice=system.slice",
         "--expand-environment=no",
         "--remain-after-exit",
+        "--collect",
         "--uid=" <> user,
         "--property=ExitType=cgroup",
         "--property=KillMode=control-group",
@@ -503,25 +564,51 @@ defmodule Snakepit.Worker.Systemd do
   end
 
   defp start_unit(plan, opts) do
-    with {:ok, properties} <- show(plan.unit, opts), :ok <- inactive(properties) do
-      result =
-        if properties["LoadState"] == "not-found" do
-          successful("systemd-run", plan.arguments, opts)
-        else
-          with :ok <- configured_unit(plan, properties),
-               :ok <- inactive(properties),
-               do:
-                 successful(
-                   "systemctl",
-                   ["--system", "--no-ask-password", "start", plan.unit],
-                   opts
-                 )
-        end
+    secret = Keyword.get(opts, :launch_secret)
 
-      case result do
-        {:ok, _} -> :ok
-        {:error, _} = error -> error
+    with true <- is_binary(secret) and byte_size(secret) == 32,
+         {:ok, properties} <- show(plan.unit, opts),
+         :ok <- inactive(properties),
+         true <- properties["LoadState"] == "not-found" do
+      # The manager copies a launch-specific credential into its protected
+      # per-unit credential directory. The source is ephemeral tmpfs, not the
+      # durable intent record or command line. Never restart an old unit with
+      # its previous credential source.
+      directory =
+        Path.join(
+          "/dev/shm",
+          "snakepit-proof-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+        )
+
+      case File.mkdir(directory) do
+        :ok ->
+          path = Path.join(directory, "proof")
+
+          try do
+            with :ok <- File.chmod(directory, 0o700),
+                 :ok <- File.write(path, secret, [:binary, :exclusive]),
+                 :ok <- File.chmod(path, 0o600),
+                 {properties, command} <- Enum.split_while(plan.arguments, &(&1 != "--")),
+                 {:ok, _} <-
+                   successful(
+                     "systemd-run",
+                     properties ++
+                       ["--property=LoadCredential=snakepit-launch-proof:" <> path] ++ command,
+                     opts
+                   ),
+                 do: :ok
+          after
+            File.rm(path)
+            File.rmdir(directory)
+          end
+
+        _ ->
+          failure(:launch_credential_unavailable)
       end
+    else
+      false -> failure(:fresh_launch_required)
+      {:error, _} = error -> error
+      _ -> failure(:launch_credential_unavailable)
     end
   end
 
@@ -603,27 +690,56 @@ defmodule Snakepit.Worker.Systemd do
   end
 
   defp immutable_record(path, bytes) do
-    case File.open(path, [:write, :exclusive, :binary]) do
+    temporary = path <> ".pending-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    case File.open(temporary, [:write, :exclusive, :binary]) do
       {:ok, file} ->
         try do
-          with :ok <- File.chmod(path, 0o600),
-               :ok <- IO.binwrite(file, bytes),
-               :ok <- :file.sync(file),
-               do: :ok
+          result =
+            try do
+              with :ok <- File.chmod(temporary, 0o600),
+                   :ok <- IO.binwrite(file, bytes),
+                   :ok <- :file.sync(file),
+                   do: :ok
+            after
+              File.close(file)
+            end
+
+          with :ok <- result do
+            case File.ln(temporary, path) do
+              :ok -> :ok
+              {:error, :eexist} -> compare_record(path, bytes)
+              _ -> failure(:intent_publish_failed)
+            end
+          end
         after
-          File.close(file)
+          File.rm(temporary)
         end
 
-      {:error, :eexist} ->
-        compare_record(path, bytes)
-
-      {:error, _} ->
+      _ ->
         failure(:intent_write_failed)
     end
   end
 
+  @impl true
+  def retire_record(intent, opts) do
+    with :ok <- authority(opts),
+         {:ok, plan} <- plan(intent, opts),
+         {:ok, :absent} <- inspect(intent, opts),
+         :ok <- authority(opts),
+         :ok <- File.rm(plan.record_path),
+         {:ok, _} <- successful("sync", ["-f", plan.record_dir], opts) do
+      :ok
+    else
+      {:error, %Error{}} = error -> error
+      _ -> failure(:intent_retirement_unproven)
+    end
+  end
+
   defp compare_record(path, bytes) do
-    with {:ok, %File.Stat{type: :regular, size: size}} when size <= 1_048_576 <- File.lstat(path),
+    with {:ok, %File.Stat{type: :regular, size: size, mode: mode}} when size <= 1_048_576 <-
+           File.lstat(path),
+         true <- Bitwise.band(mode, 0o077) == 0,
          {:ok, ^bytes} <- File.read(path) do
       :ok
     else

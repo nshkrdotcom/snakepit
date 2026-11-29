@@ -31,7 +31,8 @@ defmodule Snakepit.Worker.Lifecycle.Provider do
   @callback launch(map(), term()) :: {:ok, term()} | {:error, Error.t()}
   @callback reclaim(map(), term(), term(), term()) :: {:ok, :gone} | {:error, Error.t()}
   @callback inventory(term()) :: {:ok, [map()]} | {:error, Error.t()}
-  @optional_callbacks inventory: 1
+  @callback retire_record(map(), term()) :: :ok | {:error, Error.t()}
+  @optional_callbacks inventory: 1, retire_record: 2
 
   @doc "Optional deployment-owned authority predicate; not an atomic OS lock."
   def authority?(options) when is_list(options) do
@@ -72,6 +73,7 @@ defmodule Snakepit.Worker.Lifecycle do
   use GenServer
   alias Snakepit.Core.Error
   alias Snakepit.Worker.Lifecycle.Provider
+  alias Snakepit.Worker.Observation
 
   def start_link(opts),
     do:
@@ -91,10 +93,12 @@ defmodule Snakepit.Worker.Lifecycle do
       type: :worker
     }
 
+  def launch_proof(server), do: GenServer.call(server, :launch_proof)
+
   def attach(server, endpoint, identity),
     do: GenServer.call(server, {:attach, endpoint, identity})
 
-  def retire(server, reason), do: GenServer.cast(server, {:retire, reason})
+  def retire(server, reason), do: GenServer.call(server, {:retire, reason})
   def authority_lost(server), do: GenServer.call(server, :authority_lost)
   def status(server), do: GenServer.call(server, :status)
 
@@ -120,6 +124,7 @@ defmodule Snakepit.Worker.Lifecycle do
         options: options,
         intent: intent,
         receipt: :unknown,
+        launch_secret: nil,
         tasks: tasks,
         task: nil,
         endpoint: nil,
@@ -162,10 +167,19 @@ defmodule Snakepit.Worker.Lifecycle do
   defp provision(state) do
     case recover(state) do
       {:ok, recovered} ->
-        case provider_call(state.provider, :launch, [state.intent, state.options]) do
+        secret = :crypto.strong_rand_bytes(32)
+        launch_options = Keyword.put(state.options, :launch_secret, secret)
+
+        case provider_call(state.provider, :launch, [state.intent, launch_options]) do
           {:ok, receipt} ->
             {:ok,
-             %{recovered | phase: :running, receipt: {:known, receipt}, capacity_owned: true}}
+             %{
+               recovered
+               | phase: :running,
+                 receipt: {:known, receipt},
+                 capacity_owned: true,
+                 launch_secret: secret
+             }}
 
           result ->
             {:error, failure(result, :invalid_launch_receipt),
@@ -210,6 +224,19 @@ defmodule Snakepit.Worker.Lifecycle do
      state}
   end
 
+  def handle_call(
+        :launch_proof,
+        _from,
+        %{phase: :running, authority_valid: true, endpoint: nil} = state
+      ) do
+    if Provider.authority?(state.options) and is_binary(state.launch_secret),
+      do: {:reply, {:ok, state.launch_secret}, state},
+      else: {:reply, {:error, Error.new(:launch_proof_unavailable)}, state}
+  end
+
+  def handle_call(:launch_proof, _from, state),
+    do: {:reply, {:error, Error.new(:launch_proof_unavailable)}, state}
+
   def handle_call(:authority_lost, _from, state) do
     if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
     # A previously accepted OS command cannot be cancelled by killing its controller.
@@ -227,25 +254,38 @@ defmodule Snakepit.Worker.Lifecycle do
 
   def handle_call(
         {:attach, endpoint, identity},
-        _from,
-        %{phase: :running, authority_valid: true} = state
+        {endpoint, _},
+        %{phase: :running, authority_valid: true, endpoint: nil, receipt: {:known, receipt}} =
+          state
       ) do
-    if state.endpoint_monitor, do: Process.demonitor(state.endpoint_monitor, [:flush])
-
-    {:reply, :ok,
-     %{
-       state
-       | endpoint: endpoint,
-         endpoint_monitor: Process.monitor(endpoint),
-         identity: identity
-     }}
+    with true <-
+           Map.get(identity, :launch_verified) == true and Provider.authority?(state.options),
+         {:ok, {:present, ^receipt}} <-
+           provider_call(state.provider, :inspect, [state.intent, state.options]) do
+      {:reply, :ok,
+       %{
+         state
+         | endpoint: endpoint,
+           endpoint_monitor: Process.monitor(endpoint),
+           identity: Map.delete(identity, :launch_verified),
+           launch_secret: nil
+       }}
+    else
+      _ -> {:reply, {:error, Error.new(:owned_peer_unverified)}, state}
+    end
   end
 
   def handle_call({:attach, _, _}, _from, state),
     do: {:reply, {:error, Error.new(:not_running)}, state}
 
-  @impl true
-  def handle_cast({:retire, reason}, state), do: {:noreply, reclaim(state, reason)}
+  def handle_call({:retire, reason}, {caller, _}, state) do
+    if is_nil(state.endpoint) or caller == state.endpoint or state.phase == :quarantined or
+         not Process.alive?(state.endpoint) do
+      {:reply, :ok, reclaim(state, reason)}
+    else
+      {:reply, {:error, Error.new(:endpoint_drain_required)}, state}
+    end
+  end
 
   @impl true
   def handle_info({ref, {:reclamation, receipt, result}}, %{task: %{ref: ref}} = state) do
@@ -254,7 +294,8 @@ defmodule Snakepit.Worker.Lifecycle do
 
     case result do
       {:ok, :gone} ->
-        {:noreply, %{state | phase: :gone, capacity_owned: false, last_error: nil}}
+        {:noreply,
+         %{state | phase: :gone, capacity_owned: false, launch_secret: nil, last_error: nil}}
 
       _ ->
         {:noreply,
@@ -300,6 +341,7 @@ defmodule Snakepit.Worker.Lifecycle do
 
   defp reclaim(state, reason) do
     if Provider.authority?(state.options) do
+      if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
       task = cleanup_task(state, reason)
       Observation.emit(state.telemetry_sink, [:snakepit, :lifecycle, :reclaiming], %{}, %{})
       %{state | task: task, phase: :reclaiming, reason: reason, last_error: nil}
@@ -317,7 +359,20 @@ defmodule Snakepit.Worker.Lifecycle do
 
   defp cleanup_task(state, reason) do
     Task.Supervisor.async_nolink(state.tasks, fn ->
-      cleanup(state.provider, state.intent, state.receipt, reason, state.options)
+      case cleanup(state.provider, state.intent, state.receipt, reason, state.options) do
+        {:reclamation, receipt, {:ok, :gone}} = result ->
+          if function_exported?(state.provider, :retire_record, 2) do
+            case provider_call(state.provider, :retire_record, [state.intent, state.options]) do
+              :ok -> result
+              error -> {:reclamation, receipt, error}
+            end
+          else
+            result
+          end
+
+        result ->
+          result
+      end
     end)
   end
 
@@ -334,7 +389,7 @@ defmodule Snakepit.Worker.Lifecycle do
   end
 
   defp provider_call(provider, callback, arguments) do
-    if callback in [:persist_intent, :launch, :reclaim] and
+    if callback in [:persist_intent, :launch, :reclaim, :retire_record] and
          not Provider.authority?(List.last(arguments)),
        do: {:error, Error.new(:store_authority_lost)},
        else: apply(provider, callback, arguments)
@@ -350,6 +405,9 @@ defmodule Snakepit.Worker.Lifecycle do
 
   defp failure({:error, %Error{} = error}, _code), do: error
   defp failure(_result, code), do: Error.new(code)
+
+  @impl true
+  def format_status(status), do: Map.put(status, :state, :redacted_lifecycle)
 
   @impl true
   def terminate(reason, state) do
