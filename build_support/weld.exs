@@ -1,10 +1,10 @@
 [
   schema: 2,
-  workspace: [root: "..", projects: ["apps/*"]],
+  workspace: [root: "..", projects: ["core/*", "extensions/*"]],
   artifacts: [
     snakepit: [
       layout: :flat,
-      roots: ["apps/snakepit"],
+      roots: ["core/snakepit"],
       flat: [readme: "README.md"],
       inputs: [
         [path: "mix.exs", type: :file],

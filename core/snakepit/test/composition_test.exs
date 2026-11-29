@@ -128,6 +128,7 @@ defmodule Snakepit.CompositionTest do
   end
 
   test "owned custody establishment failure cannot become an ignored healthy host child" do
+    Process.flag(:trap_exit, true)
     assert {:error, _} = Snakepit.Runtime.start_link(authority_id: "host",
       lifecycle_stores: [[id: "store", provider: RecoveryStore, provider_options: [observer: self()]]],
       workers: [[id: "owned", binding: Binding, binding_options: [],

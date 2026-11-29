@@ -5,7 +5,7 @@ defmodule Snakepit.MixProject do
      deps: [
        {:snakepit_core, path: "../snakepit_core"},
        {:snakepit_worker, path: "../snakepit_worker"},
-       {:snakepit_grpc, path: "../snakepit_grpc"},
+       {:snakepit_grpc, path: "../../extensions/snakepit_grpc"},
        {:snakepit_pool, path: "../snakepit_pool"},
        {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
      ], docs: [main: "readme", extras: ["../../README.md" | Path.wildcard("../../guides/*.md")]]]

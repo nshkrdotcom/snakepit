@@ -1,6 +1,6 @@
 # Build and release checks
 
-The repository root is tooling only. `apps/` contains five ordinary Mix
+The repository root is tooling only. `core/` and `extensions/` contain five ordinary Mix
 projects. The root installs Blitz 0.5.0, Weld 0.20.3 and ExDoc; none belongs in
 the Snakepit runtime dependency closure. Component builds retain independent
 dependency and build directories. Blitz supplies its documented isolation and
@@ -23,7 +23,7 @@ project's dependencies before its ExDoc build. Pure component projects need no
 ExDoc runtime dependency. Individual project entry points remain ordinary Mix:
 
 ```sh
-cd apps/snakepit_core
+cd core/snakepit_core
 mix deps.get
 mix compile --warnings-as-errors
 mix test --warnings-as-errors
@@ -40,7 +40,7 @@ scripts/weld.sh path --artifact snakepit --kind full
 scripts/verify_weld.sh
 ```
 
-The manifest selects only `apps/snakepit`. Weld follows that project's actual
+The manifest selects only `core/snakepit`. Weld follows that project's actual
 internal dependency closure to select core, worker, gRPC and pool. `:flat`
 merges them into the `snakepit` package and `:snakepit` OTP application. The
 root tooling project is outside the discovery list. Native application metadata

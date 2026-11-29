@@ -25,7 +25,7 @@ defmodule Snakepit.Workspace.MixProject do
       ],
       blitz_workspace: [
         root: __DIR__,
-        projects: ["apps/*"],
+        projects: ["core/*", "extensions/*"],
         tasks: [
           deps_get: [args: ["deps.get"], preflight?: false],
           compile: [args: ["compile", "--warnings-as-errors"]],
@@ -44,7 +44,7 @@ defmodule Snakepit.Workspace.MixProject do
               id: "snakepit-docs",
               command: "mix",
               args: argv,
-              cd: Path.join(__DIR__, "apps/snakepit"),
+              cd: Path.join(__DIR__, "core/snakepit"),
               env: %{"MIX_ENV" => "dev"}
             )
           ]

@@ -249,6 +249,7 @@ defmodule Snakepit.Worker.EndpointTest do
   end
 
   test "resource and timer limits must be positive integers" do
+    Process.flag(:trap_exit, true)
     assert {:error, _} =
              Endpoint.start_link(
                authority_id: "test",

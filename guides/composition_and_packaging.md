@@ -2,7 +2,7 @@
 
 ## Native workspace
 
-The repository root is a tooling coordinator. `apps/` groups five ordinary Mix projects; it is not an umbrella and no component starts another component as a side effect of application loading. `apps/snakepit` selects the initial Core, Worker, gRPC and Pool closure. A host may instead depend on a smaller source closure and supply its own executor or binding.
+The repository root is a tooling coordinator. `core/` groups composition, contracts, worker and pool; `extensions/` contains the gRPC binding. These five ordinary Mix projects are not an umbrella and no component starts another component as a side effect of application loading. `core/snakepit` selects the initial Core, Worker, gRPC and Pool closure. A host may instead depend on a smaller source closure and supply its own executor or binding.
 
 Each project keeps its own dependency/build context. The root uses Blitz for dependency-aware command scheduling and its documented isolation. It does not substitute a workspace-global dependency graph for Mix or silently share mutable build output. This costs some repeated compilation across consumers but keeps leaf tests honest. Blitz and Weld are development tools outside the product closure.
 
@@ -10,7 +10,7 @@ Run native compilation/tests in a leaf or through root `mix setup` and `mix ci`.
 
 ## Flat product
 
-`build_support/weld.exs` discovers `apps/*` and selects only `apps/snakepit` as its root. Real dependency traversal must select the other four projects. Flat projection produces one `snakepit` package and surviving `:snakepit` OTP application. Internal component app identities disappear; module names, API contracts and explicitly constructed supervision do not change.
+`build_support/weld.exs` discovers `core/*` and `extensions/*` and selects only `core/snakepit` as its root. Real dependency traversal must select the other four projects. Flat projection produces one `snakepit` package and surviving `:snakepit` OTP application. Internal component app identities disappear; module names, API contracts and explicitly constructed supervision do not change.
 
 The artifact carries the neutral `.proto`, all merged library code and public guides. It carries no Python guest implementation. Private-asset lookup must follow actual surviving module/application ownership; code cannot rely on an absorbed `:snakepit_core` or `:snakepit_grpc` application existing after projection. Documentation files are planned through the supported Weld `files.docs` field, not an invented manifest `extras` option.
 
