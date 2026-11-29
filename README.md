@@ -17,13 +17,13 @@ This repository is an architectural skeleton. It contains real types, reducers, 
 
 | Project | Source dependencies | Role |
 |---|---|---|
-| `apps/snakepit_core` | None | Pure execution contracts, values, identities, attempt transitions |
-| `apps/snakepit_worker` | Core | Independently started endpoints and lifecycle authority |
-| `apps/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
-| `apps/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `apps/snakepit` | All four | Initial supervision and local authority resolution |
+| `core/snakepit_core` | None | Pure execution contracts, values, identities, attempt transitions |
+| `core/snakepit_worker` | Core | Independently started endpoints and lifecycle authority |
+| `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
+| `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
+| `core/snakepit` | All four | Initial supervision and local authority resolution |
 
-The root `mix.exs` contains Blitz, Weld, and documentation tooling only. Native projects have independent compile and test entry points. Weld aggregates the internal closure rooted at `apps/snakepit` into the existing `snakepit` artifact. No component requires a new Hex package.
+The root `mix.exs` contains Blitz, Weld, and documentation tooling only. Native projects have independent compile and test entry points. Weld aggregates the internal closure rooted at `core/snakepit` into the existing `snakepit` artifact. No component requires a new Hex package.
 
 ## Public shape
 
