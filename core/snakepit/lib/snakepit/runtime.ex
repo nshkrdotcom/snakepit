@@ -155,7 +155,8 @@ defmodule Snakepit.Config do
       if lifecycle = Keyword.get(worker, :lifecycle) do
         unless Keyword.fetch!(lifecycle, :store) in store_ids,
           do: raise(ArgumentError, "owned worker needs an explicitly declared lifecycle store")
-        unless Keyword.keyword?(lifecycle) and Enum.uniq(Keyword.keys(lifecycle)) == Keyword.keys(lifecycle) and Enum.all?(Keyword.keys(lifecycle), &(&1 in [:store, :intent, :start_timeout])),
+        unless Keyword.keyword?(lifecycle) and
+                 match?({:ok, _}, Keyword.validate(lifecycle, [:store, :intent, :start_timeout])),
           do: raise(ArgumentError, "provider and recovery options belong to the lifecycle store")
         intent = Keyword.fetch!(lifecycle, :intent)
         store = Enum.find(stores, &(&1[:id] == lifecycle[:store]))
@@ -198,8 +199,7 @@ defmodule Snakepit.Config do
   end
 
   defp keys!(opts, allowed) do
-    unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
-           Enum.all?(Keyword.keys(opts), &(&1 in allowed)),
+    unless Keyword.keyword?(opts) and match?({:ok, _}, Keyword.validate(opts, allowed)),
       do: raise(ArgumentError, "invalid, duplicate or unknown configuration keys")
   end
 end

@@ -149,16 +149,20 @@ fixture lives in the Bridge repository and exercises the public generated
 binding, Worker, optional pools and actual Python gRPC service over TCP. An
 in-memory codec probe is not a substitute for that fixture.
 
-The Elixir Protobuf DSL and Bridge’s Python descriptor/stubs were authored using
-the normal libraries because the authoring environment lacked protoc, Erlang,
-Elixir, Mix, grpcio and protobuf. They are deliberately not described as
-generated output. Before release, install the standard `protoc-gen-elixir`
-matching protobuf 0.17.1 and run Bridge’s `scripts/check_schema.sh` with this
-repository root. That gate actually invokes protoc, compares the canonical
-descriptor, compiles the generated Elixir modules in a separate VM, compares
-wire bytes and service metadata, and checks Python/BEAM byte agreement.
-Generation equivalence and native/live-network behavior remain unqualified
-until those commands run successfully in a provisioned environment.
+Edit the frame and RPC declarations in `priv/proto/snakepit_channel.proto`.
+The checked-in Elixir modules under `lib/generated/` are the output of
+`protoc-gen-elixir` 0.17.1 with the gRPC plugin. From `extensions/snakepit_grpc`
+regenerate into an empty directory with the following command.
+
+```sh
+protoc -I priv/proto --elixir_out=plugins=grpc:"$output_dir" priv/proto/snakepit_channel.proto
+```
+
+Use the entire output tree for `lib/generated/`. Before release, Bridge's
+`scripts/check_schema.sh ../snakepit` checks the generator version and compares
+that tree byte for byte, including file additions and removals. It also checks
+the Python descriptor, method paths, service metadata and cross-language wire
+vectors. The gRPC binding owns authentication, message limits and session fencing.
 
 Primary library references: [gRPC 1.1.0 connection options](https://hex.pm/packages/grpc/1.1.0/files/lib/grpc/client/connection.ex),
 [client message limits](https://hex.pm/packages/grpc/1.1.0/files/lib/grpc/client/message_limit.ex),
