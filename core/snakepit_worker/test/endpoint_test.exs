@@ -99,8 +99,12 @@ defmodule Snakepit.Worker.EndpointTest do
   test "original caller death remains visible through a forwarding task" do
     endpoint = endpoint("owner")
 
+    test_process = self()
     owner =
       spawn(fn ->
+        receive do
+          {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
+        end
         receive do
           :stop -> :ok
         end
@@ -130,7 +134,7 @@ defmodule Snakepit.Worker.EndpointTest do
     assert opening_request.operation.namespace == "snakepit.resource"
     assert opening_request.operation.name == "open_scope"
     send(opening_task, {:complete, nil})
-    assert {:ok, %Scope{} = scope} = Task.await(opening)
+    assert {:ok, %Scope{} = scope} = confirm(Task.await(opening))
     assert Endpoint.status(endpoint).scope_count == 1
     annotated = %{scope | pool: %{"selected_by" => "pool-a"}}
     invocation = %{request("resource-call") | scope: annotated}
@@ -147,7 +151,7 @@ defmodule Snakepit.Worker.EndpointTest do
     opening = Task.async(fn -> Endpoint.open_scope(endpoint, "handle-owner", caller: owner) end)
     assert_receive {:dispatched, opening_task, _}
     send(opening_task, {:complete, nil})
-    assert {:ok, scope} = Task.await(opening)
+    assert {:ok, scope} = confirm(Task.await(opening))
 
     handle = %Handle{
       authority_id: scope.authority_id,
@@ -182,8 +186,12 @@ defmodule Snakepit.Worker.EndpointTest do
   test "owner loss revokes scopes and runs bounded cleanup without a pool" do
     endpoint = endpoint("scope-owner")
 
+    test_process = self()
     owner =
       spawn(fn ->
+        receive do
+          {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
+        end
         receive do
           :stop -> :ok
         end
@@ -198,7 +206,8 @@ defmodule Snakepit.Worker.EndpointTest do
 
     assert_receive {:dispatched, opening_task, _}
     send(opening_task, {:complete, nil})
-    assert {:ok, scope} = Task.await(opening)
+    send(owner, {:publish, Task.await(opening)})
+    assert_receive {:published, {:ok, scope}}
     Process.exit(owner, :kill)
     assert_receive {:dispatched, cleanup_task, cleanup_request}
     assert cleanup_request.operation.name == "close_scope"
@@ -299,4 +308,6 @@ defmodule Snakepit.Worker.EndpointTest do
              "trace_id" => "scope-origin"
            }
   end
+  defp confirm(%Snakepit.Core.Publication{owner: owner, result: result, confirm: confirm})
+       when owner == self(), do: confirm.(result)
 end

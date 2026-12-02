@@ -2,6 +2,43 @@ defmodule Snakepit.Worker.SystemdTest do
   use ExUnit.Case, async: true
   alias Snakepit.Worker.Systemd
 
+  @tag :tmp_dir
+  test "cold reconciliation excludes a second controller and retains an unresolved command", %{
+    tmp_dir: dir
+  } do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    options = [record_dir: Path.join(dir, "store")]
+    {:ok, locked} = Systemd.acquire(options)
+    assert {:error, _} = Systemd.acquire(options)
+
+    assert {:error, _} =
+             Systemd.acquire(Keyword.put(options, :store_namespace, "another-namespace"))
+
+    assert {:error, _} =
+             Systemd.acquire(
+               record_dir: Path.join(dir, "other"),
+               store_namespace: options[:record_dir]
+             )
+
+    intent = %{
+      id: "worker",
+      user: "guest",
+      command: ["/usr/bin/true"],
+      memory_max_bytes: 16_777_216,
+      max_tasks: 32
+    }
+
+    assert :ok = Systemd.persist_intent(intent, locked)
+    {:ok, plan} = Systemd.plan(intent, options)
+    marker = plan.record_path <> ".command"
+    File.write!(marker, File.read!("/proc/sys/kernel/random/boot_id"))
+    assert {:error, _} = Systemd.reconcile(locked)
+    assert File.exists?(plan.record_path)
+    Enum.each(locked[:store_locks], &:socket.close/1)
+    assert {:error, _} = Systemd.persist_intent(intent, locked)
+    assert {:ok, _new_owner} = Systemd.acquire(options)
+  end
+
   test "owned launch fixes containment before executing literal argument data" do
     intent = %{
       id: "worker-slot",

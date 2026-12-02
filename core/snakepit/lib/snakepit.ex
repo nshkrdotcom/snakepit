@@ -36,7 +36,9 @@ defmodule Snakepit do
   end
 
   @doc "Inspect a registered service or its bounded startup error. No credentials are returned."
-  def status(%Target{authority_id: authority, selector: {kind, id}} = target, opts \\ []) do
+  def status(target, opts \\ [])
+  def status(%Snakepit.Jobs{} = store, id), do: Snakepit.Jobs.status(store, id)
+  def status(%Target{authority_id: authority, selector: {kind, id}} = target, opts) do
     case Snakepit.Executor.resolve(target, opts) do
       {:ok, pid, adapter} ->
         try do
@@ -73,6 +75,10 @@ defmodule Snakepit do
       do: Snakepit.Worker.Endpoint.drain(pid, opts)
   end
   defp children(opts), do: {:via, Registry, {Snakepit.Executor.registry(opts), :runtime_children}}
+
+  defdelegate submit(store, key, operation, budget_ms), to: Snakepit.Jobs
+  defdelegate result(store, job_id), to: Snakepit.Jobs
+  defdelegate cancel(store, job_id), to: Snakepit.Jobs
 
   defdelegate invoke(target, request), to: Snakepit.Executor
   defdelegate invoke(target, request, opts), to: Snakepit.Executor

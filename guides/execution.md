@@ -44,7 +44,7 @@ A caller death or deadline before dispatch removes pending work. After possible 
 
 `open_scope` publishes a descriptor only after confirmed creation. Possible creation without a validated descriptor returns `:scope_open_unknown` with request/attempt/trace correlation; no handle is fabricated. `close_scope` and `release` use the same dispatch and outcome rules as invocation. A close is not acknowledged merely because local bookkeeping was deleted. Guest cleanup can run user finalizers, fail, or hang; failure leaves a bounded ownership obligation and uncertain execution rather than a fabricated “released” result.
 
-A durable job service, with stored acceptance/progress/results and resubmission semantics, is a different completion contract. A synchronous invocation or a local task handle does not implement it. Durable jobs are outside this initial profile.
+A durable job service, with stored acceptance/progress/results and resubmission semantics, is a different completion contract. A synchronous invocation or a local task handle does not implement it. The separate local job prototype demonstrates the proposed storage model under review.
 
 
 ## Eligibility, safe reselection and drain

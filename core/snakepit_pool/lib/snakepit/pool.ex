@@ -7,7 +7,7 @@ defmodule Snakepit.Pool do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Pool.Observation
-  alias Snakepit.Core.{Eligibility, Error, Operation, Outcome, Publication, Request, Scope, Trace}
+  alias Snakepit.Core.{Eligibility, Error, Outcome, Publication, Request, Scope}
   alias Snakepit.Pool.Model
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))

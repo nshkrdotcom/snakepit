@@ -20,6 +20,16 @@ defmodule Snakepit.Runtime do
   @impl true
   def init(opts) do
     Snakepit.Config.validate!(opts)
+    opts = Keyword.update(opts, :lifecycle_stores, [], fn stores ->
+      Enum.map(stores, fn store ->
+        if store[:provider] == Snakepit.Worker.Systemd do
+          {:ok, locked} = Snakepit.Worker.Systemd.acquire(Keyword.fetch!(store, :provider_options))
+          Keyword.put(store, :provider_options, locked)
+        else
+          store
+        end
+      end)
+    end)
     reconcile_owned!(opts)
     children = [
       {Registry, keys: :unique, name: Keyword.get(opts, :registry, Snakepit.Registry)},

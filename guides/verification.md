@@ -2,7 +2,7 @@
 
 The delivered source trees establish the selected component boundaries and initial contract mechanisms. They are not production-release artifacts. The original RFC source was revised; Git history and generated build caches are not in the source ZIPs.
 
-## Observed checks
+## Original RFC verification snapshot
 
 | Check | Result |
 |---|---|
@@ -21,4 +21,6 @@ Run `scripts/check.sh` for native source checks and the relevant repository's `s
 
 ## Scope
 
-The implementation-phase plan contains feature migration, additional ergonomics and conditional profiles. In particular, no initial profile promises streaming push, callbacks, concurrent/free-threaded execution, embedded runtimes, zero-copy, durable jobs or distributed BEAM ownership. No best-effort process group is an owned lifecycle provider. Portable execution uses attachment.
+The implementation-phase plan contains feature migration, additional ergonomics and conditional profiles. In particular, no initial profile promises streaming push, callbacks, concurrent/free-threaded execution, embedded runtimes, zero-copy or distributed BEAM ownership. No best-effort process group is an owned lifecycle provider. Portable execution uses attachment.
+
+The local durable-job prototype was exercised separately with BEAM and guest termination, result-write failure, and restart from a persistent VM disk. These observations inform the storage decision.

@@ -21,8 +21,67 @@ defmodule Snakepit.Worker.Systemd do
   @properties ~w(Id LoadState ActiveState SubState Job ControlGroup InvocationID Description Type ExitType KillMode SendSIGKILL Restart MemoryMax TasksMax)
   @record_keys ~w(format identity_algorithm manager_domain launch_proof_ref store_namespace id user command working_directory environment_file unit control_group cgroup_root stop_timeout_ms memory_max_bytes max_tasks)
 
+  @doc "Acquire kernel-held locks for this store and manager namespace in the supervising process."
+  def acquire(opts) do
+    dir = Keyword.fetch!(opts, :record_dir)
+
+    with :ok <- private_directory(dir),
+         {:ok, stat} <- File.stat(dir),
+         {:ok, directory} <- lock({:directory, stat.major_device, stat.minor_device, stat.inode}) do
+      case lock({:namespace, Keyword.get(opts, :store_namespace, Path.expand(dir))}) do
+        {:ok, namespace} ->
+          locks = [directory, namespace]
+
+          check = fn ->
+            Enum.all?(locks, &match?({:ok, _}, :socket.sockname(&1))) and
+              Provider.authority?(opts)
+          end
+
+          {:ok, opts |> Keyword.put(:store_locks, locks) |> Keyword.put(:authority_check, check)}
+
+        error ->
+          :socket.close(directory)
+          error
+      end
+    else
+      _ -> failure(:store_authority_unavailable)
+    end
+  end
+
+  defp lock(identity) do
+    digest = :crypto.hash(:sha256, :erlang.term_to_binary(identity))
+
+    with {:ok, socket} <- :socket.open(:local, :dgram, :default) do
+      case :socket.bind(socket, %{
+             family: :local,
+             path: <<0, "snakepit.custody/", digest::binary>>
+           }) do
+        :ok ->
+          {:ok, socket}
+
+        _ ->
+          :socket.close(socket)
+          failure(:store_authority_unavailable)
+      end
+    end
+  end
+
   @impl true
   def reconcile(opts) do
+    if Keyword.has_key?(opts, :store_locks) do
+      reconcile_locked(opts)
+    else
+      with {:ok, locked} <- acquire(opts) do
+        try do
+          reconcile_locked(locked)
+        after
+          Enum.each(locked[:store_locks], &:socket.close/1)
+        end
+      end
+    end
+  end
+
+  defp reconcile_locked(opts) do
     directory = Keyword.get(opts, :record_dir)
     maximum = Keyword.get(opts, :max_records, 1_024)
     budget = Keyword.get(opts, :reconcile_timeout_ms, 60_000)
@@ -135,9 +194,13 @@ defmodule Snakepit.Worker.Systemd do
     with {:ok, output} <- successful("find", args, opts) do
       names = String.split(output, <<0>>, trim: true)
 
-      if length(names) <= maximum and
+      if length(names) <= maximum * 2 and Enum.count(names, &record_name?/1) <= maximum and
            Enum.all?(names, fn name ->
-             String.valid?(name) and (record_name?(name) or pending_name?(name))
+             String.valid?(name) and
+               (record_name?(name) or pending_name?(name) or
+                  (String.ends_with?(name, ".command") and
+                     String.trim_trailing(name, ".command") in names and
+                     record_name?(String.trim_trailing(name, ".command"))))
            end),
          do: {:ok, names |> Enum.filter(&record_name?/1) |> Enum.sort()},
          else: failure(:intent_inventory_limit_or_unknown_entry)
@@ -154,18 +217,23 @@ defmodule Snakepit.Worker.Systemd do
          {:ok, _} <- inventory(directory, maximum, opts),
          {:ok, names} <- File.ls(directory) do
       result =
-        Enum.reduce_while(Enum.filter(names, &pending_name?/1), :ok, fn name, :ok ->
-          path = Path.join(directory, name)
+        Enum.reduce_while(
+          Enum.filter(names, &(pending_name?(&1) or String.ends_with?(&1, ".command"))),
+          :ok,
+          fn name, :ok ->
+            path = Path.join(directory, name)
 
-          with :ok <- authority(opts),
-               {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
-               true <- Bitwise.band(mode, 0o077) == 0,
-               :ok <- File.rm(path) do
-            {:cont, :ok}
-          else
-            _ -> {:halt, failure(:unsafe_pending_record)}
+            with :ok <- authority(opts),
+                 {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
+                 true <- pending_name?(name) or previous_boot_command?(path),
+                 true <- not pending_name?(name) or Bitwise.band(mode, 0o077) == 0,
+                 :ok <- File.rm(path) do
+              {:cont, :ok}
+            else
+              _ -> {:halt, failure(:unsafe_pending_record)}
+            end
           end
-        end)
+        )
 
       with :ok <- result, {:ok, _} <- successful("sync", ["-f", directory], opts), do: :ok
     end
@@ -253,6 +321,7 @@ defmodule Snakepit.Worker.Systemd do
   @impl true
   def inspect(intent, opts) do
     with {:ok, plan} <- plan(intent, opts),
+         :ok <- command_settled(plan),
          :ok <- verify_record(plan),
          :ok <- unified_hierarchy(plan),
          {:ok, properties} <- show(plan.unit, opts) do
@@ -299,6 +368,7 @@ defmodule Snakepit.Worker.Systemd do
   def reclaim(intent, original, _reason, opts) do
     with :ok <- authority(opts),
          {:ok, plan} <- plan(intent, opts),
+         :ok <- command_settled(plan),
          :ok <- verify_record(plan),
          :ok <- unified_hierarchy(plan),
          {:ok, properties} <- show(plan.unit, opts) do
@@ -319,7 +389,8 @@ defmodule Snakepit.Worker.Systemd do
           with :ok <- configured_unit(plan, properties),
                :ok <- authority(opts),
                {:ok, _output} <-
-                 successful(
+                 manager_command(
+                   plan,
                    "systemctl",
                    ["--system", "--no-ask-password", "stop", plan.unit],
                    opts
@@ -335,7 +406,11 @@ defmodule Snakepit.Worker.Systemd do
   end
 
   defp authority(opts),
-    do: if(Provider.authority?(opts), do: :ok, else: failure(:store_authority_lost))
+    do:
+      if(Keyword.has_key?(opts, :store_locks) and Provider.authority?(opts),
+        do: :ok,
+        else: failure(:store_authority_lost)
+      )
 
   @doc "Builds a deterministic local containment plan without executing it."
   def plan(intent, opts) when is_map(intent) do
@@ -563,6 +638,43 @@ defmodule Snakepit.Worker.Systemd do
     end
   end
 
+  # An OS command can outlive its caller. Keep explicit uncertainty across
+  # authority transfer until the original manager command acknowledges success.
+  defp manager_command(plan, program, args, opts) do
+    marker = plan.record_path <> ".command"
+
+    with :ok <- authority(opts),
+         {:ok, boot} <- File.read("/proc/sys/kernel/random/boot_id"),
+         :ok <- File.write(marker, boot, [:exclusive, :sync]),
+         {:ok, _} <- successful("sync", ["-f", plan.record_dir], opts),
+         :ok <- authority(opts),
+         {:ok, output} <- successful(program, args, opts),
+         :ok <- File.rm(marker),
+         {:ok, _} <- successful("sync", ["-f", plan.record_dir], opts) do
+      {:ok, output}
+    else
+      _ -> failure(:manager_command_unresolved)
+    end
+  end
+
+  defp previous_boot_command?(path) do
+    with {:ok, %{type: :regular, size: 37}} <- File.lstat(path),
+         {:ok, previous} <- File.read(path),
+         {:ok, current} <- File.read("/proc/sys/kernel/random/boot_id") do
+      Regex.match?(~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\n\z/, previous) and
+        previous != current
+    else
+      _ -> false
+    end
+  end
+
+  defp command_settled(plan) do
+    case File.lstat(plan.record_path <> ".command") do
+      {:error, :enoent} -> :ok
+      _ -> failure(:manager_command_unresolved)
+    end
+  end
+
   defp start_unit(plan, opts) do
     secret = Keyword.get(opts, :launch_secret)
 
@@ -590,7 +702,8 @@ defmodule Snakepit.Worker.Systemd do
                  :ok <- File.chmod(path, 0o600),
                  {properties, command} <- Enum.split_while(plan.arguments, &(&1 != "--")),
                  {:ok, _} <-
-                   successful(
+                   manager_command(
+                     plan,
                      "systemd-run",
                      properties ++
                        ["--property=LoadCredential=snakepit-launch-proof:" <> path] ++ command,
