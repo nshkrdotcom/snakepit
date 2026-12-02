@@ -14,9 +14,9 @@ defmodule Snakepit.Jobs do
   # acknowledging acceptance, invoking foreign code, or making a result visible.
   @application_id 0x534A4F42
   @schema """
-  CREATE TABLE jobs_v1 (
+  CREATE TABLE jobs_v2 (
     id TEXT NOT NULL PRIMARY KEY, submission_key TEXT UNIQUE NOT NULL,
-    operation TEXT NOT NULL, budget_ms INTEGER NOT NULL,
+    release_id TEXT NOT NULL, operation TEXT NOT NULL, budget_ms INTEGER NOT NULL,
     deadline_ms INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'queued'
       CHECK(state IN ('queued','running','cancel_requested','cancelled','expired',
                       'completed','failed','unknown')),
@@ -26,7 +26,7 @@ defmodule Snakepit.Jobs do
     CHECK (state NOT IN ('running','cancel_requested','completed','failed','unknown')
            OR incarnation IS NOT NULL)
   );
-  CREATE TRIGGER jobs_v1_transition BEFORE UPDATE OF state ON jobs_v1
+  CREATE TRIGGER jobs_v2_transition BEFORE UPDATE OF state ON jobs_v2
   WHEN NOT (
     (OLD.state='queued' AND NEW.state IN ('running','cancelled','expired')) OR
     (OLD.state='running' AND NEW.state IN ('cancel_requested','completed','failed','unknown')) OR
@@ -56,12 +56,28 @@ defmodule Snakepit.Jobs do
          do: DB.execute(db, "COMMIT")
   end
 
-  defp schema(_, @application_id, 1), do: :ok
+  defp schema(_, @application_id, 2), do: :ok
+
+  # Old clients address jobs_v1. Renaming the table also fences old writers.
+  # An unclaimed v1 job has no trustworthy release ID to backfill.
+  defp schema(db, @application_id, 1) do
+    case query(db, "SELECT 1 FROM jobs_v1 WHERE terminal_ms IS NULL LIMIT 1", []) do
+      {:ok, []} ->
+        DB.execute(db, """
+        ALTER TABLE jobs_v1 RENAME TO jobs_v2;
+        ALTER TABLE jobs_v2 ADD COLUMN release_id TEXT;
+        PRAGMA user_version=2;
+        """)
+
+      {:ok, [[1]]} -> {:error, :legacy_jobs_unsettled}
+      error -> error
+    end
+  end
 
   defp schema(db, 0, 0) do
     with {:ok, [[0]]} <- query(db, "SELECT count(*) FROM sqlite_schema", []),
          :ok <- DB.execute(db, @schema) do
-      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=1")
+      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=2")
     else
       _ -> {:error, :job_store_initialization_failed}
     end
@@ -70,8 +86,10 @@ defmodule Snakepit.Jobs do
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
   @doc "Commit a unique submission. Identical retries return the original job ID."
-  def submit(store, key, operation, budget_ms) do
-    with true <- Contract.id?(key) and is_integer(budget_ms) and budget_ms in 1..86_400_000,
+  def submit(store, key, release_id, operation, budget_ms) do
+    with true <- Contract.id?(key),
+         true <- Contract.id?(release_id) and not String.contains?(release_id, <<0>>),
+         true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,
          :ok <- Operation.validate(operation),
          true <- operation.namespace != "snakepit.resource",
          false <- live_resource?(operation.payload),
@@ -80,22 +98,22 @@ defmodule Snakepit.Jobs do
         JSON.encode!(%{namespace: operation.namespace, name: operation.name, payload: payload})
 
       transaction(store, fn db ->
-        case query(db, "SELECT id, operation, budget_ms FROM jobs_v1 WHERE submission_key=?", [
+        case query(db, "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?", [
                key
              ]) do
-          {:ok, [[id, ^encoded, ^budget_ms]]} ->
+          {:ok, [[id, ^release_id, ^encoded, ^budget_ms]]} ->
             {:ok, id}
 
-          {:ok, [[id, previous, ^budget_ms]]} ->
+          {:ok, [[id, ^release_id, previous, ^budget_ms]]} ->
             if JSON.decode(previous) == JSON.decode(encoded),
               do: {:ok, id},
               else: {:error, :submission_conflict}
 
-          {:ok, [[_, _, _]]} ->
+          {:ok, [[_, _, _, _]]} ->
             {:error, :submission_conflict}
 
           {:ok, []} ->
-            insert(db, key, encoded, budget_ms)
+            insert(db, key, release_id, encoded, budget_ms)
 
           error ->
             error
@@ -107,16 +125,16 @@ defmodule Snakepit.Jobs do
     end
   end
 
-  defp insert(db, key, encoded, budget_ms) do
+  defp insert(db, key, release_id, encoded, budget_ms) do
     id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
     sql = """
-    INSERT INTO jobs_v1(id,submission_key,operation,budget_ms,deadline_ms)
-    SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM jobs_v1) < 1024
+    INSERT INTO jobs_v2(id,submission_key,release_id,operation,budget_ms,deadline_ms)
+    SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM jobs_v2) < 1024
     RETURNING id
     """
 
-    case query(db, sql, [id, key, encoded, budget_ms, now() + budget_ms]) do
+    case query(db, sql, [id, key, release_id, encoded, budget_ms, now() + budget_ms]) do
       {:ok, [[^id]]} -> {:ok, id}
       {:ok, []} -> {:error, :store_full}
       error -> error
@@ -124,8 +142,8 @@ defmodule Snakepit.Jobs do
   end
 
   def status(store, id) do
-    read(store, id, "state,incarnation", fn [state, incarnation] ->
-      {:ok, %{state: state, incarnation: incarnation}}
+    read(store, id, "state,incarnation,release_id", fn [state, incarnation, release_id] ->
+      {:ok, %{state: state, incarnation: incarnation, release_id: release_id}}
     end)
   end
 
@@ -146,7 +164,7 @@ defmodule Snakepit.Jobs do
 
   def cancel(store, id) when is_binary(id) do
     sql = """
-    UPDATE jobs_v1 SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancel_requested' END,
+    UPDATE jobs_v2 SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancel_requested' END,
     terminal_ms=CASE state WHEN 'queued' THEN ? END WHERE id=? AND state IN ('queued','running')
     """
 
@@ -161,7 +179,7 @@ defmodule Snakepit.Jobs do
   @doc "Forget terminal records older than seven days, including their submission keys."
   def prune(store) do
     connection(store, :readwrite, fn db ->
-      query(db, "DELETE FROM jobs_v1 WHERE terminal_ms <= ?", [now() - 7 * 86_400_000])
+      query(db, "DELETE FROM jobs_v2 WHERE terminal_ms <= ?", [now() - 7 * 86_400_000])
     end)
   end
 
@@ -169,7 +187,7 @@ defmodule Snakepit.Jobs do
     do: connection(store, :readonly, &row(&1, id, columns, decode))
 
   defp row(db, id, columns, decode) when is_binary(id) do
-    case query(db, "SELECT #{columns} FROM jobs_v1 WHERE id=?", [id]) do
+    case query(db, "SELECT #{columns} FROM jobs_v2 WHERE id=?", [id]) do
       {:ok, [row]} -> decode.(row)
       {:ok, []} -> {:error, :job_not_found}
       error -> error

@@ -12,14 +12,15 @@ defmodule Snakepit.JobsTest do
 
   @tag :tmp_dir
   test "concurrent submitters agree on one ID after commit", %{store: store, operation: op} do
-    results = 1..8 |> Task.async_stream(fn _ -> Jobs.submit(store, "stable", op, 60_000) end)
+    results = 1..8 |> Task.async_stream(fn _ -> Jobs.submit(store, "stable", "A", op, 60_000) end)
     assert [{:ok, {:ok, id}}] = Enum.uniq(results)
-    assert {:ok, %{state: "queued"}} = Jobs.status(store, id)
-    assert {:error, :submission_conflict} = Jobs.submit(store, "stable", op, 60_001)
+    assert {:ok, %{state: "queued", release_id: "A"}} = Jobs.status(store, id)
+    assert {:error, :submission_conflict} = Jobs.submit(store, "stable", "A", op, 60_001)
+    assert {:error, :submission_conflict} = Jobs.submit(store, "stable", "B", op, 60_000)
     assert {:ok, "cancelled"} = Jobs.cancel(store, id)
     assert {:ok, "cancelled"} = Jobs.cancel(store, id)
     assert {:error, "cancelled"} = Jobs.result(store, id)
-    assert {:ok, ^id} = Jobs.submit(store, "stable", op, 60_000)
+    assert {:ok, ^id} = Jobs.submit(store, "stable", "A", op, 60_000)
     assert {:error, :job_not_found} = Jobs.result(store, "missing")
   end
 
@@ -38,12 +39,12 @@ defmodule Snakepit.JobsTest do
         kind: "object"
       })
 
-    assert {:error, :invalid_job} = Jobs.submit(store, "k", %{op | payload: [handle]}, 100)
+    assert {:error, :invalid_job} = Jobs.submit(store, "k", "A", %{op | payload: [handle]}, 100)
 
     assert {:error, :invalid_job} =
-             Jobs.submit(store, "k", %{op | namespace: "snakepit.resource"}, 100)
+             Jobs.submit(store, "k", "A", %{op | namespace: "snakepit.resource"}, 100)
 
-    assert {:ok, _} = Jobs.submit(store, "k", op, 100)
+    assert {:ok, _} = Jobs.submit(store, "k", "A", op, 100)
   end
 
   @tag :tmp_dir
