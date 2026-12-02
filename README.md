@@ -17,7 +17,7 @@ This repository is an architectural skeleton. It contains real types, reducers, 
 
 SQLite and direct guest writes are under architecture review. The release requirement is durable acceptance and recovery without silent replay.
 
-`Snakepit.Jobs.open/1` selects a private directory on persistent storage. Use `Snakepit.submit/5` with a stable submission key, a host-approved workload release ID, a copied-value operation and a finite budget. Save the returned ID for `Snakepit.status/2`, `Snakepit.result/2` and `Snakepit.cancel/2`. The serial worker commits its own result while the submitting application is offline. Seven-day-old terminal rows become eligible for explicit pruning. SnakeBridge provides the shipped Python worker and its launch instructions.
+`Snakepit.Jobs.open/1` selects a private directory on persistent storage. Use `Snakepit.submit/5` with a stable submission key, a host-approved workload release ID, a copied-value operation and a finite budget. If the acceptance reply is lost, recover the retained ID with `Snakepit.Jobs.lookup(store, submission_key)`. Save the returned ID for `Snakepit.status/2`, `Snakepit.result/2` and `Snakepit.cancel/2`. The serial worker commits its own result while the submitting application is offline. Seven-day-old terminal rows become eligible for explicit pruning. SnakeBridge provides the shipped Python worker and its launch instructions.
 
 ## Five source projects, one product
 

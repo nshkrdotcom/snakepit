@@ -141,6 +141,21 @@ defmodule Snakepit.Jobs do
     end
   end
 
+  @doc "Read the ID currently retained for a submission key, including terminal jobs."
+  def lookup(store, key) do
+    if Contract.id?(key) do
+      connection(store, :readonly, fn db ->
+        case query(db, "SELECT id FROM jobs_v2 WHERE submission_key=?", [key]) do
+          {:ok, [[id]]} -> {:ok, id}
+          {:ok, []} -> {:error, :job_not_found}
+          error -> error
+        end
+      end)
+    else
+      {:error, :invalid_job}
+    end
+  end
+
   def status(store, id) do
     read(store, id, "state,incarnation,release_id", fn [state, incarnation, release_id] ->
       {:ok, %{state: state, incarnation: incarnation, release_id: release_id}}
