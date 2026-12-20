@@ -145,8 +145,10 @@ defmodule Snakepit.Jobs do
   end
 
   def status(store, id) do
-    read(store, id, "state,incarnation,release_id", fn [state, incarnation, release_id] ->
-      {:ok, %{state: state, incarnation: incarnation, release_id: release_id}}
+    read(store, id, "state,incarnation,release_id,correlation", fn [state, incarnation, release_id, raw] ->
+      with {:ok, correlation} <- stored_json(raw) do
+        {:ok, %{state: state, incarnation: incarnation, release_id: release_id, correlation: correlation}}
+      end
     end)
   end
 

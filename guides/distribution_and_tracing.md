@@ -30,7 +30,7 @@ An expired unsent call is rejected. A timed-out dispatched call is unknown unles
 
 `Core.Trace` is present on Request and Outcome. A supplied `trace_id` survives generated wrapper → Bridge lowering → executor → pool → endpoint → gRPC → guest → reply/error. Request and attempt IDs are preserved alongside it. Scope controls and cleanup retain their own causal trace; independent cleanup work must state its cause rather than pretending to be a successful original call.
 
-The composition's trace constructor emits conventional random hexadecimal trace/span IDs. Core accepts bounded opaque identifiers, so a host may supply its existing tracing context. Parent span and bounded metadata remain explicit. The initial path preserves the current span; an OpenTelemetry integration may create child spans with the same root trace and explicit parent relationships. It must not silently replace the trace at each hop.
+The composition's trace constructor emits conventional random hexadecimal trace/span IDs. Core accepts bounded opaque identifiers, so a host may supply its existing tracing context. Parent span and bounded metadata remain explicit. Bridge opens a fresh root per top-level call or a child span under an explicit context. The dispatch path preserves that span. Core.Trace.correlation/1 projects the same IDs for logs and durable jobs. Jobs.status/2 returns the stored projection. An OpenTelemetry integration may create child spans with the same root trace and explicit parent relationships. It must not silently replace the trace at each hop.
 
 | Identity | Purpose | Must not be used as |
 |---|---|---|

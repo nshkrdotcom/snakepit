@@ -15,7 +15,11 @@ defmodule Snakepit.Worker.Instance do
     with {:ok, backend} <- backend(plan, opts), do: backend.start_link(plan, opts)
   end
 
-  def start_link({%Deployment{custody: :port_owner}, _}), do: Error.deferred("otp_port")
+  def start_link({%Deployment{custody: :port_owner} = plan, opts}) do
+    # An explicit Port binding owns its port in the connecting endpoint.
+    # It cannot claim Sub containment or durable recovery.
+    with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
+  end
   def start_link({%Deployment{custody: :attached} = plan, opts}) do
     with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
   end
@@ -58,7 +62,8 @@ defmodule Snakepit.Worker.Instance do
   end
 
   defp backend(plan, opts) do
-    module = opts[:backend]
+    default = if plan.shape == :one_shot, do: Snakepit.Sub.CLI
+    module = Keyword.get(opts, :backend, default)
     if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
          function_exported?(module, :start_link, 2) and function_exported?(module, :pin, 2),
       do: {:ok, module},
