@@ -1,11 +1,11 @@
 <div align="center">
 
-**[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Lite continuity.
-
   <img src="assets/snakepit.png" alt="Snakepit Logo" width="225">
 </div>
 
 # Snakepit
+
+**[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Lite continuity.
 
 [Execution boundaries and ownership](guides/execution_boundaries.md) · RFC 002 design constraints
 
