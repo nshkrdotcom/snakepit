@@ -1,5 +1,26 @@
 # Snakepit Lite
 
+## Admission, profiles and outcomes
+
+The default managed deployment requires an explicit `admission_policy`.
+Supply `Evidence.bindings` as a trusted map from each exact operation/interface
+pair to the one approved binding ID. Match `Grant.binding_id` to that entry,
+the release, authority and actual request. Dynamic calls require an explicit
+`admission_mode: :trusted_dynamic`. Scope controls keep their owner checks.
+
+Lite resolves familiar presets or accepts host-supplied `Deployment.Transport`
+and `Deployment.Custody` declarations. Core checks shape, required facilities,
+isolation, resources and representations against `needs`. Select an explicit
+binding and owner for custom mechanisms. Declarations never certify a live
+deployment. A managed driver still verifies containment and authentication.
+
+Use the local `result_check` executor option for bounded semantic validation.
+Pit settles before worker publication. A correlated completed result with a
+bad value remains completed with `:invalid_foreign_result`, no value and a
+quarantine decision. A lost reply remains unknown. No outcome proves OS cleanup.
+See the [decision record](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/contract-ownership.md).
+
+
 Select the source Mix dependency from a sibling project.
 
     {:snakepit_lite, path: "../snakepit/core/snakepit_lite"}

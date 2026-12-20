@@ -24,6 +24,7 @@ defmodule Snakepit.Worker.Endpoint do
     Requirements,
     Eligibility,
     Scope,
+    Settlement,
     Trace,
     Value
   }
@@ -57,7 +58,7 @@ defmodule Snakepit.Worker.Endpoint do
 
   @impl Snakepit.Core.Service
   def invoke(server, %Request{} = request, opts \\ []) do
-    call(server, {:invoke, request, caller(opts), now()}, request)
+    call(server, {:invoke, request, caller(opts), now(), opts[:result_check]}, request)
   end
 
   @impl Snakepit.Core.Service
@@ -169,8 +170,8 @@ defmodule Snakepit.Worker.Endpoint do
          ) and
          valid_limit?(Keyword.get(opts, :start_timeout, 60_000), 1, 3_600_000) and
          (is_nil(opts[:admission_policy]) or is_function(opts[:admission_policy], 2)) and
-         Keyword.get(opts, :admission_mode, :trusted_dynamic) in [:trusted_dynamic, :contract_bound] and
-         (Keyword.get(opts, :admission_mode, :trusted_dynamic) != :contract_bound or
+         Keyword.get(opts, :admission_mode, :contract_bound) in [:trusted_dynamic, :contract_bound] and
+         (Keyword.get(opts, :admission_mode, :contract_bound) != :contract_bound or
             is_function(opts[:admission_policy], 2)) and
          is_map(Keyword.get(opts, :labels, %{})) and
          is_map(Keyword.get(opts, :resource_facts, %{})) and
@@ -245,7 +246,7 @@ defmodule Snakepit.Worker.Endpoint do
          binding_monitor: monitor_source(hello),
          transport_state: :connected,
          admission_policy: opts[:admission_policy],
-         admission_mode: Keyword.get(opts, :admission_mode, :trusted_dynamic),
+         admission_mode: Keyword.get(opts, :admission_mode, :contract_bound),
          labels: Keyword.get(opts, :labels, %{}),
          profile: Keyword.get(opts, :profile),
          resource_facts: Keyword.get(opts, :resource_facts, %{}),
@@ -515,14 +516,17 @@ defmodule Snakepit.Worker.Endpoint do
 
   def handle_call(
         {:invoke, %{operation: %Operation{namespace: "snakepit.resource"}} = request, _owner,
-         _submitted},
+         _submitted, _check},
         _from,
         state
       ),
       do: {:reply, Outcome.rejected(request, :reserved_operation), state}
 
-  def handle_call({:invoke, request, owner, submitted}, from, state),
-    do: admit(request, owner, submitted, from, :invoke, state)
+  def handle_call({:invoke, request, owner, submitted, check}, from, state)
+      when is_nil(check) or is_function(check, 1),
+    do: admit(request, owner, submitted, from, :invoke, state, check)
+  def handle_call({:invoke, request, _, _, _}, _, state),
+    do: {:reply, Outcome.rejected(request, :invalid_result_check), state}
 
   def handle_call({:resource, action, request, owner, submitted}, from, state),
     do: admit(request, owner, submitted, from, action, state)
@@ -627,14 +631,14 @@ defmodule Snakepit.Worker.Endpoint do
     end
   end
 
-  defp admit(request, owner, submitted, from, action, state) do
+  defp admit(request, owner, submitted, from, action, state, check \\ nil) do
     case Request.validate(request) do
-      :ok -> admit_valid(request, owner, submitted, from, action, state)
+      :ok -> admit_valid(request, owner, submitted, from, action, state, check)
       {:error, error} -> {:reply, public_result(action, Outcome.rejected(request, error)), state}
     end
   end
 
-  defp admit_valid(request, owner, submitted, from, action, state) do
+  defp admit_valid(request, owner, submitted, from, action, state, check) do
     deadline = submitted + request.budget_ms
     request = %{request | budget_ms: request.budget_ms - max(0, now() - submitted)}
 
@@ -687,7 +691,7 @@ defmodule Snakepit.Worker.Endpoint do
 
     case result do
       {:ok, %Admitted{} = decision} ->
-        {:noreply, dispatch(decision, owner, from, state)}
+        {:noreply, dispatch(decision, owner, from, state, check)}
 
       {:error, error} ->
         outcome = Outcome.rejected(request, error)
@@ -780,7 +784,7 @@ defmodule Snakepit.Worker.Endpoint do
 
   # No queue or intervening receive between final admission and this handoff.
   defp dispatch(%Admitted{request: request, action: action, deadline: deadline,
-                          fence: fence}, owner, from, state) do
+                          fence: fence}, owner, from, state, check \\ nil) do
     ^fence = Requirements.fence(description(state))
     {attempt, [:dispatch]} = Attempt.step(Attempt.new(request), :dispatch)
     monitor = if owner, do: Process.monitor(owner), else: nil
@@ -792,7 +796,14 @@ defmodule Snakepit.Worker.Endpoint do
         # A delayed task cannot restart the admitted time budget.
         case deadline - now() do
           remaining when remaining > 0 ->
-            binding.execute(connection, %{request | budget_ms: min(remaining, request.budget_ms)})
+            case binding.execute(connection, %{request | budget_ms: min(remaining, request.budget_ms)}) do
+              %Outcome{} = raw ->
+                # Peer data cannot attest its own validity or resource safety.
+                receipt = %{raw | result_validity: :unchecked, resource_safety: :unassessed}
+                if Outcome.valid_for?(receipt, request),
+                  do: Settlement.assess(receipt, check), else: {:error, :possibly_dispatched, Error.new(:invalid_reply)}
+              other -> other
+            end
           _ -> {:error, :not_dispatched, Error.new(:deadline_exceeded)}
         end
       end)
@@ -1055,7 +1066,7 @@ defmodule Snakepit.Worker.Endpoint do
 
     state =
       cond do
-        outcome.status == :unknown or cleanup_failed ->
+        outcome.status == :unknown or outcome.resource_safety == :quarantine or cleanup_failed ->
           quarantine(state, outcome)
 
         state.transport_state != :connected or

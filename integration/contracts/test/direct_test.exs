@@ -83,6 +83,14 @@ defmodule Contract.DirectTest do
     assert history(ctx.book) == []
   end
 
+  test "P3 completed work with a bad typed value is quarantined before reuse", ctx do
+    checked = start("typed", ctx.book, fn v -> if is_integer(v), do: :ok, else: :error end)
+    assert %{status: :completed, result_validity: :invalid, resource_safety: :quarantine,
+             value: nil, error: %{code: :invalid_foreign_result}} = checked.(request("echo", "bad"))
+    assert %{status: :rejected} = checked.(request("echo", 42))
+    assert [{"typed", _, "bad"}] = history(ctx.book)
+  end
+
   for fault <- ~w(drop wrong wrong_request wrong_trace crash park) do
     @fault fault
     test "P3 #{fault} after marker cannot trigger replay or false success", ctx do

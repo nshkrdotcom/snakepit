@@ -39,7 +39,7 @@ defmodule Snakepit.Worker.EndpointTest do
       {Endpoint,
        authority_id: "test-host",
        id: id,
-       binding: Binding,
+       admission_mode: :trusted_dynamic, binding: Binding,
        binding_options: [id: id, incarnation: id <> "-inc", test: self()]},
       id: id
     )
@@ -264,7 +264,7 @@ defmodule Snakepit.Worker.EndpointTest do
              Endpoint.start_link(
                authority_id: "test",
                id: "invalid-limits",
-               binding: Binding,
+               admission_mode: :trusted_dynamic, binding: Binding,
                binding_options: [id: "invalid-limits", incarnation: "inc", test: self()],
                max_scopes: 0
              )

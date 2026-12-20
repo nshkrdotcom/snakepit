@@ -93,7 +93,7 @@ defmodule Snakepit.Worker.OwnedTest do
          name: endpoint,
          authority_id: "application",
          id: "owned-worker",
-         binding: Binding,
+         admission_mode: :trusted_dynamic, binding: Binding,
          binding_options: [store: store, test: self()]
        ]}
     )
@@ -134,7 +134,7 @@ defmodule Snakepit.Worker.OwnedTest do
          endpoint: [
            authority_id: "application",
            id: "owned-worker",
-           binding: FailingBinding,
+           admission_mode: :trusted_dynamic, binding: FailingBinding,
            binding_options: [test: self()]
          ]}
       )
@@ -186,7 +186,7 @@ defmodule Snakepit.Worker.OwnedTest do
          endpoint: [
            authority_id: "application",
            id: "owned-worker",
-           binding: Binding,
+           admission_mode: :trusted_dynamic, binding: Binding,
            binding_options: [store: store, test: self()]
          ]}
       )

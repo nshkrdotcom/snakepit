@@ -31,10 +31,10 @@ defmodule Reference.OperationTest do
       trace: %Trace{trace_id: "t", span_id: "s"}, requirements: %Requirements{isolation: :external},
       operation: %Operation{namespace: "example", name: "read", payload: 42, ref: ref}}
     facts = %Admission.Evidence{authority: authority, deployment_id: "release",
-      isolation: :external, interfaces: [ref, Snakepit.Core.OperationRef.new("read", "another")]}
-    grant = %Admission.Grant{authority: authority, deployment_id: "release", request: request}
+      isolation: :external, bindings: %{ref => "rs", Snakepit.Core.OperationRef.new("read", "another") => "py"}}
+    grant = %Admission.Grant{authority: authority, deployment_id: "release", request: request, binding_id: "rs"}
     assert :ok = Admission.check(request, authority, facts, grant)
-    for invalid <- [nil, %{grant | deployment_id: "another"}, %{grant | request: nil}] do
+    for invalid <- [nil, %{grant | binding_id: "py"}, %{grant | deployment_id: "another"}, %{grant | request: nil}] do
       assert {:error, _} = Admission.check(request, authority, facts, invalid)
     end
     assert {:error, _} = Admission.check(request, authority, %{facts | isolation: :embedded}, grant)
@@ -42,10 +42,22 @@ defmodule Reference.OperationTest do
     crossed = [Snakepit.Core.OperationRef.new("read", "different"),
                Snakepit.Core.OperationRef.new("write", "typed")]
     for invalid <- [[], crossed] do
-      assert {:error, _} = Admission.check(request, authority, %{facts | interfaces: invalid}, grant)
+      assert {:error, _} = Admission.check(request, authority, %{facts | bindings: Map.new(invalid, &{&1, "rs"})}, grant)
     end
     assert {:error, _} = Admission.check(request, %{authority | "authority_epoch" => "e2"}, facts, grant)
     changed = %{request | operation: %{request.operation | payload: 43}}
     assert {:error, _} = Admission.check(changed, authority, facts, grant)
+  end
+
+  test "a new channel composes by guarantees without registering a technology in Core" do
+    alias Snakepit.Core.Deployment.{Transport, Custody}
+    channel = %Transport{id: :example_channel, shape: :endpoint, requires: [:private_link],
+                         resources: [], representations: [:copy]}
+    provider = %Custody{id: :example_owner, driver: :owner, provides: [:private_link], isolation: :external}
+    assert {:ok, %{shape: :endpoint}} = Snakepit.Lite.plan(transport: channel, custody: provider)
+    for needs <- [%{resources: [:scope]}, %{representations: [:shared]}, %{isolation: :embedded}] do
+      assert {:error, _} = Snakepit.Lite.plan(transport: channel, custody: provider, needs: needs)
+    end
+    assert {:error, _} = Snakepit.Lite.plan(transport: channel, custody: :attached)
   end
 end

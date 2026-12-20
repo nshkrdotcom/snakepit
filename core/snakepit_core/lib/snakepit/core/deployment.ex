@@ -1,28 +1,45 @@
 defmodule Snakepit.Core.Deployment do
   @moduledoc """
-  Host-local execution plan. No process handles, credential material or
-  transport addresses appear in generated descriptors or portable requests.
+  Pure compatibility over host-selected declarations. No mechanism registry.
+  A plan confers no authority. Recheck actual deployment evidence at dispatch.
   """
   alias Snakepit.Core.{Contract, Error}
-  @enforce_keys [:id, :authority, :transport, :custody, :shape]
-  defstruct [:id, :authority, :transport, :custody, :shape]
 
-  def plan(opts) when is_list(opts) do
-    with true <- Keyword.keyword?(opts),
-         {:ok, config} <- Keyword.validate(opts, [:id, :authority, :transport, :custody]),
-         true <- Contract.id?(config[:id]) and Contract.id?(config[:authority]),
-         {:ok, shape} <- shape(config[:transport], config[:custody]) do
-      {:ok, struct!(__MODULE__, Keyword.put(config, :shape, shape))}
-    else
-      _ -> {:error, Error.new(:invalid_deployment)}
-    end
+  defmodule Transport do
+    @enforce_keys [:id, :shape, :requires, :resources, :representations]
+    defstruct @enforce_keys
+  end
+  defmodule Custody do
+    @enforce_keys [:id, :driver, :provides, :isolation]
+    defstruct @enforce_keys
   end
 
-  defp shape(route, owner) when route in [:socket, :grpc] and
-       owner in [:attached, :sub_direct, :sub_independent], do: {:ok, :endpoint}
-  defp shape(:stdio, :sub_direct), do: {:ok, :endpoint}
-  defp shape(:port, :port_owner), do: {:ok, :endpoint}
-  defp shape(:cli, :sub_direct), do: {:ok, :one_shot}
-  defp shape(:nif, :embedded), do: {:ok, :local}
-  defp shape(_, _), do: :error
+  @enforce_keys [:id, :authority, :transport, :custody, :shape, :driver, :isolation,
+                 :resources, :representations]
+  defstruct @enforce_keys
+
+  def plan(id, authority, %Transport{} = wire, %Custody{} = owner, needs) when is_map(needs) do
+    with true <- Contract.id?(id) and Contract.id?(authority),
+         true <- Enum.all?([wire.id, owner.id], &(is_atom(&1) and &1 not in [nil, true, false])),
+         true <- wire.shape in [:endpoint, :one_shot, :local],
+         true <- owner.driver in [:binding, :owner, :executor],
+         true <- if(wire.shape == :endpoint, do: owner.driver in [:binding, :owner], else: owner.driver != :binding),
+         true <- owner.isolation in [:embedded, :external],
+         true <- (wire.shape == :local) == (owner.isolation == :embedded),
+         true <- (Map.keys(needs) -- [:isolation, :resources, :representations]) == [],
+         true <- Map.get(needs, :isolation, owner.isolation) == owner.isolation,
+         true <- subset?(wire.requires, owner.provides),
+         true <- subset?(Map.get(needs, :resources, []), wire.resources),
+         true <- subset?(Map.get(needs, :representations, [:copy]), wire.representations) do
+      {:ok, %__MODULE__{id: id, authority: authority, transport: wire.id, custody: owner.id,
+        shape: wire.shape, driver: owner.driver, isolation: owner.isolation,
+        resources: wire.resources, representations: wire.representations}}
+    else
+      _ -> {:error, Error.new(:incompatible_profile)}
+    end
+  end
+  def plan(_, _, _, _, _), do: {:error, Error.new(:invalid_deployment)}
+  defp subset?(required, offered) when is_list(required) and is_list(offered),
+    do: Enum.all?(required ++ offered, &is_atom/1) and Enum.all?(required, &(&1 in offered))
+  defp subset?(_, _), do: false
 end

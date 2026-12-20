@@ -2,7 +2,8 @@ defmodule Snakepit.Core.Outcome do
   @moduledoc "Observed invocation result, independent of worker eligibility and physical reclamation."
   alias Snakepit.Core.{Contract, Error, Request, Trace, Value}
   @enforce_keys [:status, :request_id, :attempt_id, :trace]
-  defstruct [:status, :request_id, :attempt_id, :trace, value: nil, error: nil, worker: nil]
+  defstruct [:status, :request_id, :attempt_id, :trace, value: nil, error: nil, worker: nil,
+             result_validity: :unchecked, resource_safety: :unassessed]
   @type worker :: %{worker_id: binary(), incarnation_id: binary()}
   @type t :: %__MODULE__{
           status: :rejected | :completed | :unknown,
@@ -11,6 +12,8 @@ defmodule Snakepit.Core.Outcome do
           trace: Trace.t(),
           value: Value.t(),
           error: Error.t() | nil,
+          result_validity: :unchecked | :valid | :invalid,
+          resource_safety: :unassessed | :quarantine,
           worker: worker() | nil
         }
 
@@ -47,7 +50,7 @@ defmodule Snakepit.Core.Outcome do
           false
       end
 
-    if valid_shape and Contract.fields(outcome, [:request_id, :attempt_id]) do
+    if valid_shape and valid_assessment?(outcome) and Contract.fields(outcome, [:request_id, :attempt_id]) do
       with :ok <- Trace.validate(outcome.trace),
            :ok <- Value.validate(outcome.value),
            :ok <- validate_worker(outcome.worker),
@@ -58,6 +61,14 @@ defmodule Snakepit.Core.Outcome do
   end
 
   def validate(_), do: Contract.error(:invalid_outcome, "Expected an Outcome")
+
+  defp valid_assessment?(%{result_validity: :invalid, status: :completed,
+      error: %Error{code: :invalid_foreign_result}, resource_safety: :quarantine}), do: true
+  defp valid_assessment?(%{result_validity: :valid, status: :completed,
+      error: nil, resource_safety: :unassessed}), do: true
+  defp valid_assessment?(%{result_validity: :unchecked, resource_safety: s}),
+    do: s in [:unassessed, :quarantine]
+  defp valid_assessment?(_), do: false
 
   defp validate_worker(nil), do: :ok
 
@@ -77,6 +88,7 @@ defmodule Snakepit.Core.Outcome do
   defp build(request, status, value, error) do
     %__MODULE__{
       status: status,
+      resource_safety: if(status == :unknown, do: :quarantine, else: :unassessed),
       request_id: request.request_id,
       attempt_id: request.attempt_id,
       trace: request.trace,

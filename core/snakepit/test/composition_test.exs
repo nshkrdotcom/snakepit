@@ -38,7 +38,7 @@ defmodule Snakepit.CompositionTest do
   end
 
   defp start_runtime(pools \\ []) do
-    workers = for id <- ["a", "b"], do: [id: id, binding: Binding,
+    workers = for id <- ["a", "b"], do: [id: id, admission_mode: :trusted_dynamic, binding: Binding,
       binding_options: [worker_id: id, incarnation: id <> "-guest", observer: self()]]
     start_supervised!({Snakepit.Runtime, authority_id: "host", workers: workers, pools: pools})
   end
@@ -81,9 +81,9 @@ defmodule Snakepit.CompositionTest do
 
   test "an unavailable configured endpoint does not prevent a healthy sibling" do
     start_supervised!({Snakepit.Runtime, authority_id: "host", workers: [
-      [id: "offline", binding: Binding, binding_options: [unavailable: true]],
-      [id: "broken", binding: Binding, binding_options: [raise_on_start: true]],
-      [id: "healthy", binding: Binding, binding_options: [worker_id: "healthy", incarnation: "g", observer: self()]]
+      [id: "offline", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [unavailable: true]],
+      [id: "broken", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [raise_on_start: true]],
+      [id: "healthy", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [worker_id: "healthy", incarnation: "g", observer: self()]]
     ]})
     assert %{eligibility: :unavailable} = Snakepit.status(Snakepit.worker("offline", authority_id: "host"))
     assert %{eligibility: :unavailable} = Snakepit.status(Snakepit.worker("broken", authority_id: "host"))
@@ -108,7 +108,7 @@ defmodule Snakepit.CompositionTest do
 
   test "status never substitutes a local startup error for unsupported owner placement" do
     start_supervised!({Snakepit.Runtime, authority_id: "host", workers: [
-      [id: "offline", binding: Binding, binding_options: [unavailable: true]]
+      [id: "offline", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [unavailable: true]]
     ]})
     target = Snakepit.worker("offline", authority_id: "host", node: "remote-owner")
     assert %{error: %{code: :unsupported_placement}} = Snakepit.status(target)
@@ -116,7 +116,7 @@ defmodule Snakepit.CompositionTest do
 
   test "two custodians cannot name the same owned intent, even through separate stores" do
     workers = for {worker, store} <- [{"a", "one"}, {"b", "two"}] do
-      [id: worker, binding: Binding, binding_options: [],
+      [id: worker, admission_mode: :trusted_dynamic, binding: Binding, binding_options: [],
        lifecycle: [store: store, intent: %{id: "same-workload"}]]
     end
     stores = for id <- ["one", "two"], do: [id: id, provider: RecoveryStore,
@@ -131,7 +131,7 @@ defmodule Snakepit.CompositionTest do
     Process.flag(:trap_exit, true)
     assert {:error, _} = Snakepit.Runtime.start_link(authority_id: "host",
       lifecycle_stores: [[id: "store", provider: RecoveryStore, provider_options: [observer: self()]]],
-      workers: [[id: "owned", binding: Binding, binding_options: [],
+      workers: [[id: "owned", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [],
         lifecycle: [store: "store", intent: %{id: "host-owned"}]]])
     assert_receive :reconciled_retained_store
     assert Process.whereis(Snakepit.Runtime) == nil

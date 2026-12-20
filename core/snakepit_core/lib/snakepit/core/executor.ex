@@ -11,6 +11,11 @@ defmodule Snakepit.Core.Executor do
   settlement returns `:scope_open_unknown`, never an unconfirmed descriptor;
   its error details retain request, attempt and trace IDs when allocated.
 
+  The host-local :result_check option is a bounded pure value checker.
+  Forward it unchanged to the final authority. A worker must call Settlement.assess
+  before publication or reuse. Stateless adapters can return an unchecked receipt
+  to the Pit settlement boundary. No checker or reuse decision travels on the wire.
+
   Resource options carry `:budget_ms`, `:trace`, `:request_id` and `:attempt_id`.
   Omitted IDs are allocated once by the effect shell. Trusted local `:caller`
   metadata preserves the original owner across forwarding tasks; it is not

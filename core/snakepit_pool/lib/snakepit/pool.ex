@@ -136,7 +136,7 @@ defmodule Snakepit.Pool do
       if remaining == 0 do
         rejection(job.command, job.request, Error.new(:deadline))
       else
-        opts = Keyword.merge(job.opts, local_options) |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
+        opts = Keyword.merge(job.opts, Keyword.delete(local_options, :result_check)) |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
           |> Keyword.put(:request_id, job.request.request_id) |> Keyword.put(:attempt_id, job.request.attempt_id)
         case job.command do
           {:invoke, _request} -> executor.invoke(target, %{job.request | budget_ms: remaining}, opts)

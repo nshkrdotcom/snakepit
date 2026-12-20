@@ -6,7 +6,7 @@ defmodule Snakepit.Worker.Transport do
   """
   alias Snakepit.Core.{Contract, Error}
 
-  def endpoint(id, route, opts) when route in [:socket, :grpc, :stdio, :port] do
+  def endpoint(id, route, opts) when is_atom(route) and not is_nil(route) do
     binding = Keyword.get(opts, :binding, default(route))
     cond do
       not Contract.id?(id) -> {:error, Error.new(:invalid_worker)}
@@ -16,7 +16,7 @@ defmodule Snakepit.Worker.Transport do
             fn {name, arity} -> function_exported?(binding, name, arity) end) ->
         {:error, Error.new(:invalid_binding)}
       true ->
-        {:ok, [id: id, binding: binding, admission_policy: opts[:admission_policy], admission_mode: Keyword.get(opts, :admission_mode, :trusted_dynamic), binding_options: Keyword.get(opts, :binding_options, [])]}
+        {:ok, [id: id, binding: binding, admission_policy: opts[:admission_policy], admission_mode: Keyword.get(opts, :admission_mode, :contract_bound), binding_options: Keyword.get(opts, :binding_options, [])]}
     end
   end
   def endpoint(_, _, _), do: {:error, Error.new(:not_an_endpoint)}

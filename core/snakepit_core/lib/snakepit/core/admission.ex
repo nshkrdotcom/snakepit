@@ -9,7 +9,7 @@ defmodule Snakepit.Core.Admission do
   alias Snakepit.Core.{Contract, Error, OperationRef, Request, Requirements}
 
   defmodule Evidence do
-    @enforce_keys [:authority, :deployment_id, :interfaces, :isolation]
+    @enforce_keys [:authority, :deployment_id, :bindings, :isolation]
     # Independently established host facts. No peer-supplied claims by default.
     defstruct @enforce_keys ++ [capabilities: %{}, labels: %{}, profile: nil, environment_claims: %{}]
   end
@@ -17,7 +17,7 @@ defmodule Snakepit.Core.Admission do
   defmodule Grant do
     @moduledoc "Host-local exact request authorization. Never serialize as guest credentials."
     @enforce_keys [:authority, :deployment_id, :request]
-    defstruct @enforce_keys
+    defstruct @enforce_keys ++ [binding_id: nil]
   end
 
   def check(%Request{} = request, authority, %Evidence{} = evidence, %Grant{} = grant) do
@@ -31,7 +31,7 @@ defmodule Snakepit.Core.Admission do
          true <- evidence.isolation in [:embedded, :external],
          true <- is_nil(req.isolation) or evidence.isolation == req.isolation,
          :ok <- Requirements.satisfied?(%{req | approved_fences: nil}, evidence),
-         true <- supports?(evidence.interfaces, request.operation.ref) do
+         true <- approved?(evidence.bindings, request.operation.ref, grant.binding_id) do
       :ok
     else
       _ -> {:error, Error.new(:admission_denied)}
@@ -44,6 +44,11 @@ defmodule Snakepit.Core.Admission do
   defp valid_authority?(fence) when is_map(fence), do: Requirements.valid_fences?([fence])
   defp valid_authority?(_), do: false
 
-  defp supports?(pairs, nil), do: OperationRef.valid_set?(pairs)
-  defp supports?(pairs, pair), do: OperationRef.supported?(pairs, pair)
+  # The deployment supplies a single concrete implementation for each pair.
+  # Nil is reserved for separately authorized dynamic and control requests.
+  defp approved?(bindings, nil, nil) when is_map(bindings), do: true
+  defp approved?(bindings, ref, id) when is_map(bindings) and map_size(bindings) <= 4096 do
+    OperationRef.valid?(ref) and Contract.id?(id) and Map.fetch(bindings, ref) == {:ok, id}
+  end
+  defp approved?(_, _, _), do: false
 end

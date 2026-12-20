@@ -11,17 +11,11 @@ defmodule Snakepit.Worker.Instance do
       start: {__MODULE__, :start_link, [{plan, opts}]}, restart: :temporary}
   end
 
-  def start_link({%Deployment{shape: :endpoint, custody: :port_owner} = plan, opts}) do
-    # An explicit Port binding owns its port in the connecting endpoint.
-    # It cannot claim Sub containment or durable recovery.
-    with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
-  end
-  def start_link({%Deployment{shape: :endpoint, custody: :attached} = plan, opts}) do
+  def start_link({%Deployment{shape: :endpoint, driver: :binding} = plan, opts}) do
     with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
   end
 
-  def start_link({%Deployment{shape: :endpoint, custody: custody} = plan, opts})
-      when custody in [:sub_direct, :sub_independent] do
+  def start_link({%Deployment{shape: :endpoint, driver: :owner} = plan, opts}) do
     adapter = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
       do: apply(adapter, :start_link, [plan, opts]),
@@ -35,8 +29,7 @@ defmodule Snakepit.Worker.Instance do
   end
 
   def pin(plan, pid, opts \\ [])
-  def pin(%Deployment{shape: :endpoint, custody: custody} = plan, pid, opts)
-      when custody in [:sub_direct, :sub_independent] do
+  def pin(%Deployment{shape: :endpoint, driver: :owner} = plan, pid, opts) do
     owner = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
     pin_endpoint(plan, owner.endpoint(pid))
   catch

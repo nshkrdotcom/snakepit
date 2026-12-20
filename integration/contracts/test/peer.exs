@@ -38,12 +38,13 @@ defmodule Contract.Client do
   alias Snakepit.Core.{Operation, Request, Trace}
   alias Snakepit.Lite
 
-  def start(id, book) do
+  def start(id, book, check \\ nil) do
     host = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: {:host, id})
     {:ok, client} = Lite.connect(host, authority: "contract", id: id, custody: :attached,
-      transport: :socket, binding: Contract.Peer,
+      transport: :socket, admission_mode: :trusted_dynamic, binding: Contract.Peer,
       binding_options: %{id: id, test: self(), book: book, incarnation: identity()})
-    fn request -> Lite.invoke(client, request) end
+    options = Keyword.put(client.executor_options, :result_check, check)
+    fn request -> Lite.invoke(%{client | executor_options: options}, request) end
   end
 
   def request(name, value, budget \\ 5_000) do
