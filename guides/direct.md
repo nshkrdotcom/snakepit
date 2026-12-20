@@ -68,8 +68,7 @@ The host calls `policy.(request, authority, access)` after resolution. Check
 binding, release and scope. Return independently established Evidence and an
 exact Grant including that access. No caller field selects the principal.
 A dedicated local application defaults to `Principal.local/0`. For shared
-hosts install `principal_resolver: resolver` at startup. It maps the trusted
-owner association or the explicit warmup action to a current attested principal.
+hosts install `principal_resolver: resolver` at startup. It receives `%{sender: sender, owner: owner}`. Validate the actual sender against the owner or an approved forwarder using host session state. Warmup uses the endpoint sender and `:warmup` owner. Return `{:ok, principal}` only for a current attested principal.
 Reject absent or revoked sessions. Never derive identity from a user-provided PID.
 Only trusted local forwarders preserve owner metadata. Untrusted clients must
 enter through an authenticating host boundary.

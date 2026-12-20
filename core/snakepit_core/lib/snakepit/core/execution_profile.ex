@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.ExecutionProfile do
   @moduledoc """
-  Design-only boundary for optional lifecycles. Share Operation.ref, requirements,
+  Design-only boundary for optional lifecycles. Share Invocation.ref, requirements,
   authority and causal evidence; do not force stream or job lifetimes into invoke/3.
   A reservation is current capacity, not compatibility or permission. These shapes
   authorize nothing and do not advertise an implemented scheduler or lifecycle.

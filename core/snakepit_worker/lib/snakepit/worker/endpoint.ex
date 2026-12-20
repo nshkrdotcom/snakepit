@@ -378,7 +378,7 @@ defmodule Snakepit.Worker.Endpoint do
          true <- request.budget_ms <= state.max_budget_ms,
          false <- match?(%Operation{namespace: "snakepit.resource"}, request.operation),
          :ok <- Requirements.satisfied?(request.requirements, description(state)),
-         {:ok, decision} <- decide(request, :warmup, :warmup, deadline, state) do
+         {:ok, decision} <- decide(request, :warmup, :warmup, self(), deadline, state) do
       {:noreply, dispatch(decision, nil, nil, state)}
     else
       _ -> {:noreply, publish(%{state | eligibility: :warmup_failed})}
@@ -691,7 +691,7 @@ defmodule Snakepit.Worker.Endpoint do
             if action in [:close_scope, :release], do: nil, else: request.requirements
 
           with :ok <- Requirements.satisfied?(requirements, description(state)) do
-            decide(request, action, owner, deadline, state)
+            decide(request, action, owner, elem(from, 0), deadline, state)
           end
       end
 
@@ -708,17 +708,21 @@ defmodule Snakepit.Worker.Endpoint do
   # Installation, identity lookup and policy are trusted host inputs. Never
   # recover the principal from request data, caller options or a trace ID.
   defp principal(%{principal_resolver: nil}, _), do: {:ok, Principal.local()}
-  defp principal(state, owner) do
-    with {:ok, subject} <- state.principal_resolver.(owner),
-         true <- Principal.valid?(subject), do: {:ok, subject}
+  defp principal(state, ingress) do
+    with {:ok, subject} <- state.principal_resolver.(ingress),
+         true <- Principal.valid?(subject) do
+      {:ok, subject}
+    else
+      _ -> {:error, Error.new(:admission_denied)}
+    end
   end
 
-  defp decide(request, action, owner, deadline, state) do
+  defp decide(request, action, owner, sender, deadline, state) do
     cleanup = action in [:close_scope, :release]
     with :ok <- authorize_scope(request.scope, owner, state),
          :ok <- validate_handles(Request.input(request.operation), request.scope),
-         {:ok, subject} <- if(cleanup, do: cleanup_subject(request.scope, state), else: principal(state, owner)),
-         true <- is_nil(request.scope) or state.scopes[request.scope.id].principal == subject,
+         {:ok, subject} <- if(cleanup, do: cleanup_subject(request.scope, state), else: principal(state, %{sender: sender, owner: owner})),
+         :ok <- same_principal(request.scope, subject, state),
          {:ok, prepared} <- Catalog.prepare(state.catalog, request),
          :ok <- validate_handles(prepared.operation.payload, request.scope),
          :ok <- capability_allowed?(prepared.operation, state),
@@ -727,6 +731,7 @@ defmodule Snakepit.Worker.Endpoint do
       {:ok, admitted(request, action, deadline, state, prepared, subject)}
     else
       {:error, %Error{}} = failure -> failure
+      false -> {:error, Error.new(:deadline_exceeded)}
       _ -> {:error, Error.new(:admission_denied)}
     end
   rescue
@@ -737,6 +742,11 @@ defmodule Snakepit.Worker.Endpoint do
 
   # Only a validated owner on the dedicated cleanup path may use the original
   # principal after revocation. Opening a scope still requires current authority.
+  defp same_principal(nil, _, _), do: :ok
+  defp same_principal(%Scope{id: id}, subject, state) do
+    if state.scopes[id].principal == subject, do: :ok, else: {:error, Error.new(:admission_denied)}
+  end
+
   defp cleanup_subject(%Scope{id: id}, state), do: {:ok, state.scopes[id].principal}
 
   defp deployment_check(_, action, _, _, _) when action in [:close_scope, :release], do: :ok
