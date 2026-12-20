@@ -9,7 +9,7 @@ resolve targets, launch workloads or contact guests.
 `node` field defaults to `:local`; a binary label can identify future authority
 placement. A guest's gRPC address is independent binding configuration.
 
-`Executor` and `Binding` declare effect contracts without executing them.
+`Executor` requires only invoke/3. An explicit backend can settle a copied operation without a process, scope, transport or service. Resource control and eligibility are optional callback groups. Binding belongs to the persistent guest profile.
 `Request` contains a remaining duration and end-to-end identity. `Attempt.step/2`
 distinguishes proved nondispatch from uncertain execution and ignores late
 settlements. It makes no worker-retirement or physical-capacity decision.

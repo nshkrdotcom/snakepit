@@ -81,7 +81,7 @@ defmodule Snakepit.Lite do
 
   def invoke(%__MODULE__{executor: executor} = client, %Request{} = request) do
     with :ok <- Request.validate(request),
-         :ok <- if(request.scope, do: Executor.check(executor, :resources), else: :ok) do
+         :ok <- Executor.admit_shape(executor, request) do
       outcome = executor.invoke(client.target, request, client.executor_options)
       if Outcome.valid_for?(outcome, request), do: outcome,
         else: Outcome.unknown(request, :invalid_settlement)

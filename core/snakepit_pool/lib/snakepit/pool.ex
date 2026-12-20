@@ -7,7 +7,7 @@ defmodule Snakepit.Pool do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Pool.Observation
-  alias Snakepit.Core.{Eligibility, Error, Outcome, Publication, Request, Scope}
+  alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Publication, Request, Scope}
   alias Snakepit.Pool.Model
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -37,7 +37,9 @@ defmodule Snakepit.Pool do
     # This private supervisor is linked to the coordinator. Loss of the coordinator cancels
     # only its local dispatch tasks. Endpoint timers and original-owner monitors remain authoritative.
     executor = Keyword.fetch!(opts, :executor)
-    observe? = Code.ensure_loaded?(executor) and function_exported?(executor, :subscribe, 3)
+    unless is_atom(executor) and Code.ensure_loaded?(executor) and Executor.check(executor, :invoke) == :ok,
+      do: raise(ArgumentError, "pool executor must implement invoke/3")
+    observe? = Executor.check(executor, :eligibility) == :ok
     keys = [:id, :name, :workers, :executor, :executor_options, :max_active, :max_queue, :policy, :telemetry_sink]
     unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
            Enum.all?(Keyword.keys(opts), &(&1 in keys)) and is_atom(executor) and executor not in [nil, true, false] and
@@ -93,6 +95,7 @@ defmodule Snakepit.Pool do
   def handle_call({:submit, command, opts, submitted}, from, state) do
     request = request(command, opts)
     with :ok <- Request.validate(request),
+         :ok <- Executor.admit_shape(state.executor, request),
          true <- request.budget_ms <= 86_400_000 do
       remaining = request.budget_ms - max(0, System.monotonic_time(:millisecond) - submitted)
       if remaining > 0 do

@@ -29,6 +29,23 @@ defmodule Snakepit.Core.Executor do
   @optional_callbacks open_scope: 3, close_scope: 3, release: 4,
                       describe: 2, subscribe: 3, unsubscribe: 3
 
+  @doc "Check structural support after validating the bounded request. The backend still owns admission."
+  def admit_shape(module, %Request{scope: nil, operation: op}) do
+    cond do
+      op.namespace == "snakepit.resource" -> check(module, :resources)
+      contains_handle?(op.payload) -> {:error, Error.new(:scope_required)}
+      true -> :ok
+    end
+  end
+  def admit_shape(module, %Request{}), do: check(module, :resources)
+
+  defp contains_handle?(%Handle{}), do: true
+  defp contains_handle?(%Snakepit.Core.Value.Extension{value: value}), do: contains_handle?(value)
+  defp contains_handle?(list) when is_list(list), do: Enum.any?(list, &contains_handle?/1)
+  defp contains_handle?(map) when is_map(map) and not is_struct(map),
+    do: Enum.any?(map, fn {_, value} -> contains_handle?(value) end)
+  defp contains_handle?(_), do: false
+
   def check(module, group) do
     callbacks = case group do
       :invoke -> [invoke: 3]

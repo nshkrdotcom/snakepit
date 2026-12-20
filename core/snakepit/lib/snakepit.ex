@@ -6,6 +6,8 @@ defmodule Snakepit do
   """
   alias Snakepit.Core.{Target, Trace}
 
+  @doc "Portable target for an explicitly supplied operation executor."
+  def backend(id, opts \\ []), do: target({:backend, id}, opts)
   def worker(id, opts \\ []), do: target({:worker, id}, opts)
   def pool(id, opts \\ []), do: target({:pool, id}, opts)
   def target(selector, opts \\ []) do
