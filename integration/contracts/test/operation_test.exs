@@ -38,7 +38,12 @@ defmodule Reference.OperationTest do
       assert {:error, _} = Admission.check(request, authority, facts, invalid)
     end
     assert {:error, _} = Admission.check(request, authority, %{facts | isolation: :embedded}, grant)
-    assert {:error, _} = Admission.check(request, authority, %{facts | interfaces: []}, grant)
+    # Membership is over pairs. Independently matching each half is insufficient.
+    crossed = [Snakepit.Core.OperationRef.new("read", "different"),
+               Snakepit.Core.OperationRef.new("write", "typed")]
+    for invalid <- [[], crossed] do
+      assert {:error, _} = Admission.check(request, authority, %{facts | interfaces: invalid}, grant)
+    end
     assert {:error, _} = Admission.check(request, %{authority | "authority_epoch" => "e2"}, facts, grant)
     changed = %{request | operation: %{request.operation | payload: 43}}
     assert {:error, _} = Admission.check(changed, authority, facts, grant)

@@ -14,9 +14,10 @@ defmodule Contract.DirectTest do
                    string(:utf8, max_length: 32), boolean(), constant(nil),
                    map(binary(max_length: 64), &%Value.Bytes{data: &1})])
     value = one_of([leaf, list_of(leaf, max_length: 5),
-                    fixed_map(%{"type" => constant("handle"), "value" => leaf})])
+                    fixed_map(%{"type" => constant("handle"), "value" => list_of(leaf, max_length: 3)})])
     command = tuple({member_of(["a", "b"]), member_of(["echo", "fail", "deny"]), value})
     check all commands <- list_of(command, min_length: 1, max_length: 20), max_runs: 100 do
+      # A fresh journal for every replay and shrink. Keep both clients warm.
       Agent.update(ctx.book, fn _ -> [] end)
       expected = for {id, name, data} <- commands, reduce: [] do
         history ->
@@ -24,7 +25,8 @@ defmodule Contract.DirectTest do
           req = if name == "deny", do: %{req | requirements: %Requirements{approved_fences: []}}, else: req
           call = if id == "a", do: ctx.a, else: ctx.b
           result = call.(req)
-          assert Outcome.valid_for?(result, req)
+          assert {result.request_id, result.attempt_id, result.trace} ==
+                   {req.request_id, req.attempt_id, req.trace}
           case name do
             "echo" -> assert %Outcome{status: :completed, error: nil, value: ^data} = result
             "fail" -> assert %Outcome{status: :completed, error: %{code: :domain_error}} = result
@@ -36,25 +38,31 @@ defmodule Contract.DirectTest do
     end
   end
 
-  test "P2 parked A is exclusive while B makes progress", %{a: a, b: b, book: book} do
-    req = request("park", "first")
-    task = Task.async(fn -> a.(req) end)
-    attempt = req.attempt_id
-    assert_receive {:committed, ^attempt, barrier}
-    contenders = for n <- 1..8, do: Task.async(fn -> a.(request("echo", n)) end)
-    assert %{status: :completed, value: "second"} = b.(request("echo", "second"))
-    for task <- contenders do
-      assert %{status: :rejected, error: %{code: :busy}} = Task.await(task)
+  property "P2 either worker may stall without serializing its sibling", ctx do
+    check all {first, count, value} <- tuple({boolean(), integer(1..4), integer(-100..100)}),
+              max_runs: 20 do
+      Agent.update(ctx.book, fn _ -> [] end)
+      {a, b, left, right} = if first, do: {ctx.a, ctx.b, "a", "b"}, else: {ctx.b, ctx.a, "b", "a"}
+      req = request("park", value)
+      parked = Task.async(fn -> a.(req) end)
+      attempt = req.attempt_id
+      assert_receive {:committed, ^attempt, barrier}
+      contenders = for n <- 1..count, do: Task.async(fn -> a.(request("echo", n)) end)
+      other = request("echo", value)
+      assert %{status: :completed, value: ^value} = b.(other)
+      for task <- contenders do
+        assert %{status: :rejected, error: %{code: :busy}} = Task.await(task)
+      end
+      send(barrier, :reply)
+      assert %{status: :completed, attempt_id: ^attempt, value: ^value} = Task.await(parked)
+      assert history(ctx.book) == [{left, attempt, value}, {right, other.attempt_id, value}]
     end
-    send(barrier, :reply)
-    assert %{status: :completed, value: "first"} = Task.await(task)
-    assert [{"a", ^attempt, "first"}, {"b", _, "second"}] = history(book)
   end
 
   test "P2 a stale context cannot follow a reused name", %{a: old, book: book} do
     stop_supervised!({:host, "a"})
     fresh = start("a", book)
-    refute old.(request("echo", "old")).status == :completed
+    assert %{status: :rejected} = old.(request("echo", "old"))
     assert %{status: :completed} = fresh.(request("echo", "fresh"))
     assert [{"a", _, "fresh"}] = history(book)
   end
@@ -67,7 +75,7 @@ defmodule Contract.DirectTest do
     assert history(ctx.book) == []
   end
 
-  for fault <- ~w(drop wrong crash park) do
+  for fault <- ~w(drop wrong wrong_request wrong_trace crash park) do
     @fault fault
     test "P3 #{fault} after marker cannot trigger replay or false success", ctx do
       req = request(@fault, "one", if(@fault == "park", do: 500, else: 5_000))

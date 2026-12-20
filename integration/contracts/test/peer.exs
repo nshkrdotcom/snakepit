@@ -25,6 +25,8 @@ defmodule Contract.Peer do
       "fail" -> Outcome.failed(request, Error.new(:domain_error))
       "drop" -> {:error, :possibly_dispatched, Error.new(:connection_lost)}
       "wrong" -> %{reply | attempt_id: "unrelated"}
+      "wrong_request" -> %{reply | request_id: "unrelated"}
+      "wrong_trace" -> %{reply | trace: %{reply.trace | trace_id: String.duplicate("1", 32)}}
       "crash" -> exit(:peer_lost)
       "echo" -> reply
     end
