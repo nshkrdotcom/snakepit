@@ -39,6 +39,8 @@ defmodule Snakepit.Lite do
     with {:ok, plan} <- plan(opts) do
       opts = Keyword.merge(opts, transport: plan.transport, custody: plan.custody)
       cond do
+        Keyword.get(opts, :admission_mode, :contract_bound) not in [:contract_bound, :trusted_dynamic] ->
+          {:error, Error.new(:invalid_admission_mode)}
         plan.shape == :endpoint and Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound and
             not is_function(opts[:admission_policy], 2) -> {:error, Error.new(:admission_denied)}
         plan.driver == :owner and plan.custody != :sub_direct and is_nil(opts[:owner]) ->
@@ -81,8 +83,7 @@ defmodule Snakepit.Lite do
     with :ok <- Request.validate(request),
          :ok <- Executor.admit_shape(executor.module_info(:exports), request) do
       outcome = executor.invoke(client.target, request, client.executor_options)
-      if Outcome.valid_for?(outcome, request), do: outcome,
-        else: Outcome.unknown(request, :invalid_settlement)
+      Snakepit.Core.Settlement.resolve(request, {:ok, outcome}, client.executor_options[:result_check])
     else
       {:error, error} -> Outcome.rejected(request, error)
     end

@@ -23,7 +23,9 @@ defmodule Snakepit.Core.Deployment do
          true <- Enum.all?([wire.id, owner.id], &(is_atom(&1) and &1 not in [nil, true, false])),
          true <- wire.shape in [:endpoint, :one_shot, :local],
          true <- owner.driver in [:binding, :owner, :executor],
-         true <- if(wire.shape == :endpoint, do: owner.driver in [:binding, :owner], else: owner.driver != :binding),
+         true <- {wire.shape, owner.driver} in [
+           {:endpoint, :binding}, {:endpoint, :owner}, {:one_shot, :owner},
+           {:one_shot, :executor}, {:local, :executor}],
          true <- owner.isolation in [:embedded, :external],
          true <- (wire.shape == :local) == (owner.isolation == :embedded),
          true <- (Map.keys(needs) -- [:isolation, :resources, :representations]) == [],

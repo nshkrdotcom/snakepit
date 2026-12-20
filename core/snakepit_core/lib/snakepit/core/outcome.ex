@@ -65,7 +65,7 @@ defmodule Snakepit.Core.Outcome do
   defp valid_assessment?(%{result_validity: :invalid, status: :completed,
       error: %Error{code: :invalid_foreign_result}, resource_safety: :quarantine}), do: true
   defp valid_assessment?(%{result_validity: :valid, status: :completed,
-      error: nil, resource_safety: :unassessed}), do: true
+      error: nil, resource_safety: safety}), do: safety in [:unassessed, :quarantine]
   defp valid_assessment?(%{result_validity: :unchecked, resource_safety: s}),
     do: s in [:unassessed, :quarantine]
   defp valid_assessment?(_), do: false
