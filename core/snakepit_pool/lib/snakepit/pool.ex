@@ -296,7 +296,7 @@ defmodule Snakepit.Pool do
     opts
     |> Keyword.put_new_lazy(:request_id, &id/0)
     |> Keyword.put_new_lazy(:attempt_id, &id/0)
-    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: id()} end)
+    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)} end)
   end
 
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)

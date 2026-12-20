@@ -16,7 +16,7 @@ defmodule Snakepit.Jobs do
   @schema """
   CREATE TABLE jobs_v2 (
     id TEXT NOT NULL PRIMARY KEY, submission_key TEXT UNIQUE NOT NULL,
-    release_id TEXT NOT NULL, operation TEXT NOT NULL, budget_ms INTEGER NOT NULL,
+    correlation TEXT NOT NULL, release_id TEXT NOT NULL, operation TEXT NOT NULL, budget_ms INTEGER NOT NULL,
     deadline_ms INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'queued'
       CHECK(state IN ('queued','running','cancel_requested','cancelled','expired',
                       'completed','failed','unknown')),
@@ -56,28 +56,12 @@ defmodule Snakepit.Jobs do
          do: DB.execute(db, "COMMIT")
   end
 
-  defp schema(_, @application_id, 2), do: :ok
-
-  # Old clients address jobs_v1. Renaming the table also fences old writers.
-  # An unclaimed v1 job has no trustworthy release ID to backfill.
-  defp schema(db, @application_id, 1) do
-    case query(db, "SELECT 1 FROM jobs_v1 WHERE terminal_ms IS NULL LIMIT 1", []) do
-      {:ok, []} ->
-        DB.execute(db, """
-        ALTER TABLE jobs_v1 RENAME TO jobs_v2;
-        ALTER TABLE jobs_v2 ADD COLUMN release_id TEXT;
-        PRAGMA user_version=2;
-        """)
-
-      {:ok, [[1]]} -> {:error, :legacy_jobs_unsettled}
-      error -> error
-    end
-  end
+  defp schema(_, @application_id, 3), do: :ok
 
   defp schema(db, 0, 0) do
     with {:ok, [[0]]} <- query(db, "SELECT count(*) FROM sqlite_schema", []),
          :ok <- DB.execute(db, @schema) do
-      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=2")
+      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=3")
     else
       _ -> {:error, :job_store_initialization_failed}
     end
@@ -86,8 +70,9 @@ defmodule Snakepit.Jobs do
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
   @doc "Commit a unique submission. Identical retries return the original job ID."
-  def submit(store, key, release_id, operation, budget_ms) do
-    with true <- Contract.id?(key),
+  def submit(store, key, release_id, operation, budget_ms, trace \\ Snakepit.trace()) do
+    with :ok <- Snakepit.Core.Trace.validate(trace),
+         true <- Contract.id?(key),
          true <- Contract.id?(release_id) and not String.contains?(release_id, <<0>>),
          true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,
          :ok <- Operation.validate(operation),
@@ -113,7 +98,7 @@ defmodule Snakepit.Jobs do
             {:error, :submission_conflict}
 
           {:ok, []} ->
-            insert(db, key, release_id, encoded, budget_ms)
+            insert(db, key, release_id, encoded, budget_ms, trace)
 
           error ->
             error
@@ -125,16 +110,19 @@ defmodule Snakepit.Jobs do
     end
   end
 
-  defp insert(db, key, release_id, encoded, budget_ms) do
+  defp insert(db, key, release_id, encoded, budget_ms, trace) do
     id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
+    correlation = Snakepit.Core.Trace.correlation(%{trace: trace,
+      request_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
+      attempt_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)})
     sql = """
-    INSERT INTO jobs_v2(id,submission_key,release_id,operation,budget_ms,deadline_ms)
-    SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM jobs_v2) < 1024
+    INSERT INTO jobs_v2(id,submission_key,release_id,operation,budget_ms,deadline_ms,correlation)
+    SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM jobs_v2) < 1024
     RETURNING id
     """
 
-    case query(db, sql, [id, key, release_id, encoded, budget_ms, now() + budget_ms]) do
+    case query(db, sql, [id, key, release_id, encoded, budget_ms, now() + budget_ms, JSON.encode!(correlation)]) do
       {:ok, [[^id]]} -> {:ok, id}
       {:ok, []} -> {:error, :store_full}
       error -> error

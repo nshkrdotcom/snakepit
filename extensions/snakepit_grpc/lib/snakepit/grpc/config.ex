@@ -14,13 +14,16 @@ defmodule Snakepit.GRPC.Config do
     :max_frame_bytes
   ]
 
-  def validate(options) when is_list(options) do
+  def validate(options), do: validate(options, Application.fetch_env(:grpc, :max_message_length))
+
+  @doc false
+  def validate(options, host_limit) when is_list(options) do
     if Keyword.keyword?(options) and Enum.uniq(Keyword.keys(options)) == Keyword.keys(options),
-      do: validate(Map.new(options)),
+      do: validate(Map.new(options), host_limit),
       else: invalid()
   end
 
-  def validate(options) when is_map(options) do
+  def validate(options, host_limit) when is_map(options) do
     config =
       Map.merge(
         %{
@@ -40,7 +43,7 @@ defmodule Snakepit.GRPC.Config do
          true <- bounded_integer?(config.connect_timeout_ms, 1, 30_000),
          true <- bounded_integer?(config.session_ttl_ms, 300, 300_000),
          true <- bounded_integer?(config.max_frame_bytes, 4096, Codec.maximum()),
-         :ok <- transport_limit(config.max_frame_bytes),
+         :ok <- transport_limit(config.max_frame_bytes, host_limit),
          {:ok, tls} <- tls(config, host) do
       {:ok, Map.put(config, :tls, tls)}
     else
@@ -49,13 +52,15 @@ defmodule Snakepit.GRPC.Config do
     end
   end
 
-  def validate(_), do: invalid()
+  def validate(_, _), do: invalid()
 
-  def transport_limit(maximum) do
+  def transport_limit(maximum), do: transport_limit(maximum, Application.fetch_env(:grpc, :max_message_length))
+
+  defp transport_limit(maximum, host_limit) do
     # grpc 1.1's prefix check is host-wide, not a channel option. A larger
     # explicit host budget can support other clients; this profile's own 8 MiB
     # check then occurs after that driver buffer and before JSON decoding.
-    case Application.fetch_env(:grpc, :max_message_length) do
+    case host_limit do
       {:ok, limit} when is_integer(limit) and limit >= maximum - 5 and limit <= 67_108_864 ->
         :ok
 

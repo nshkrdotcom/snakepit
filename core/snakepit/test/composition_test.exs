@@ -1,5 +1,5 @@
 defmodule Snakepit.CompositionTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   alias Snakepit.Core.{Operation, Outcome, Request, Trace}
 
   defmodule Binding do

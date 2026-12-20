@@ -22,4 +22,13 @@ defmodule Snakepit.Core.Trace do
   end
 
   def validate(_), do: Contract.error(:invalid_trace, "Expected a Trace")
+
+  @doc "Pure propagation. The effect shell provides a fresh span ID."
+  def child(%__MODULE__{} = parent, span_id),
+    do: %{parent | parent_span_id: parent.span_id, span_id: span_id}
+
+  def correlation(%{trace: %__MODULE__{} = trace, request_id: request, attempt_id: attempt}) do
+    %{"trace_id" => trace.trace_id, "span_id" => trace.span_id,
+      "parent_span_id" => trace.parent_span_id, "request_id" => request, "attempt_id" => attempt}
+  end
 end

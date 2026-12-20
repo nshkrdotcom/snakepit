@@ -5,4 +5,6 @@ defmodule Snakepit.Core.Error do
   @type t :: %__MODULE__{code: atom() | binary(), message: binary(), details: map()}
   def new(code, message \\ "", details \\ %{}),
     do: %__MODULE__{code: code, message: message, details: details}
+  def deferred(feature) when is_binary(feature),
+    do: {:error, new(:not_implemented, "Deferred capability", %{"feature" => feature})}
 end

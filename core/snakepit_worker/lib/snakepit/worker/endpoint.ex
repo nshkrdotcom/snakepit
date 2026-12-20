@@ -329,7 +329,7 @@ defmodule Snakepit.Worker.Endpoint do
     request = %Request{
       request_id: id(),
       attempt_id: id(),
-      trace: %Trace{trace_id: id(), span_id: id()},
+      trace: %Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)},
       operation: Keyword.fetch!(warmup, :operation),
       budget_ms: Keyword.get(warmup, :budget_ms, 30_000)
     }
@@ -1258,6 +1258,6 @@ defmodule Snakepit.Worker.Endpoint do
     opts
     |> Keyword.put_new_lazy(:request_id, &id/0)
     |> Keyword.put_new_lazy(:attempt_id, &id/0)
-    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: id()} end)
+    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)} end)
   end
 end
