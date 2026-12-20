@@ -10,7 +10,8 @@ defmodule Snakepit.Core.Admission do
 
   defmodule Evidence do
     @enforce_keys [:authority, :deployment_id, :interfaces, :isolation]
-    defstruct @enforce_keys
+    # Independently established host facts. No peer-supplied claims by default.
+    defstruct @enforce_keys ++ [capabilities: %{}, labels: %{}, profile: nil, environment_claims: %{}]
   end
 
   defmodule Grant do
@@ -29,6 +30,7 @@ defmodule Snakepit.Core.Admission do
          true <- is_nil(req.approved_fences) or authority in req.approved_fences,
          true <- evidence.isolation in [:embedded, :external],
          true <- is_nil(req.isolation) or evidence.isolation == req.isolation,
+         :ok <- Requirements.satisfied?(%{req | approved_fences: nil}, evidence),
          true <- supports?(evidence.interfaces, request.operation.ref) do
       :ok
     else

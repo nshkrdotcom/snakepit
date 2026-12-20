@@ -6,7 +6,7 @@ defmodule Snakepit.Core.OperationRef do
   def valid?(%{"operation_id" => op, "interface_id" => iface} = pair) when map_size(pair) == 2,
     do: Contract.id?(op) and Contract.id?(iface)
   def valid?(_), do: false
-  def valid_set?(pairs) when is_list(pairs), do: length(pairs) <= 4096 and Enum.all?(pairs, &valid?/1)
+  def valid_set?(pairs) when is_list(pairs), do: length(pairs) <= 4096 and Enum.all?(pairs, &valid?/1) and length(Enum.uniq(pairs)) == length(pairs)
   def valid_set?(_), do: false
   def supported?(pairs, pair) when is_list(pairs), do: valid_set?(pairs) and valid?(pair) and pair in pairs
   def supported?(_, _), do: false

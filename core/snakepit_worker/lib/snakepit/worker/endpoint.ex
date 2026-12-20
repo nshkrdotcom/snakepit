@@ -340,12 +340,16 @@ defmodule Snakepit.Worker.Endpoint do
       attempt_id: id(),
       trace: %Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)},
       operation: Keyword.fetch!(warmup, :operation),
+      requirements: Keyword.get(warmup, :requirements),
       budget_ms: Keyword.get(warmup, :budget_ms, 30_000)
     }
 
     if Request.validate(request) == :ok and request.budget_ms <= state.max_budget_ms and
          request.operation.namespace != "snakepit.resource" and
-         capability_allowed?(request, state) do
+         capability_allowed?(request, state) and
+         Requirements.satisfied?(request.requirements, description(state)) == :ok and
+         validate_handles(request.operation.payload, nil) == :ok and
+         deployment_check(request.requirements, request, :warmup, state) == :ok do
       {:noreply, dispatch(request, nil, nil, :warmup, state)}
     else
       {:noreply, publish(%{state | eligibility: :warmup_failed})}
@@ -682,9 +686,9 @@ defmodule Snakepit.Worker.Endpoint do
   defp deployment_check(_, _, action, _) when action in [:close_scope, :release], do: :ok
   defp deployment_check(req, request, action, state) do
     ref = request.operation.ref
-    ordinary = action == :invoke
+    ordinary = action in [:invoke, :warmup]
     requires_grant = not is_nil(ref) or (req != nil and req.isolation != nil) or
-      (ordinary and state.admission_policy != nil)
+      state.admission_policy != nil
     cond do
       ordinary and state.admission_mode == :contract_bound and is_nil(ref) ->
         {:error, Error.new(:admission_denied)}

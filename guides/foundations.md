@@ -19,3 +19,11 @@ Scope and Handle are portable descriptors with `domain_id` and `domain_epoch`. T
 Wire body is now `snakepit.body/3`; frame protocol 1 unchanged. Operation includes explicit `ref` null or exact pair. Old greenfield bodies and job schemas refuse; no migration. Host grants and requirements never travel as credentials. No build, test or runtime qualification was performed; deferred profiles must remain explicit refusals. Existing worker resource and custody obligations remain unchanged. See [verification](verification.md).
 
 Existing executable consumer fixtures are not a verification result. Some positive generated-Python and receiver scenarios now require the deferred approved export-table and receiver profiles; retain these as blocked acceptance obligations rather than treating a skipped or refused call as success. The model policies in fixtures are not production authorization.
+
+## Admission invariants
+
+Warmup can run arbitrary foreign code and uses the ordinary operation checks, including on reconnect. Opening a scope uses a distinct control action and the configured policy. Only authenticated scope cleanup bypasses ordinary revocation. A policy needing a remote lookup must arrange fresh local evidence before admission.
+
+Host Evidence has an independent set of exact pairs and trusted capability, label, profile and environment facts. A grant binds the final request after routing and budget reduction. Do not construct evidence by copying the request. The endpoint checks declared suitability for routing, then checks trusted facts during admission when a grant is required. The backend owns the last check against the actual dispatch table. A missing fact cannot satisfy a hard requirement. A grant must never become a durable job credential.
+
+A resource domain is an authority-scoped lifetime, independent of a scheduling slot. In the worker profile domain ID equals worker ID and domain epoch equals incarnation ID. The worker pool may route only that mapping. A future multi-domain pool needs an explicit domain resolver before admitting such references.
