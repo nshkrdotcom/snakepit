@@ -14,3 +14,14 @@ For Sub Direct the host owner requests a policy such as
 Acquire, retain the handle, observe actual containment, drain console channels and monitor the session. Only then authenticate the binding and attach the endpoint. Revoke on loss. Termination and cleanup observation are separate effects. The adapter provides primitives only. Owner supervision, secret bootstrap, console drain and a Rust socket binding remain unimplemented.
 
 For a recoverable Sub deployment add a sibling provider implementing Worker.Lifecycle.Provider and compose Worker.Owned. Reconcile before launching. Existing recovery reclaims old workloads. Resuming a surviving process would require a separate fenced adoption protocol. Neither route changes the client or requires a Sub-specific RPC binding.
+
+## Deployment entry
+
+Core.Deployment.plan/1 validates route and custody separately. Worker.Instance
+is a temporary child with an explicit binary instance ID. Start one per
+deployment. Call Instance.pin/2 with its PID to obtain target and context
+options. Attached gRPC can use Snakepit.GRPC.Binding from the optional
+extension. Other attached protocols supply a trusted binding explicitly.
+Framing is independent of both the protocol and custody. No executor can
+implicitly weaken deployment isolation. Sub bootstrap, CLI, bare ports and
+embedded routes expose explicit :not_implemented errors until ready.
