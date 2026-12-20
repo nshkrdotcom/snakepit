@@ -32,7 +32,7 @@ A lifecycle store is declared independently of desired workers:
     provider_options: [record_dir: "/var/lib/analysis/worker-intents"]]
  ],
  workers: [
-   [id: "python-a", binding: Snakepit.GRPC.Binding,
+   [id: "python-a", binding: Snakepit.GRPC.Binding, admission_policy: policy,
     binding_options: binding_options,
     lifecycle: [store: "local", intent: launch_intent]]
  ],

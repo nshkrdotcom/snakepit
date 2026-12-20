@@ -40,11 +40,11 @@ Add snakepit_worker for endpoint connections and snakepit_grpc for gRPC or snake
 
     {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
     {:ok, client} = Snakepit.Lite.connect(host,
-      id: "reader", transport: :grpc, custody: :attached, binding_options: grpc_options)
+      id: "reader", transport: :grpc, custody: :attached, admission_policy: policy, binding_options: grpc_options)
     outcome = Snakepit.Lite.invoke(client, request)
     :ok = Snakepit.Lite.stop(client)
 
-Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
+Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, admission_policy: policy, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
 
 ## Custody
 

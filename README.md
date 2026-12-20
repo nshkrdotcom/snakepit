@@ -50,14 +50,14 @@ import Config
 config :grpc, max_message_length: 8_388_603
 ```
 
-It then explicitly starts the topology it wants:
+Define the [host admission policy](guides/direct.md) over the approved deployment and current request. The host then starts its chosen topology.
 
 ```elixir
 children = [
   {Snakepit.Runtime,
    authority_id: "analysis",
    workers: [
-     [id: "python-a", binding: Snakepit.GRPC.Binding,
+     [id: "python-a", binding: Snakepit.GRPC.Binding, admission_policy: policy,
       binding_options: [endpoint: "python-a.example:7443", worker_id: "python-a",
                         token_file: "/run/secrets/worker-token",
                         tls: [cacertfile: "/etc/worker-ca.pem"]]]
