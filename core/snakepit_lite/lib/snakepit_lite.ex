@@ -7,14 +7,14 @@ defmodule Snakepit.Lite do
   alias Snakepit.Core.{Deployment, Error}
   alias Snakepit.Worker.Instance
 
+  @keys ~w(id authority transport custody owner backend binding binding_options bootstrap executable argv spawn_options containment guest)a
   @enforce_keys [:supervisor, :instance, :target, :executor, :executor_options]
   defstruct @enforce_keys
   @type t :: %__MODULE__{}
 
   def plan(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and length(Keyword.keys(opts)) == length(Enum.uniq(Keyword.keys(opts))),
-         true <- (Keyword.keys(opts) -- ~w(id authority transport custody owner backend binding binding_options
-                     bootstrap executable argv spawn_options containment guest)a) == [],
+         true <- Enum.all?(Keyword.keys(opts), &(&1 in @keys)),
          :ok <- supported(opts) do
       Deployment.plan(id: Keyword.get_lazy(opts, :id, &identity/0),
         authority: Keyword.get(opts, :authority, "local"),

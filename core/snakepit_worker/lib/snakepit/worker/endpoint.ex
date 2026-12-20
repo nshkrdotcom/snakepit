@@ -667,16 +667,10 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp capability_allowed?(request, state) do
-    case Map.get(state.capabilities, "capability_schema") do
-      "snakepit.capabilities/1" ->
-        get_in(state.capabilities, ["operations", request.operation.namespace]) == true
-
-      # Existing custom local bindings may supply legacy unversioned facts.
-      nil ->
-        is_nil(state.session_id)
-
-      _ ->
-        false
+    case state.capabilities do
+      %{"capability_schema" => "snakepit.capabilities/1", "operations" => ops} when is_map(ops) ->
+        Map.get(ops, request.operation.namespace) == true
+      _ -> false
     end
   end
 

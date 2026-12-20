@@ -1,6 +1,6 @@
 # Build and release checks
 
-The repository root is tooling only. `core/` and `extensions/` contain five ordinary Mix
+The repository root is tooling only. `core/` and `extensions/` contain independent Mix
 projects. The root installs Blitz 0.5.0, Weld 0.20.3 and ExDoc; none belongs in
 the Snakepit runtime dependency closure. Component builds retain independent
 dependency and build directories. Blitz supplies its documented isolation and

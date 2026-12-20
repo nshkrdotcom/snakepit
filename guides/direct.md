@@ -1,27 +1,23 @@
-# Direct worker composition · RFC 002 amendment
+# Snakepit Lite
 
-Depend on core/snakepit_worker and the selected binding. Add extensions/snakepit_sub only for local Sub custody. It follows the sibling source layout and Sub's Elixir 1.20 floor. The full Weld root is unchanged.
+Select the source Mix dependency from a sibling project.
 
-After authenticating a peer, start Worker.Endpoint with the chosen binding. Given a local target and endpoint PID, use the returned options directly with Bridge.
+    {:snakepit_lite, path: "../snakepit/core/snakepit_lite"}
 
-    {:ok, opts} = Snakepit.Worker.Direct.pin(target, endpoint)
-    {:ok, ctx} = SnakeBridge.Context.new(target, opts)
+Add snakepit_grpc for gRPC or snakepit_sub for managed local custody. Lite itself includes only Core and Worker. The caller owns a DynamicSupervisor and each successful connect returns one pinned client.
 
-The PID pin is host-local. Fence intersection happens again at endpoint admission. Never serialize the route. Direct here means one endpoint. It also works with a remotely hosted guest or a recoverable owner behind that local endpoint.
+    {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
+    {:ok, client} = Snakepit.Lite.connect(host,
+      id: "reader", transport: :grpc, custody: :attached, binding_options: grpc_options)
+    outcome = Snakepit.Lite.invoke(client, request)
+    :ok = Snakepit.Lite.stop(client)
 
-For Sub Direct the host owner requests a policy such as
-`%{lifetime: :vm_bound, containment: :tree, recovery: :none}`.
-Acquire, retain the handle, observe actual containment, drain console channels and monitor the session. Only then authenticate the binding and attach the endpoint. Revoke on loss. Termination and cleanup observation are separate effects. The session skeleton links endpoint lifetime and monitors the channel. A trusted :bootstrap adapter must install console drain, monitor Sub and establish the authenticated binding under a finite deadline. No default bootstrap ships yet. Unresolved termination remains with Sub. Do not infer cleanup from supervisor exit.
+Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
 
-For a recoverable Sub deployment add a sibling provider implementing Worker.Lifecycle.Provider and compose Worker.Owned. Reconcile before launching. Existing recovery reclaims old workloads. Resuming a surviving process would require a separate fenced adoption protocol. Neither route changes the client or requires a Sub-specific RPC binding.
+## Custody
 
-## Deployment entry
+Managed defaults select :socket and :sub_direct. The host adds extensions/snakepit_sub, an executable, containment requirement and trusted bootstrap adapter. Built-in managed bootstrap, sockets, CLI and embedded backends are pending. Missing choices return a typed :not_implemented error. A stronger tree requirement must be satisfied before releasing credentials. A running process does not establish peer identity. Authentication must bind the peer to the approved launch. Use explicit bounded drainage and revoke on owner or channel death.
 
-Core.Deployment.plan/1 validates route and custody separately. Worker.Instance
-is a temporary child with an explicit binary instance ID. Start one per
-deployment. Call Instance.pin/2 with its PID to obtain target and context
-options. Attached gRPC can use Snakepit.GRPC.Binding from the optional
-extension. Other attached protocols supply a trusted binding explicitly.
-Framing is independent of both the protocol and custody. No executor can
-implicitly weaken deployment isolation. Sub bootstrap, CLI, bare ports and
-embedded routes expose explicit :not_implemented errors until ready.
+Sub Direct owns a Windows Job or a Linux root. Unconfirmed cleanup retains debt. No visible process replacement is safe merely because a supervisor exited. Lite rejects :sub_independent. Full recovery belongs to core/snakepit_managed and requires a future public Sub provider. Until then, an existing independent service may be attached under external authority. Reclaim remains distinct from adoption.
+
+Remote guest addresses work with a local authority. The optional Core.Placement contract spends remaining budget, checks authority and hop bounds, and correlates settlement. It starts no service and never sends a request. See [architecture](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/lite.md).

@@ -3,6 +3,8 @@
 </div>
 
 # Snakepit
+
+Start with [Snakepit Lite](guides/direct.md). The Full root retains registry routing, pools, recoverable custody and durable jobs.
 Start with the [contract consumer and onboarding guide](guides/contract_development.md).
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
@@ -22,15 +24,18 @@ SQLite and direct guest writes are under architecture review. The release requir
 
 See [direct worker composition](guides/direct.md) for the pool-free executor and optional Sub source extension.
 
-## Five source projects, one product
+## Lite and Full source compositions
 
 | Project | Source dependencies | Role |
 |---|---|---|
 | `core/snakepit_core` | None | Pure execution contracts, values, identities, attempt transitions |
-| `core/snakepit_worker` | Core | Independently started endpoints and lifecycle authority |
+| `core/snakepit_worker` | Core | Serial endpoints and direct execution |
 | `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
 | `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `core/snakepit` | All four; Telemetry | Explicit supervision, local authority resolution and instrumentation |
+| `core/snakepit_lite` | Core + Worker | Independent pinned clients |
+| `core/snakepit_managed` | Core + Worker | Recoverable lifecycle and systemd |
+| `extensions/snakepit_sub` | Worker + Sub | Optional local custody |
+| `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Telemetry, SQLite | Explicit supervision, local authority resolution and instrumentation |
 
 The root `mix.exs` contains Blitz, Weld, and documentation tooling only. Native projects have independent compile and test entry points. Weld aggregates the internal closure rooted at `core/snakepit` into the existing `snakepit` artifact. No component requires a new Hex package.
 

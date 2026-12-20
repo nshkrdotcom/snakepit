@@ -69,7 +69,7 @@ defmodule Snakepit.Worker.OwnedTest do
     def connect(opts) do
       {:present, incarnation} = Agent.get(opts[:store], & &1.workload)
       send(opts[:test], {:connected, incarnation})
-      {:ok, opts, %{worker_id: "owned-worker", incarnation_id: incarnation, capabilities: %{}}}
+      {:ok, opts, %{worker_id: "owned-worker", incarnation_id: incarnation, capabilities: %{"serial" => true, "resources" => true, "capability_schema" => "snakepit.capabilities/1", "operations" => %{"example" => true, "snakepit.resource" => true}}}}
     end
 
     def execute(_, request), do: Snakepit.Core.Outcome.completed(request, nil)

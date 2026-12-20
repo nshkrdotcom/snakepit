@@ -1,6 +1,7 @@
 [
   schema: 2,
-  workspace: [root: "..", projects: ["core/*", "extensions/*"]],
+  workspace: [root: "..", projects: ["core/snakepit", "core/snakepit_core", "core/snakepit_worker",
+    "core/snakepit_managed", "core/snakepit_pool", "extensions/snakepit_grpc"]],
   artifacts: [
     snakepit: [
       layout: :flat,

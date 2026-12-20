@@ -6,7 +6,7 @@ defmodule Snakepit.Worker.EndpointTest do
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
     def connect(opts) do
-      {:ok, opts, %{worker_id: opts[:id], incarnation_id: opts[:incarnation], capabilities: %{}}}
+      {:ok, opts, %{worker_id: opts[:id], incarnation_id: opts[:incarnation], capabilities: %{"serial" => true, "resources" => true, "capability_schema" => "snakepit.capabilities/1", "operations" => %{"example" => true, "snakepit.resource" => true}}}}
     end
 
     def execute(connection, request) do

@@ -8,7 +8,7 @@ defmodule Snakepit.CompositionTest do
     def connect([raise_on_start: true]), do: raise(ArgumentError, "fixture start failure")
     def connect(opts) do
       {:ok, opts, %{worker_id: Keyword.fetch!(opts, :worker_id),
-        incarnation_id: Keyword.fetch!(opts, :incarnation), capabilities: %{"serial" => true, "resources" => true}}}
+        incarnation_id: Keyword.fetch!(opts, :incarnation), capabilities: %{"serial" => true, "resources" => true, "capability_schema" => "snakepit.capabilities/1", "operations" => %{"fixture" => true, "snakepit.resource" => true}}}}
     end
     def execute(connection, request) do
       send(Keyword.fetch!(connection, :observer), {:dispatch, self(), Keyword.fetch!(connection, :worker_id), request})
