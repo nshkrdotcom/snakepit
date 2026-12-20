@@ -1,0 +1,96 @@
+defmodule Contract.DirectTest do
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+  import Contract.Client
+  alias Snakepit.Core.{Outcome, Requirements, Value}
+  alias Snakepit.Worker.Instance
+
+  setup do
+    book = start_supervised!({Agent, fn -> [] end})
+    %{book: book, a: start("a", book), b: start("b", book)}
+  end
+
+  property "P1 histories preserve routing, values, certainty and correlation", ctx do
+    leaf = one_of([integer(-9_223_372_036_854_775_808..9_223_372_036_854_775_807),
+                   string(:utf8, max_length: 32), boolean(), constant(nil),
+                   map(binary(max_length: 64), &%Value.Bytes{data: &1})])
+    value = one_of([leaf, list_of(leaf, max_length: 5),
+                    fixed_map(%{"type" => constant("handle"), "value" => leaf})])
+    command = tuple({member_of(["a", "b"]), member_of(["echo", "fail", "deny"]), value})
+    check all commands <- list_of(command, min_length: 1, max_length: 20), max_runs: 100 do
+      Agent.update(ctx.book, fn _ -> [] end)
+      expected = for {id, name, data} <- commands, reduce: [] do
+        history ->
+          req = request(name, data)
+          req = if name == "deny", do: %{req | requirements: %Requirements{approved_fences: []}}, else: req
+          call = if id == "a", do: ctx.a, else: ctx.b
+          result = call.(req)
+          assert Outcome.valid_for?(result, req)
+          case name do
+            "echo" -> assert %Outcome{status: :completed, error: nil, value: ^data} = result
+            "fail" -> assert %Outcome{status: :completed, error: %{code: :domain_error}} = result
+            "deny" -> assert %Outcome{status: :rejected} = result
+          end
+          if name == "deny", do: history, else: [{id, req.attempt_id, data} | history]
+      end
+      assert history(ctx.book) == Enum.reverse(expected)
+    end
+  end
+
+  test "P2 parked A is exclusive while B makes progress", %{a: a, b: b, book: book} do
+    req = request("park", "first")
+    task = Task.async(fn -> a.(req) end)
+    attempt = req.attempt_id
+    assert_receive {:committed, ^attempt, barrier}
+    contenders = for n <- 1..8, do: Task.async(fn -> a.(request("echo", n)) end)
+    assert %{status: :completed, value: "second"} = b.(request("echo", "second"))
+    for task <- contenders do
+      assert %{status: :rejected, error: %{code: :busy}} = Task.await(task)
+    end
+    send(barrier, :reply)
+    assert %{status: :completed, value: "first"} = Task.await(task)
+    assert [{"a", ^attempt, "first"}, {"b", _, "second"}] = history(book)
+  end
+
+  test "P2 a stale context cannot follow a reused name", %{a: old, book: book} do
+    stop_supervised!({Instance, "contract", "a"})
+    fresh = start("a", book)
+    refute old.(request("echo", "old")).status == :completed
+    assert %{status: :completed} = fresh.(request("echo", "fresh"))
+    assert [{"a", _, "fresh"}] = history(book)
+  end
+
+  test "P3 refuse invalid budgets, capabilities and oversized data before effects", ctx do
+    for req <- [request("echo", nil, 0), request("echo", String.duplicate("x", 1_048_577)),
+                %{request("echo", nil) | requirements: %Requirements{capabilities: %{"missing" => true}}}] do
+      assert %{status: :rejected} = ctx.a.(req)
+    end
+    assert history(ctx.book) == []
+  end
+
+  for fault <- ~w(drop wrong crash park) do
+    @fault fault
+    test "P3 #{fault} after marker cannot trigger replay or false success", ctx do
+      req = request(@fault, "one", if(@fault == "park", do: 500, else: 5_000))
+      result = ctx.a.(req)
+      assert result.status == :unknown
+      assert Outcome.valid_for?(result, req)
+      assert %{status: :rejected} = ctx.a.(request("echo", "unsafe"))
+      assert [{"a", id, "one"}] = history(ctx.book)
+      assert id == req.attempt_id
+      assert %{status: :completed} = ctx.b.(request("echo", "safe"))
+    end
+  end
+
+  test "P3 caller disappears after effect and a late reply cannot settle another call", ctx do
+    parent = self()
+    {pid, ref} = spawn_monitor(fn -> send(parent, {:unexpected, ctx.a.(request("park", 1))}) end)
+    assert_receive {:committed, _, peer}
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    assert %{status: :rejected} = ctx.a.(request("echo", 2))
+    send(peer, :reply)
+    assert %{status: :completed, value: 3} = ctx.b.(request("echo", 3))
+    assert [{"a", _, 1}, {"b", _, 3}] = history(ctx.book)
+  end
+end

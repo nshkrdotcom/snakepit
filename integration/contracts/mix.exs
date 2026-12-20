@@ -1,0 +1,11 @@
+defmodule Snakepit.Contracts.MixProject do
+  use Mix.Project
+  def project do
+    [app: :snakepit_contracts, version: "0.1.0", elixir: "~> 1.20",
+     deps: [
+       {:snakepit_worker, path: "../../core/snakepit_worker"},
+       {:stream_data, "1.4.0", only: :test}
+     ]]
+  end
+  def application, do: [extra_applications: [:crypto]]
+end
