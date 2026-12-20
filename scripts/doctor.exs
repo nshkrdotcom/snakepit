@@ -22,7 +22,11 @@ defmodule ContractDoctor do
     command("mix", ["help", "hex.info"], @consumer, [{"HEX_OFFLINE", "1"}])
     extras(profile)
     unless profile == "tools" do
-      file(Path.join(@consumer, "mix.lock"))
+      lock = file(Path.join(@consumer, "mix.lock")) |> File.read!()
+      for name <- ~w(stream_data) do
+        unless String.contains?(lock, ~s("#{name}":)), do: fail("unlocked package #{name}")
+        file(Path.join([@consumer, "deps", name, "mix.exs"]))
+      end
       command("mix", ["deps.loadpaths", "--no-compile", "--no-listeners"], @consumer,
               [{"MIX_ENV", "test"}, {"HEX_OFFLINE", "1"}])
     end
