@@ -11,7 +11,7 @@ The PID pin is host-local. Fence intersection happens again at endpoint admissio
 
 For Sub Direct the host owner requests a policy such as
 `%{lifetime: :vm_bound, containment: :tree, recovery: :none}`.
-Acquire, retain the handle, observe actual containment, drain console channels and monitor the session. Only then authenticate the binding and attach the endpoint. Revoke on loss. Termination and cleanup observation are separate effects. The adapter provides primitives only. Owner supervision, secret bootstrap, console drain and a Rust socket binding remain unimplemented.
+Acquire, retain the handle, observe actual containment, drain console channels and monitor the session. Only then authenticate the binding and attach the endpoint. Revoke on loss. Termination and cleanup observation are separate effects. The session skeleton links endpoint lifetime and monitors the channel. A trusted :bootstrap adapter must install console drain, monitor Sub and establish the authenticated binding under a finite deadline. No default bootstrap ships yet. Unresolved termination remains with Sub. Do not infer cleanup from supervisor exit.
 
 For a recoverable Sub deployment add a sibling provider implementing Worker.Lifecycle.Provider and compose Worker.Owned. Reconcile before launching. Existing recovery reclaims old workloads. Resuming a surviving process would require a separate fenced adoption protocol. Neither route changes the client or requires a Sub-specific RPC binding.
 

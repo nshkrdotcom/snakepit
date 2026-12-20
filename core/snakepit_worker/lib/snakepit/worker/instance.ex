@@ -11,8 +11,10 @@ defmodule Snakepit.Worker.Instance do
       start: {__MODULE__, :start_link, [{plan, opts}]}, restart: :temporary}
   end
 
-  def start_link({%Deployment{shape: :local}, _}), do: Error.deferred("embedded_executor")
-  def start_link({%Deployment{shape: :one_shot}, _}), do: Error.deferred("cli_executor")
+  def start_link({%Deployment{shape: shape} = plan, opts}) when shape in [:local, :one_shot] do
+    with {:ok, backend} <- backend(plan, opts), do: backend.start_link(plan, opts)
+  end
+
   def start_link({%Deployment{custody: :port_owner}, _}), do: Error.deferred("otp_port")
   def start_link({%Deployment{custody: :attached} = plan, opts}) do
     with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
@@ -42,9 +44,29 @@ defmodule Snakepit.Worker.Instance do
   defp default_binding(:grpc), do: Snakepit.GRPC.Binding
   defp default_binding(_), do: nil
 
-  def pin(%Deployment{shape: :endpoint} = plan, endpoint) do
+  def pin(plan, pid, opts \\ [])
+  def pin(%Deployment{shape: :endpoint, custody: custody} = plan, pid, opts)
+      when custody in [:sub_direct, :sub_independent] do
+    owner = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
+    pin_endpoint(plan, owner.endpoint(pid))
+  catch
+    :exit, _ -> {:error, Error.new(:target_unavailable)}
+  end
+  def pin(%Deployment{shape: :endpoint} = plan, endpoint, _), do: pin_endpoint(plan, endpoint)
+  def pin(plan, pid, opts) do
+    with {:ok, backend} <- backend(plan, opts), do: backend.pin(plan, pid)
+  end
+
+  defp backend(plan, opts) do
+    module = opts[:backend]
+    if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
+         function_exported?(module, :start_link, 2) and function_exported?(module, :pin, 2),
+      do: {:ok, module},
+      else: Error.deferred("executor.#{plan.transport}")
+  end
+
+  defp pin_endpoint(plan, endpoint) do
     target = %Target{authority_id: plan.authority, selector: {:worker, plan.id}}
     with {:ok, options} <- Direct.pin(target, endpoint), do: {:ok, target, options}
   end
-  def pin(%Deployment{shape: shape}, _), do: Error.deferred("executor.#{shape}")
 end

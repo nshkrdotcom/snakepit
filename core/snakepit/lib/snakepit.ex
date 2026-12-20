@@ -77,6 +77,7 @@ defmodule Snakepit do
   defp children(opts), do: {:via, Registry, {Snakepit.Executor.registry(opts), :runtime_children}}
 
   defdelegate submit(store, key, release_id, operation, budget_ms), to: Snakepit.Jobs
+  defdelegate submit(store, key, release_id, operation, budget_ms, trace), to: Snakepit.Jobs
   defdelegate result(store, job_id), to: Snakepit.Jobs
   defdelegate cancel(store, job_id), to: Snakepit.Jobs
 
