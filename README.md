@@ -12,7 +12,7 @@ Start with the [contract consumer and onboarding guide](guides/contract_developm
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Elixir](https://img.shields.io/badge/Elixir-1.18%2B-purple.svg)](https://elixir-lang.org)
 
-Composable foreign execution for Elixir: call a standalone worker, manage several workers yourself, or select a pool. The initial communication binding is gRPC and supports local and networked guests. Python's calling conventions and guest implementation live in SnakeBridge.
+Snakepit executes portable operations in Elixir. Supply an invoke-only backend, attach a service, manage workers or select a pool. The initial communication binding is gRPC and supports local and networked guests. Python's calling conventions and guest implementation live in SnakeBridge.
 
 This repository is an architectural skeleton. It contains real types, reducers, endpoint/pool orchestration, gRPC code, and executable contract tests. It is not a claim of production qualification. See [verification](guides/verification.md) for the exact implementation and execution status.
 
@@ -22,7 +22,7 @@ SQLite and direct guest writes are under architecture review. The release requir
 
 `Snakepit.Jobs.open/1` selects a private directory on persistent storage. Use `Snakepit.submit/5` with a stable submission key, a host-approved workload release ID, a copied-value operation and a finite budget. If the acceptance reply is lost, recover the retained ID with `Snakepit.Jobs.lookup(store, submission_key)`. Save the returned ID for `Snakepit.status/2`, `Snakepit.result/2` and `Snakepit.cancel/2`. The serial worker commits its own result while the submitting application is offline. Seven-day-old terminal rows become eligible for explicit pruning. SnakeBridge provides the shipped Python worker and its launch instructions.
 
-See [direct worker composition](guides/direct.md) for the pool-free executor and optional Sub source extension.
+See [direct execution](guides/direct.md) for the pool-free executor and optional Sub source extension.
 
 ## Lite and Full source compositions
 
@@ -32,7 +32,7 @@ See [direct worker composition](guides/direct.md) for the pool-free executor and
 | `core/snakepit_worker` | Core | Serial endpoints and direct execution |
 | `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
 | `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `core/snakepit_lite` | Core + Worker | Independent pinned clients |
+| `core/snakepit_lite` | Core, optional Worker | Direct executors and pinned endpoints |
 | `core/snakepit_managed` | Core + Worker | Recoverable lifecycle and systemd |
 | `extensions/snakepit_sub` | Worker + Sub | Optional local custody |
 | `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Telemetry, SQLite | Explicit supervision, local authority resolution and instrumentation |

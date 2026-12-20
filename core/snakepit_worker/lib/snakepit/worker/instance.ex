@@ -11,20 +11,16 @@ defmodule Snakepit.Worker.Instance do
       start: {__MODULE__, :start_link, [{plan, opts}]}, restart: :temporary}
   end
 
-  def start_link({%Deployment{shape: shape} = plan, opts}) when shape in [:local, :one_shot] do
-    with {:ok, backend} <- backend(plan, opts), do: backend.start_link(plan, opts)
-  end
-
-  def start_link({%Deployment{custody: :port_owner} = plan, opts}) do
+  def start_link({%Deployment{shape: :endpoint, custody: :port_owner} = plan, opts}) do
     # An explicit Port binding owns its port in the connecting endpoint.
     # It cannot claim Sub containment or durable recovery.
     with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
   end
-  def start_link({%Deployment{custody: :attached} = plan, opts}) do
+  def start_link({%Deployment{shape: :endpoint, custody: :attached} = plan, opts}) do
     with {:ok, endpoint} <- endpoint_options(plan, opts), do: Endpoint.start_link(endpoint)
   end
 
-  def start_link({%Deployment{custody: custody} = plan, opts})
+  def start_link({%Deployment{shape: :endpoint, custody: custody} = plan, opts})
       when custody in [:sub_direct, :sub_independent] do
     adapter = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
@@ -47,19 +43,6 @@ defmodule Snakepit.Worker.Instance do
     :exit, _ -> {:error, Error.new(:target_unavailable)}
   end
   def pin(%Deployment{shape: :endpoint} = plan, endpoint, _), do: pin_endpoint(plan, endpoint)
-  def pin(plan, pid, opts) do
-    with {:ok, backend} <- backend(plan, opts), do: backend.pin(plan, pid)
-  end
-
-  defp backend(plan, opts) do
-    default = if plan.shape == :one_shot, do: Snakepit.Sub.CLI
-    module = Keyword.get(opts, :backend, default)
-    if is_atom(module) and not is_nil(module) and Code.ensure_loaded?(module) and
-         function_exported?(module, :start_link, 2) and function_exported?(module, :pin, 2),
-      do: {:ok, module},
-      else: Error.deferred("executor.#{plan.transport}")
-  end
-
   defp pin_endpoint(plan, endpoint) do
     target = %Target{authority_id: plan.authority, selector: {:worker, plan.id}}
     with {:ok, options} <- Direct.pin(target, endpoint), do: {:ok, target, options}

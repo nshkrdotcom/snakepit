@@ -4,7 +4,18 @@ Select the source Mix dependency from a sibling project.
 
     {:snakepit_lite, path: "../snakepit/core/snakepit_lite"}
 
-Add snakepit_grpc for gRPC or snakepit_sub for managed local custody. Lite itself includes only Core and Worker. The caller owns a DynamicSupervisor and each successful connect returns one pinned client.
+Only Core is required. A trusted backend implementing invoke/3 can execute an operation directly.
+
+    target = %Snakepit.Core.Target{authority_id: "app", selector: {:backend, "local"}}
+    {:ok, client} = Snakepit.Lite.bind(target, MyExecutor)
+    outcome = Snakepit.Lite.invoke(client, request)
+    :ok = Snakepit.Lite.stop(client)
+
+This borrows a backend. Stop releases no external resources. The backend checks all requirements before dispatch and returns a correlated outcome. Missing evidence must reject. A CLI deployment prepares a command spec once and acquires custody per attempt. Embedded Rust requires a separate opt-in adapter. Both deployment adapters are deferred. Neither creates a resident endpoint.
+
+## Persistent endpoints
+
+Add snakepit_worker for endpoint connections and snakepit_grpc for gRPC or snakepit_sub for managed local custody. The caller owns a DynamicSupervisor and each successful endpoint connection returns one pinned client.
 
     {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
     {:ok, client} = Snakepit.Lite.connect(host,

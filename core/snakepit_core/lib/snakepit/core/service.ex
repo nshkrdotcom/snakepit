@@ -2,7 +2,7 @@ defmodule Snakepit.Core.Service do
   @moduledoc """
   Effect-local service port implemented by worker endpoints and poolers.
 
-  An Executor resolves a portable Target to `{service_module, local_handle}`.
+  A service-backed Executor resolves a portable Target to `{service_module, local_handle}`.
   The handle may be a PID or registry reference inside that implementation;
   it is never inserted into portable core data or transmitted to a guest.
   """

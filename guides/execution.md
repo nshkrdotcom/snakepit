@@ -4,7 +4,9 @@
 
 A request contains a neutral operation, request/attempt IDs, remaining budget, trace, and an optional scope. It is sent to a `Core.Target` through an injected `Core.Executor`. Generated and dynamic Bridge calls share this boundary.
 
-A direct worker target resolves an endpoint immediately. There is no implicit resource-scope allocation, pool, discovery scan, or scheduler for a copied-value call. The endpoint still serializes access to its guest incarnation: “direct” means bypassing pool selection, not bypassing ownership and safety checks. Serialization-free embedded execution is a different binding with different crash semantics and is not implemented by the gRPC profile.
+Only invoke/3 is required. A backend target can dispatch an approved local operation or call an external service directly. The backend admits the request against trusted facts, including any interface and environment constraints. Resource support requires the complete open_scope/3, close_scope/3 and release/4 group. Eligibility is a separate extension. The service port belongs to the managed endpoint and pool profile. Neither resource support nor eligibility follows from transport choice.
+
+A direct worker target resolves an endpoint immediately. There is no implicit resource-scope allocation, pool, discovery scan, or scheduler for a copied-value call. The endpoint still serializes access to its guest incarnation: “direct” means bypassing pool selection, not bypassing ownership and safety checks. Serialization-free embedded execution is a separate executor with different crash semantics and is not implemented by the gRPC profile.
 
 Several explicit endpoints use the same direct API. The host selects a target using its own actor, partitioning rule, or orchestration. A pool is not needed to make endpoints independently supervisable.
 

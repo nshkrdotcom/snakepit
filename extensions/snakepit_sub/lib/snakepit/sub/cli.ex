@@ -9,8 +9,10 @@ defmodule Snakepit.Sub.CLI do
   @callback argv(Operation.t()) :: {:ok, [binary()]} | {:error, Error.t()}
   @callback decode(Sub.Contract.Result.t(), binary()) :: {:ok, Value.t()} | {:error, Error.t()}
 
-  def start_link(_, _), do: Error.deferred("cli.run_once")
-  def pin(_, _), do: Error.deferred("cli.run_once")
+  @behaviour Snakepit.Core.Executor
+  def prepare(_, _), do: Error.deferred("cli.run_once")
+  @impl true
+  def invoke(_, request, _), do: Snakepit.Core.Outcome.rejected(request, :not_implemented)
 
   # Cessation, output completeness and program-level success are distinct.
   def settle(%{output_complete?: true, cleanup: {:confirmed, _}} = result, stdout, codec)

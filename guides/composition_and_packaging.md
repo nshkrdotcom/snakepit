@@ -2,7 +2,7 @@
 
 ## Native workspace
 
-Use core/snakepit_lite as the starter dependency. Its only required closure is Core and Worker. Select Sub or gRPC independently. Full core/snakepit additionally selects Managed, Pool, gRPC, Telemetry and SQLite. The root coordinates the workspace. No product implicitly starts a worker.
+Use core/snakepit_lite as the starter dependency. Only Core is required. Add Worker for persistent endpoints. Select Sub or gRPC independently. Full core/snakepit additionally selects Managed, Pool, gRPC, Telemetry and SQLite. The root coordinates the workspace. No product implicitly starts a worker.
 
 Each project keeps its own dependency/build context. The root uses Blitz for dependency-aware command scheduling and its documented isolation. It does not substitute a workspace-global dependency graph for Mix or silently share mutable build output. This costs some repeated compilation across consumers but keeps leaf tests honest. Blitz and Weld are development tools outside the product closure.
 

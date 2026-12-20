@@ -2,11 +2,11 @@
 
 ## Four architectures
 
-**Logical architecture.** Core expresses the meaning of requests, outcomes, values and live references. An executor resolves a caller's target. A worker endpoint owns actual execution state. A pool adds optional admission and selection. A binding communicates with the guest. Lifecycle authority creates and reclaims an external workload. These are separate responsibilities even when one package ships all of them.
+**Logical architecture.** Core expresses the meaning of requests, outcomes, values and live references. An executor resolves a caller's target. An invoke-only backend needs no resident state. A persistent worker endpoint owns its execution state. A pool adds optional admission and selection. A binding communicates with the guest. Lifecycle authority creates and reclaims an external workload. These are separate responsibilities even when one package ships all of them.
 
 **Source architecture.** `snakepit_core` has no dependencies. Worker and Pool depend only on Core. gRPC depends on Core and transport libraries. The composition app depends on all four. There is no Worker→gRPC, Pool→Worker, Pit→Bridge, or Core→effect-shell edge. Tests exercise those seams through Core behaviours. No `Code.ensure_loaded?` probe selects a hidden alternate architecture.
 
-**Runtime architecture.** The host explicitly adds `Snakepit.Runtime`. It owns the local Registry and a supervisor of independently configured endpoints/pools. An endpoint has a private dispatch task supervisor. The gRPC session owns transport renewal and the channel. Each pool has a coordinator and a private task supervisor. An owned endpoint additionally has a custodian/restart pair. Pure modules and Mix projects do not imply processes.
+**Full service runtime.** The host explicitly adds `Snakepit.Runtime`. It owns the local Registry and a supervisor of independently configured endpoints/pools. An endpoint has a private dispatch task supervisor. The gRPC session owns transport renewal and the channel. Each pool has a coordinator and a private task supervisor. An owned endpoint additionally has a custodian/restart pair. Pure modules and Mix projects do not imply processes.
 
 **Deployment architecture.** The first product places the Elixir authority on one BEAM node. Guests can be local or remote. They may be launched through a qualified lifecycle provider or attached under another operator's authority. Future caller-only, worker-host, or multi-owner deployments choose another composition from the same source contracts; this repository does not implement membership, consensus, or a cluster scheduler.
 

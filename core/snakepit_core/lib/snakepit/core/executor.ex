@@ -1,6 +1,9 @@
 defmodule Snakepit.Core.Executor do
   @moduledoc """
-  Portable effect boundary implemented by a composition's authority resolver.
+  Execute an operation against an explicit target. Only invoke/3 is required.
+  The host loads the selected executor. Callback presence is a structural check.
+  Each backend must admit requirements against its own trusted facts before effects.
+  Resource and eligibility protocols are optional groups.
   Core declares the contract and performs no effects or target lookup.
 
   Invocation, release and close settle with a matching Outcome. Opening a scope
@@ -23,5 +26,18 @@ defmodule Snakepit.Core.Executor do
   @callback subscribe(Target.t(), pid(), keyword()) ::
               {:ok, reference(), pid(), Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
   @callback unsubscribe(Target.t(), reference(), keyword()) :: :ok
-  @optional_callbacks describe: 2, subscribe: 3, unsubscribe: 3
+  @optional_callbacks open_scope: 3, close_scope: 3, release: 4,
+                      describe: 2, subscribe: 3, unsubscribe: 3
+
+  def check(module, group) do
+    callbacks = case group do
+      :invoke -> [invoke: 3]
+      :resources -> [open_scope: 3, close_scope: 3, release: 4]
+      :eligibility -> [describe: 2, subscribe: 3, unsubscribe: 3]
+    end
+
+    if is_atom(module) and Enum.all?(callbacks, fn {f, n} -> function_exported?(module, f, n) end),
+      do: :ok, else: {:error, Error.new(if(group == :invoke, do: :invalid_executor, else: :unsupported_capability),
+                                        "", %{"group" => Atom.to_string(group)})}
+  end
 end
