@@ -7,7 +7,7 @@ defmodule Snakepit.Sub.Session do
   """
   use GenServer
   alias Snakepit.Sub.Direct
-  alias Snakepit.Worker.{Endpoint, Instance}
+  alias Snakepit.Worker.{Endpoint, Transport}
   alias Snakepit.Core.Error
 
   @callback bootstrap(Sub.handle(), struct(), keyword()) ::
@@ -27,11 +27,13 @@ defmodule Snakepit.Sub.Session do
     case Direct.acquire(policy, opts[:executable], Keyword.get(opts, :argv, []),
                         Keyword.get(opts, :spawn_options, [])) do
       {:ok, handle} ->
-        with {:ok, channel, binding_opts} when is_pid(channel) <- adapter.bootstrap(handle, plan, opts),
+        with {:ok, %{freshness: :authoritative, attached?: true, phase: phase}}
+               when phase in [:starting, :running] <- Direct.observe(policy, handle),
+             {:ok, channel, binding_opts} when is_pid(channel) <- adapter.bootstrap(handle, plan, opts),
              {:ok, %{freshness: :authoritative, phase: :running, attached?: true}} <-
                Direct.observe(policy, handle),
-             {:ok, config} <- Instance.endpoint_options(plan, binding_opts),
-             {:ok, endpoint} <- Endpoint.start_link(config) do
+             {:ok, config} <- Transport.endpoint(plan.id, plan.transport, binding_opts),
+             {:ok, endpoint} <- Endpoint.start_link(Keyword.put(config, :authority_id, plan.authority)) do
           Process.monitor(channel)
           {:ok, %{handle: handle, endpoint: endpoint, channel: channel}}
         else

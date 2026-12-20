@@ -1,0 +1,26 @@
+defmodule Snakepit.Worker.Transport do
+  @moduledoc """
+  Turn a host-selected transport into endpoint options in either topology.
+  A binding owns one complete wire contract. Never select a codec by language.
+  Custody, registry and scheduling are outside this module.
+  """
+  alias Snakepit.Core.{Contract, Error}
+
+  def endpoint(id, route, opts) when route in [:socket, :grpc, :stdio, :port] do
+    binding = Keyword.get(opts, :binding, default(route))
+    cond do
+      not Contract.id?(id) -> {:error, Error.new(:invalid_worker)}
+      not is_atom(binding) or is_nil(binding) or not Code.ensure_loaded?(binding) ->
+        Error.deferred("binding.#{route}")
+      not Enum.all?([connect: 1, execute: 2, disconnect: 1],
+            fn {name, arity} -> function_exported?(binding, name, arity) end) ->
+        {:error, Error.new(:invalid_binding)}
+      true ->
+        {:ok, [id: id, binding: binding, binding_options: Keyword.get(opts, :binding_options, [])]}
+    end
+  end
+  def endpoint(_, _, _), do: {:error, Error.new(:not_an_endpoint)}
+
+  defp default(:grpc), do: Snakepit.GRPC.Binding
+  defp default(_), do: nil
+end

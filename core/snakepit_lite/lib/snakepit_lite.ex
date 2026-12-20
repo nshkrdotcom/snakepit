@@ -13,8 +13,8 @@ defmodule Snakepit.Lite do
 
   def plan(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and length(Keyword.keys(opts)) == length(Enum.uniq(Keyword.keys(opts))),
-         true <- Keyword.keys(opts) -- ~w(id authority transport custody owner backend binding binding_options
-                     bootstrap executable argv spawn_options containment language module_roots)a == [],
+         true <- (Keyword.keys(opts) -- ~w(id authority transport custody owner backend binding binding_options
+                     bootstrap executable argv spawn_options containment guest)a) == [],
          :ok <- supported(opts) do
       Deployment.plan(id: Keyword.get_lazy(opts, :id, &identity/0),
         authority: Keyword.get(opts, :authority, "local"),

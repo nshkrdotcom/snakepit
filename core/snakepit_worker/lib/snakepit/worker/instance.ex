@@ -33,20 +33,10 @@ defmodule Snakepit.Worker.Instance do
   end
 
   def endpoint_options(plan, opts) do
-    binding = Keyword.get(opts, :binding, default_binding(plan.transport))
-    cond do
-      is_nil(binding) or not Code.ensure_loaded?(binding) ->
-        Error.deferred("binding.#{plan.transport}")
-      not function_exported?(binding, :connect, 1) or not function_exported?(binding, :execute, 2) ->
-        {:error, Error.new(:invalid_binding)}
-      true ->
-        {:ok, [id: plan.id, authority_id: plan.authority, binding: binding,
-               binding_options: Keyword.get(opts, :binding_options, []), ownership: :attached]}
+    with {:ok, base} <- Snakepit.Worker.Transport.endpoint(plan.id, plan.transport, opts) do
+      {:ok, Keyword.merge(base, authority_id: plan.authority, ownership: :attached)}
     end
   end
-
-  defp default_binding(:grpc), do: Snakepit.GRPC.Binding
-  defp default_binding(_), do: nil
 
   def pin(plan, pid, opts \\ [])
   def pin(%Deployment{shape: :endpoint, custody: custody} = plan, pid, opts)

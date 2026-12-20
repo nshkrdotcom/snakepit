@@ -26,14 +26,7 @@ defmodule Snakepit.Sub.Owner do
 
   def endpoint(pid), do: Snakepit.Sub.Session.endpoint(pid)
 
-  # Preserve ambiguity across supervisor restarts. The actual anchor is
-  # local protected data and never part of a guest request.
-  def recovery_step(:planned), do: :persist_anchor
-  def recovery_step(:persisted), do: :prepare
-  def recovery_step(:prepared), do: :start_once
-  def recovery_step(:uncertain), do: :reconcile_original_identity
-  def recovery_step(:surviving), do: :fence_controller
-  def recovery_step(:fenced), do: :reauthenticate_guest
-  def recovery_step(:authenticated), do: :issue_new_endpoint
-  def recovery_step(_), do: :quarantine
+  # Independent plan/prepare/start must not depend on private Sub modules.
+  # A future Full provider stores its protected anchor before prepare and
+  # reconciles by the original identity after any ambiguous acquisition.
 end

@@ -17,6 +17,9 @@ defmodule Snakepit do
     end
   end
 
+  @doc "Build a worker entry for Runtime using the same transport selection as Lite."
+  def transport(id, route, opts), do: Snakepit.Worker.Transport.endpoint(id, route, opts)
+
   def trace(opts \\ []) do
     %Trace{trace_id: Keyword.get_lazy(opts, :trace_id, fn -> id(16) end),
       span_id: Keyword.get_lazy(opts, :span_id, fn -> id(8) end),
