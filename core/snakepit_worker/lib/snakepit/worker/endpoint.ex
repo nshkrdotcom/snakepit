@@ -12,6 +12,7 @@ defmodule Snakepit.Worker.Endpoint do
   alias Snakepit.Worker.Observation
 
   alias Snakepit.Core.{
+    Admission,
     Attempt,
     Contract,
     Error,
@@ -137,6 +138,7 @@ defmodule Snakepit.Worker.Endpoint do
       :max_budget_ms,
       :start_timeout,
       :warmup,
+      :admission_policy,
       :labels,
       :profile,
       :resource_facts,
@@ -157,6 +159,7 @@ defmodule Snakepit.Worker.Endpoint do
            Request.maximum_budget_ms()
          ) and
          valid_limit?(Keyword.get(opts, :start_timeout, 60_000), 1, 3_600_000) and
+         (is_nil(opts[:admission_policy]) or is_function(opts[:admission_policy], 2)) and
          is_map(Keyword.get(opts, :labels, %{})) and
          is_map(Keyword.get(opts, :resource_facts, %{})) and
          Value.validate(Keyword.get(opts, :labels, %{})) == :ok and
@@ -229,6 +232,7 @@ defmodule Snakepit.Worker.Endpoint do
          binding_ref: Map.get(hello, :binding_ref),
          binding_monitor: monitor_source(hello),
          transport_state: :connected,
+         admission_policy: opts[:admission_policy],
          labels: Keyword.get(opts, :labels, %{}),
          profile: Keyword.get(opts, :profile),
          resource_facts: Keyword.get(opts, :resource_facts, %{}),
@@ -651,6 +655,7 @@ defmodule Snakepit.Worker.Endpoint do
             if action in [:close_scope, :release], do: nil, else: request.requirements
 
           with :ok <- Requirements.satisfied?(requirements, description(state)),
+               :ok <- deployment_check(requirements, request, state),
                :ok <- authorize_scope(request.scope, owner, state),
                :ok <- validate_handles(request.operation.payload, request.scope),
                do: :ok
@@ -664,6 +669,25 @@ defmodule Snakepit.Worker.Endpoint do
         outcome = Outcome.rejected(request, error)
         {:reply, public_result(action, outcome), state}
     end
+  end
+
+  # Only a host-local policy can establish deployment identity and permission.
+  # Raw operations use the configured binding trust profile. Cleanup retains
+  # scope checks even when ordinary admission is revoked.
+  defp deployment_check(nil, _, _), do: :ok
+  defp deployment_check(%Requirements{contract: nil, isolation: nil}, _, _), do: :ok
+  defp deployment_check(req, request, state) do
+    authority = Requirements.fence(description(state))
+    with policy when is_function(policy, 2) <- state.admission_policy,
+         {:ok, evidence, grant} <- policy.(request, authority) do
+      Admission.check(req, authority, evidence, grant)
+    else
+      _ -> {:error, Error.new(:admission_denied)}
+    end
+  rescue
+    _ -> {:error, Error.new(:admission_denied)}
+  catch
+    _, _ -> {:error, Error.new(:admission_denied)}
   end
 
   defp capability_allowed?(request, state) do

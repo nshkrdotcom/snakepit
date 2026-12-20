@@ -1,14 +1,15 @@
 defmodule Snakepit.Core.Requirements do
   @moduledoc "Host-local bounded, declarative suitability constraints; not remote authorization."
-  alias Snakepit.Core.{Error, Value}
+  alias Snakepit.Core.{Contract, Error, Value}
 
-  defstruct capabilities: %{},
+  defstruct contract: nil, isolation: nil, capabilities: %{},
             labels: %{},
             profile: nil,
             environment_claims: %{},
             approved_fences: nil
 
   @type t :: %__MODULE__{
+          contract: map() | nil, isolation: nil | :external,
           capabilities: map(),
           labels: map(),
           profile: binary() | nil,
@@ -19,10 +20,12 @@ defmodule Snakepit.Core.Requirements do
   def validate(nil), do: :ok
 
   def validate(%__MODULE__{} = req) do
-    if Enum.all?([req.capabilities, req.labels, req.environment_claims], &is_map/1) and
+    if valid_contract?(req.contract) and req.isolation in [nil, :external] and
+         Enum.all?([req.capabilities, req.labels, req.environment_claims], &is_map/1) and
          (is_nil(req.profile) or is_binary(req.profile)) and valid_fences?(req.approved_fences) do
       Value.validate(
         %{
+          "contract" => req.contract,
           "capabilities" => req.capabilities,
           "labels" => req.labels,
           "profile" => req.profile,
@@ -40,6 +43,26 @@ defmodule Snakepit.Core.Requirements do
 
   def validate(_), do: {:error, Error.new(:invalid_requirements)}
 
+  defp valid_contract?(nil), do: true
+  defp valid_contract?(%{"operation_id" => op, "interface_id" => interface} = pair)
+      when map_size(pair) == 2, do: Contract.id?(op) and Contract.id?(interface)
+  defp valid_contract?(_), do: false
+
+  def with_contract(requirements, op, interface) do
+    req = requirements || %__MODULE__{}
+    pair = %{"operation_id" => op, "interface_id" => interface}
+    with :ok <- validate(req),
+         true <- is_nil(req.contract) or req.contract == pair,
+         result = %{req | contract: pair},
+         :ok <- validate(result) do
+      {:ok, result}
+    else
+      false -> {:error, Error.new(:contract_conflict)}
+      error -> error
+    end
+  end
+
+  @doc "Advisory suitability only. Final admission additionally checks the contract and host policy."
   def satisfied?(nil, _), do: :ok
 
   def satisfied?(%__MODULE__{} = req, facts) do

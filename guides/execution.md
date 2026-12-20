@@ -58,3 +58,9 @@ Only unscoped invocation with a matching proven pre-dispatch rejection in the bo
 A healthy pre-dispatch close rejection preserves a live scope. Post-dispatch cleanup failure or uncertainty quarantines the incarnation. Session loss invalidates local access and reports bounded unresolved cleanup rather than inventing a remote cleanup acknowledgement.
 
 Sources: `0210_distributed_architecture_reset.md`; `snake20261128.zip::snake/historical_designs/03_snakepit_decomposition/snakepit_rearch/03_pool_layer.md`; `snake20261128.zip::snake/historical_designs/01_snakepit_next_gen/new_snakepit_arch/06_worker_job_queue_mode.md`; `snake20261127.zip::snakepit_bridge_slop_report/snakepit/06-findings.md`.
+
+## Final deployment check
+
+For generated calls Requirements.contract identifies a single operation and interface. A consumer can require isolation: :external. Requirements.satisfied? filters advertised facts. The executor still checks availability, resource affinity and current authorization. Admission.check/4 compares a host-supplied authority, trusted Evidence and a host Grant. Both must refer to the current authority epoch and deployment. An external isolation requirement refuses embedded execution even for the same interface. A remote service needs only authority_id and authority_epoch. A worker uses its full fence.
+
+Pass admission_policy: fn request, fence -> {:ok, evidence, grant} end when configuring a worker for generated or isolation-constrained requests. The policy must use current local evidence and validate the operation against its approved route. It must be bounded, with no network or blocking work in the endpoint. Missing permission rejects before dispatch. The callback and grants stay local. Existing scope cleanup remains fenced during revocation. Raw calls retain their selected trust profile. Custom executors own equivalent enforcement.

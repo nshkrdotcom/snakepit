@@ -16,7 +16,7 @@ defmodule Snakepit.Worker.Transport do
             fn {name, arity} -> function_exported?(binding, name, arity) end) ->
         {:error, Error.new(:invalid_binding)}
       true ->
-        {:ok, [id: id, binding: binding, binding_options: Keyword.get(opts, :binding_options, [])]}
+        {:ok, [id: id, binding: binding, admission_policy: opts[:admission_policy], binding_options: Keyword.get(opts, :binding_options, [])]}
     end
   end
   def endpoint(_, _, _), do: {:error, Error.new(:not_an_endpoint)}

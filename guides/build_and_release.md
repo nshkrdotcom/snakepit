@@ -1,5 +1,7 @@
 # Build and release checks
 
+**Release boundary.** Lite and Full must coexist in one dependency graph. Each shared OTP app, module and private asset has one source owner. The current flat Weld commands below exercise an isolated Full fixture only. Never ship that projection or rewrite a shared leaf to the Full root in a consumer release. Publication requires a detached mixed consumer with duplicate-owner checks. See [composition policy](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/lite.md).
+
 The repository root is tooling only. `core/` and `extensions/` contain independent Mix
 projects. The root installs Blitz 0.5.0, Weld 0.20.3 and ExDoc; none belongs in
 the Snakepit runtime dependency closure. Component builds retain independent

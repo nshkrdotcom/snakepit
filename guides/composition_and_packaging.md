@@ -1,5 +1,7 @@
 # Composition, Blitz and Weld
 
+**Release boundary.** Lite and Full must coexist in one dependency graph. Each shared OTP app, module and private asset has one source owner. The current flat Weld commands below exercise an isolated Full fixture only. Never ship that projection or rewrite a shared leaf to the Full root in a consumer release. Publication requires a detached mixed consumer with duplicate-owner checks. See [composition policy](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/lite.md).
+
 ## Native workspace
 
 Use core/snakepit_lite as the starter dependency. Only Core is required. Add Worker for persistent endpoints. Select Sub or gRPC independently. Full core/snakepit additionally selects Managed, Pool, gRPC, Telemetry and SQLite. The root coordinates the workspace. No product implicitly starts a worker.

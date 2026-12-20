@@ -22,4 +22,21 @@ defmodule Reference.OperationTest do
     assert Outcome.valid_for?(result, request)
     assert :ok = Snakepit.Lite.stop(client)
   end
+
+  test "same remote contract, independent authority, deployment and isolation decisions" do
+    alias Snakepit.Core.{Admission, Requirements}
+    authority = %{"authority_id" => "remote", "authority_epoch" => "e1"}
+    {:ok, req} = Requirements.with_contract(%Requirements{isolation: :external}, "read", "typed")
+    facts = %Admission.Evidence{authority: authority, deployment_id: "release",
+      isolation: :external, interfaces: %{"read" => "typed", "other" => "unrelated"}}
+    grant = %Admission.Grant{authority: authority, deployment_id: "release", contract: req.contract}
+    assert :ok = Admission.check(req, authority, facts, grant)
+    for invalid <- [nil, %{grant | deployment_id: "another"}, %{grant | contract: nil}] do
+      assert {:error, _} = Admission.check(req, authority, facts, invalid)
+    end
+    assert {:error, _} = Admission.check(req, authority, %{facts | isolation: :embedded}, grant)
+    assert {:error, _} = Admission.check(req, authority, %{facts | interfaces: %{}}, grant)
+    assert {:error, _} = Admission.check(req, %{authority | "authority_epoch" => "e2"}, facts, grant)
+    assert {:error, _} = Requirements.with_contract(req, "read", "other")
+  end
 end

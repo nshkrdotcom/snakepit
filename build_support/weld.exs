@@ -1,3 +1,4 @@
+# Isolated Full fixture only. Shared OTP leaves must retain their owners in releases.
 [
   schema: 2,
   workspace: [root: "..", projects: ["core/snakepit", "core/snakepit_core", "core/snakepit_worker",

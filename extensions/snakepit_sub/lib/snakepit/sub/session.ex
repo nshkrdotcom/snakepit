@@ -32,7 +32,8 @@ defmodule Snakepit.Sub.Session do
              {:ok, channel, binding_opts} when is_pid(channel) <- adapter.bootstrap(handle, plan, opts),
              {:ok, %{freshness: :authoritative, phase: :running, attached?: true}} <-
                Direct.observe(policy, handle),
-             {:ok, config} <- Transport.endpoint(plan.id, plan.transport, binding_opts),
+             {:ok, config} <- Transport.endpoint(plan.id, plan.transport,
+               Keyword.put(binding_opts, :admission_policy, opts[:admission_policy])),
              {:ok, endpoint} <- Endpoint.start_link(Keyword.put(config, :authority_id, plan.authority)) do
           Process.monitor(channel)
           {:ok, %{handle: handle, endpoint: endpoint, channel: channel}}
