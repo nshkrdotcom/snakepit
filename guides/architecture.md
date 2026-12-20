@@ -28,16 +28,11 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 
 | Role | Native source closure | Initial published closure |
 |---|---|---|
-| Pure execution modelling | Core | Snakepit product, if using Hex |
-| Custom caller/selector | Core plus consumer executor | Snakepit product |
-| Standalone endpoint with custom binding | Worker + Core + custom binding | Snakepit product |
-| Attached gRPC endpoint | Worker + gRPC + Core | Snakepit product |
-| Pool over consumer-supplied executor | Pool + Core + consumer executor | Snakepit product |
-| Initial host | Core + Worker + gRPC + Pool + composition | Snakepit product |
-| Bridge runtime consumer | Bridge Runtime + Core + chosen executor | SnakeBridge + Snakepit products |
-| Offline compiler | Bridge Compiler only | SnakeBridge + Snakepit products if using the current flat release |
+| Copied calls | Core and a host executor | `snakepit_core` |
+| Persistent endpoints | Worker with an explicit binding | `snakepit_worker` plus the binding |
+| Lite | Direct acquisition | `snakepit_lite` and selected extensions |
+| Full | Supervision and optional pools | `snakepit` and its declared dependencies |
 
-The final row is a real packaging cost, not a hidden dependency leak in the compiler. A later thin artifact can use the existing source closure without extracting code from an intertwined monolith. It would be a new release decision, not something Weld has already accomplished.
 
 ## Pure core means deterministic ownership-free code
 
@@ -50,6 +45,6 @@ Core structs may contain immutable state. A reducer accepts old state and an exp
 
 Core also declares pure `Requirements` and `Eligibility` data and optional observation ports. The Worker publishes structural facts, not reservations; the Pool filters candidates and maintains its own bounded reservation accounting. Endpoint performs authoritative admission again. Composition owns restart-stable Runtime references and explicit topology configuration. Worker and Pool have dependency-free synchronous observation sink hooks; composition declares Telemetry directly. No application-wide project OS environment variables configure these mechanisms.
 
-Sources: `0220_mix_composition_and_rebuild_spec.md`; `snake20261127.zip::snakepit_bridge_slop_report/0005_what_about_weld.md`; `snake20261127.zip::snakepit_bridge_slop_report/0006_why_decompose.md`; `snake20261128.zip::snake/historical_designs/06_alternative_runtimes_and_distribution/ferrousbridge/01_c_snakebridge_dependency_analysis.md`.
+
 
 See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

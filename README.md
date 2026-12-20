@@ -39,7 +39,7 @@ See [direct execution](guides/direct.md) for the pool-free executor and optional
 | `extensions/snakepit_sub` | Worker + Sub | Optional local custody |
 | `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Telemetry, SQLite | Explicit supervision, local authority resolution and instrumentation |
 
-The root `mix.exs` contains Blitz, Weld, and documentation tooling only. Native projects have independent compile and test entry points. Weld aggregates the internal closure rooted at `core/snakepit` into the existing `snakepit` artifact. No component requires a new Hex package.
+The root `mix.exs` contains Blitz and documentation tooling only. Native projects have independent compile and test entry points. Each library app retains its own package identity.
 
 ## Public shape
 
@@ -84,7 +84,7 @@ mix ci
 mix docs
 ```
 
-`mix docs` fetches the composition project's dependencies before invoking ExDoc. Use `scripts/check.sh` for native gates and `scripts/verify_weld.sh` for the real projection/qualification commands. Read [composition and packaging](guides/composition_and_packaging.md) before interpreting those results; consumer verification of unpublished products needs the actual candidate artifacts.
+`mix docs` fetches the composition project's dependencies before invoking ExDoc. Use `scripts/check.sh` for native gates. Read [composition and packaging](guides/composition_and_packaging.md) before interpreting those results; consumer verification of unpublished products needs the actual candidate artifacts.
 
 ## Guides
 
@@ -95,7 +95,7 @@ mix docs
 - [Supervision, ownership, and reclamation](guides/ownership.md)
 - [gRPC deployment](guides/grpc.md) and [exact channel contract](guides/grpc_protocol.md)
 - [Optional node, budgets, and trace identity](guides/distribution_and_tracing.md)
-- [Composition, Blitz, and Weld](guides/composition_and_packaging.md)
+- [Composition, canonical packages](guides/composition_and_packaging.md)
 - [Build and release commands](guides/build_and_release.md)
 - [Verification and implementation status](guides/verification.md)
 

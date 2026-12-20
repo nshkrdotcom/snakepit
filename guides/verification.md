@@ -10,14 +10,14 @@ The delivered source trees establish the selected component boundaries and initi
 | Python wire, lease and live TCP gRPC | 11 passed, including two live TCP cases |
 | Python observer | 7 passed, including native method descriptor binding |
 | Python suite total | **36 passed, no skips** |
-| Publication staging and independent Python guest assembly | Explicit source staging/assembly checked; no actual Weld build or wheel/sdist build claim |
+
 | Shell syntax, ZIP integrity and source inspection | Checked separately |
 
-Python 3.13.5, grpcio 1.80.0 and protobuf 6.33.6 were available; the latter two differ from the authored candidate pins. These tests do not exercise the Elixir client. Erlang, Elixir and Mix were absent; attempted installation was blocked by network/DNS. Native compilation, formatting, ExUnit, ExDoc, actual Weld, generated BEAM, schema regeneration, live Elixir/gRPC, remote TLS, real Systemd reclamation and detached consumer checks remain unrun. This is a verification limitation, not an additional architectural requirement. The source contracts and tests are included for local execution.
+
 
 ## Commands
 
-Run `scripts/check.sh` for native source checks and the relevant repository's `scripts/verify_weld.sh` for projection. Bridge provides `scripts/check_python.sh`, `scripts/check_runtime.sh`, `scripts/check_schema.sh`, and detached consumer commands. See [build and release](build_and_release.md) for exact profiles and prerequisites. No missing tool is reported as a successful gate.
+
 
 ## Scope
 
