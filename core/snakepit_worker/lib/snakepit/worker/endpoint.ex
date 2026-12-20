@@ -2,6 +2,8 @@ defmodule Snakepit.Worker.Endpoint do
   @moduledoc """
   Independently startable, serial execution authority for one guest incarnation.
 
+  This serial reference models bounded pure policy snapshots only. Dynamic
+  lookups use Admission.Policy outside the serialized session control loop.
   A direct call starts no pool and has no hidden admission queue. Caller identity
   is local metadata; pools preserve `:caller` when forwarding through a task.
   Unknown results quarantine the endpoint. Killing a task is not evidence that
@@ -186,9 +188,11 @@ defmodule Snakepit.Worker.Endpoint do
              installed?(opts[:catalog])) or
            (opts[:admission_mode] in [:trusted_dynamic, :named_service] and is_nil(opts[:catalog]))) and
          (is_nil(opts[:principal_resolver]) or is_function(opts[:principal_resolver], 1)) and
-         (is_nil(opts[:admission_policy]) or is_function(opts[:admission_policy], 3)) and
+         (opts[:admission_policy] in [nil, :local_catalog] or is_function(opts[:admission_policy], 3)) and
          Keyword.get(opts, :admission_mode, :contract_bound) in [:trusted_dynamic, :contract_bound, :named_service] and
          (Keyword.get(opts, :admission_mode, :contract_bound) == :trusted_dynamic or
+            (opts[:admission_policy] == :local_catalog and is_nil(opts[:principal_resolver]) and
+             Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound) or
             is_function(opts[:admission_policy], 3)) and
          is_map(Keyword.get(opts, :labels, %{})) and
          is_map(Keyword.get(opts, :resource_facts, %{})) and
@@ -758,6 +762,9 @@ defmodule Snakepit.Worker.Endpoint do
         {:error, Error.new(:admission_denied)}
       not direct and state.admission_mode != :contract_bound ->
         {:error, Error.new(:admission_denied)}
+      state.admission_policy == :local_catalog and ordinary and not direct ->
+        Admission.local(request, Requirements.fence(description(state)),
+          Admission.access(subject, prepared), state.catalog)
       state.admission_mode == :named_service and not ordinary ->
         {:error, Error.new(:admission_denied)}
       state.admission_mode == :trusted_dynamic and is_nil(state.admission_policy) and

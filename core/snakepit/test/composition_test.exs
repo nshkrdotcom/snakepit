@@ -127,13 +127,17 @@ defmodule Snakepit.CompositionTest do
     refute_receive :reconciled_retained_store, 0
   end
 
-  test "owned custody establishment failure cannot become an ignored healthy host child" do
-    Process.flag(:trap_exit, true)
-    assert {:error, _} = Snakepit.Runtime.start_link(authority_id: "host",
+  test "unresolved owned launch fences only that slot" do
+    start_supervised!({Snakepit.Runtime, authority_id: "host",
       lifecycle_stores: [[id: "store", provider: RecoveryStore, provider_options: [observer: self()]]],
       workers: [[id: "owned", admission_mode: :trusted_dynamic, binding: Binding, binding_options: [],
-        lifecycle: [store: "store", intent: %{id: "host-owned"}]]])
+        lifecycle: [store: "store", intent: %{id: "host-owned"}]],
+        [id: "other", admission_mode: :trusted_dynamic, binding: Binding,
+         binding_options: [observer: self(), worker_id: "other", incarnation: "clean"]]]})
     assert_receive :reconciled_retained_store
-    assert Process.whereis(Snakepit.Runtime) == nil
+    assert %Outcome{status: :rejected} =
+      Snakepit.invoke(Snakepit.worker("owned", authority_id: "host"), request("echo"))
+    assert %Outcome{status: :completed} =
+      Snakepit.invoke(Snakepit.worker("other", authority_id: "host"), request("echo"))
   end
 end

@@ -12,6 +12,11 @@ defmodule Snakepit.Core.DataPlane do
     @enforce_keys [:domain, :epoch, :type_id, :token, :owner_lane, :release]
     defstruct @enforce_keys
   end
+  defmodule Attachment do
+    @moduledoc "Bound to one exchange. Validate total length before allocating and each chunk before delivery."
+    @enforce_keys [:key, :id, :representation, :total_bytes, :offset, :final, :owner, :release]
+    defstruct @enforce_keys
+  end
   defmodule TransferSpec do
     @moduledoc "Proposed profile shape, not negotiated support or a transfer receipt."
     @enforce_keys [:semantic_type, :format, :maximum_bytes, :locality, :ownership,

@@ -1,5 +1,6 @@
 defmodule Snakepit.Core.Service do
   @moduledoc """
+  Serial profile only. Concurrent sessions use Snakepit.Core.Session ports and delivery tokens.
   Effect-local service port implemented by worker endpoints and poolers.
 
   A service-backed Executor resolves a portable Target to `{service_module, local_handle}`.

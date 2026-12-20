@@ -33,3 +33,9 @@ route must fail before any effect. P3 installs a typed authority definition and
 observes quarantine after a bad completion without a caller validator. Structural
 pool updates carry a catalog ID only. Direct raw and resource profiles retain
 their own restrictions. No distributed runner is required for these contracts.
+
+P4 in `integration/contracts/test/session_test.exs` specifies negotiated limits,
+a stalled attachment, cancellation, sibling progress and stale epochs. The
+session reducer is deferred. This gate is open. The Full composition fixture
+also requires an unaffected worker to remain callable on ambiguous custody.
+See [foundation decisions](foundations.md).

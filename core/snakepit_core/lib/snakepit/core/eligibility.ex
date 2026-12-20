@@ -9,6 +9,7 @@ defmodule Snakepit.Core.Eligibility do
     :profile,
     :catalog_id,
     :reason,
+    max_in_flight: 1, lane_limits: %{},
     observed_seq: 0,
     lifecycle_phase: :attached,
     transport_state: :disconnected,

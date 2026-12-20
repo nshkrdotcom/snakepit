@@ -20,6 +20,22 @@ defmodule Snakepit.Core.Admission do
     defstruct @enforce_keys ++ [:binding_id, :deployment_id, :catalog_id]
   end
 
+  defmodule Pending do
+    @moduledoc "One bounded host-local policy lookup. Discard after expiry, revocation or fence change."
+    @enforce_keys [:nonce, :revision, :request, :access, :authority, :deadline, :owner]
+    defstruct @enforce_keys
+  end
+
+  defmodule Policy do
+    @moduledoc """
+    Async policy adapter outside the control loop. Reply with nonce, revision
+    and denial or exact evidence/grant. Recheck owner, deadline, reservation,
+    current policy revision, definition and fence before committing a dispatch.
+    """
+    @callback submit(pid(), %Snakepit.Core.Admission.Pending{}, pid()) ::
+      :accepted | {:error, Snakepit.Core.Error.t()}
+  end
+
   defmodule Grant do
     @moduledoc "Host-local exact authorization. Never a guest credential."
     @enforce_keys [:authority, :deployment_id, :request, :access]
@@ -31,6 +47,25 @@ defmodule Snakepit.Core.Admission do
       binding_id: prepared.definition && prepared.definition.binding_id,
       deployment_id: prepared.deployment_id, catalog_id: prepared.catalog_id}
   end
+
+  @doc "Dedicated VM-bound external guest only. Called after live fence and ownership checks."
+  def local(%Request{scope: nil, operation: %Snakepit.Core.Invocation{ref: ref}} = request,
+            authority, %Access{} = access, %Catalog{} = catalog) do
+    req = request.requirements || %Requirements{}
+    with true <- access.principal == Principal.local() and valid_authority?(authority),
+         true <- map_size(authority) == 5 and is_binary(authority["session_id"]),
+         true <- access.catalog_id == catalog.id and access.deployment_id == catalog.deployment_id,
+         true <- matches?(request.operation, access, catalog.deployment_id),
+         {:ok, definition} <- Map.fetch(catalog.entries, ref),
+         true <- definition.binding_id == access.binding_id,
+         true <- req.isolation in [nil, :external],
+         true <- is_nil(req.approved_fences) or authority in req.approved_fences do
+      :ok
+    else
+      _ -> {:error, Error.new(:admission_denied)}
+    end
+  end
+  def local(_, _, _, _), do: {:error, Error.new(:admission_denied)}
 
   def check(%Request{} = request, authority, %Access{} = access, %Evidence{} = evidence, %Grant{} = grant) do
     req = request.requirements || %Requirements{}

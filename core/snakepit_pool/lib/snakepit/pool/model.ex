@@ -40,8 +40,8 @@ defmodule Snakepit.Pool.Model do
   def new(workers, opts) when is_list(workers) and workers != [] do
     max_active = Keyword.get(opts, :max_active, length(workers))
     max_queue = Keyword.get(opts, :max_queue, 128)
-    unless is_integer(max_active) and max_active > 0 and max_active <= length(workers),
-      do: raise(ArgumentError, "max_active must be in 1..member count")
+    unless is_integer(max_active) and max_active > 0,
+      do: raise(ArgumentError, "max_active must be positive")
     unless is_integer(max_queue) and max_queue >= 0,
       do: raise(ArgumentError, "max_queue must be nonnegative")
     unless Enum.all?(workers, &(match?(%Target{selector: {:worker, _}}, &1) and Target.validate(&1) == :ok)),
@@ -80,7 +80,12 @@ defmodule Snakepit.Pool.Model do
   end
 
   defp reserve(state, id, affinity, requirements, excluded) when map_size(state.active) < state.max_active do
-    busy = state.active |> Map.values() |> Enum.map(&key/1) |> MapSet.new()
+    # Only exhausted targets enter the policy exclusion set. The endpoint
+    # rechecks the negotiated lane and byte windows at dispatch.
+    used = Enum.frequencies_by(Map.values(state.active), &key/1)
+    busy = for {member, count} <- used,
+      limit = (state.eligibility[member] || %Eligibility{}).max_in_flight,
+      count >= limit, into: MapSet.new(), do: member
     candidates = Enum.filter(state.workers, fn target ->
       not MapSet.member?(excluded, key(target)) and
         (not is_nil(affinity) or (not MapSet.member?(state.excluded_members, key(target)) and suitable?(state, target, requirements)))

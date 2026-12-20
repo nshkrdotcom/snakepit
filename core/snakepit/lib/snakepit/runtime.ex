@@ -20,38 +20,52 @@ defmodule Snakepit.Runtime do
   @impl true
   def init(opts) do
     Snakepit.Config.validate!(opts)
-    opts = Keyword.update(opts, :lifecycle_stores, [], fn stores ->
-      Enum.map(stores, fn store ->
-        if store[:provider] == Snakepit.Worker.Systemd do
-          {:ok, locked} = Snakepit.Worker.Systemd.acquire(Keyword.fetch!(store, :provider_options))
-          Keyword.put(store, :provider_options, locked)
-        else
-          store
+    {stores, blocked} = Enum.map_reduce(Keyword.get(opts, :lifecycle_stores, []), %{},
+      fn store, blocked ->
+        case reconcile(store) do
+          {:ok, ready} -> {ready, blocked}
+          {:blocked, held, reason} -> {held, Map.put(blocked, store[:id], reason)}
         end
       end)
+    # Keep the entire store inventory even when every desired slot was removed.
+    available = Enum.reject(Keyword.get(opts, :workers, []), fn worker ->
+      Map.has_key?(blocked, get_in(worker, [:lifecycle, :store]))
     end)
-    reconcile_owned!(opts)
+    opts = Keyword.merge(opts, lifecycle_stores: stores, workers: available)
+    # This supervisor owns the slot fence through Registry restarts. The
+    # provider inventory remains authoritative across supervisor loss.
+    slots = :ets.new(:custody_slots, [:set, :public])
     children = [
-      {Registry, keys: :unique, name: Keyword.get(opts, :registry, Snakepit.Registry)},
+      {Registry, keys: :unique, meta: [custody_quarantine: blocked, custody_slots: slots], name: Keyword.get(opts, :registry, Snakepit.Registry)},
       {Snakepit.Runtime.Children, opts}
     ]
     Supervisor.init(children, strategy: :rest_for_one)
   end
 
-  defp reconcile_owned!(opts) do
-    # Storage authorities outlive the desired worker list. Removing the last worker
-    # must not remove the inventory that can find a workload from a previous host.
-    providers = for store <- Keyword.get(opts, :lifecycle_stores, []) do
-      {Keyword.fetch!(store, :provider), Keyword.get(store, :provider_options, [])}
+  # Store ambiguity fences every dependent slot. No automatic retry,
+  # marker deletion or speculative reuse on the same boot.
+  defp reconcile(store) do
+    provider = store[:provider]
+    opts = Keyword.get(store, :provider_options, [])
+    case if(provider == Snakepit.Worker.Systemd, do: provider.acquire(opts), else: {:ok, opts}) do
+      {:ok, locked} -> reconcile_locked(Keyword.put(store, :provider_options, locked))
+      _ -> {:blocked, store, :lock_unavailable}
     end
-    Enum.each(Enum.uniq(providers), fn {provider, options} ->
-      unless Snakepit.Worker.Lifecycle.Provider.authority?(options), do: raise("lifecycle store authority unavailable")
-      case provider.reconcile(options) do
-        :ok -> :ok
-        {:error, _error} -> raise "owned workload reconciliation did not establish safe startup"
-        _ -> raise "lifecycle provider returned invalid reconciliation evidence"
-      end
-    end)
+  catch
+    _, _ -> {:blocked, store, :acquisition_failed}
+  end
+
+  defp reconcile_locked(store) do
+    opts = store[:provider_options]
+    provider = store[:provider]
+    with true <- Snakepit.Worker.Lifecycle.Provider.authority?(opts),
+         :ok <- provider.reconcile(opts) do
+      {:ok, store}
+    else
+      _ -> {:blocked, store, :custody_unresolved}
+    end
+  catch
+    _, _ -> {:blocked, store, :reconciliation_failed}
   end
 end
 
@@ -158,6 +172,8 @@ defmodule Snakepit.Config do
     unless Enum.uniq(owned_ids) == owned_ids,
       do: raise(ArgumentError, "owned intent identities must be unique across the topology")
     Enum.each(workers, fn worker ->
+      if worker[:admission_policy] == :local_catalog,
+        do: raise(ArgumentError, "local approval is reserved for dedicated Sub Direct Lite")
       endpoint = worker |> Keyword.delete(:lifecycle) |> Keyword.put(:authority_id, authority)
       unless Snakepit.Worker.Endpoint.validate_options(endpoint) == :ok,
         do: raise(ArgumentError, "invalid worker configuration")
@@ -222,10 +238,15 @@ defmodule Snakepit.Runtime.Start do
   @moduledoc false
   alias Snakepit.Core.Error
 
-  # Supervisor retains an ignored attached child's specification. An Owned unit
-  # must first establish a live custodian: init timeout can occur after OS launch.
-  # Endpoint-only failure inside an established Owned unit is handled there.
+  # Retain the unavailable child specification. An owned startup timeout may
+  # follow OS launch. Refuse restart until a new reconciliation clears the slot.
   def start_link({module, function, arguments}, registry, key) do
+    {:ok, slots} = Registry.meta(registry, :custody_slots)
+    if :ets.member(slots, key),
+      do: :ignore, else: start_available(module, function, arguments, registry, key)
+  end
+
+  defp start_available(module, function, arguments, registry, key) do
     result = try do
       apply(module, function, arguments)
     rescue
@@ -252,6 +273,10 @@ defmodule Snakepit.Runtime.Start do
       do: error.code, else: :component_start_failed
     bounded = Error.new(code, "Configured component is unavailable; inspect its binding or lifecycle provider")
     Registry.put_meta(registry, {:start_error, key}, bounded)
-    if module == Snakepit.Worker.Owned, do: {:error, bounded}, else: :ignore
+    if module == Snakepit.Worker.Owned do
+      {:ok, slots} = Registry.meta(registry, :custody_slots)
+      :ets.insert(slots, {key, :unresolved})
+    end
+    :ignore
   end
 end

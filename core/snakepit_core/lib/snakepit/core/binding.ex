@@ -1,5 +1,6 @@
 defmodule Snakepit.Core.Binding do
   @moduledoc """
+  Serial profile only. Concurrent sessions use Snakepit.Core.Session ports and delivery tokens.
   Communication effects. A binding drives its protocol from explicit byte,
   time, demand and loss events. Only the driver owns I/O and timers. Protocol
   transitions never invoke guest code, grant admission or release capacity.

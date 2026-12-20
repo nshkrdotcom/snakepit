@@ -56,14 +56,16 @@ Remote guest addresses work with a local authority. The optional Core.Placement 
 
 ## Host installation
 
-Install `catalog: catalog` and `admission_policy: policy` once on each
-contract-bound authority. `Core.Catalog.new(id, deployment_id, definitions)`
+Install `catalog: catalog` on each contract-bound authority. Dedicated
+VM-bound Sub Direct Lite copied calls use the installed approval by default.
+Use `admission_policy: policy` for explicit restrictions, attached services,
+scopes, delegation or shared hosts. `Core.Catalog.new(id, deployment_id, definitions)`
 rejects duplicate pairs or binding IDs. Use a verified immutable release pin.
 A host adapter implements `Core.Definition.lower/3` and `validate_result/2`.
 Only the selected definition may construct the concrete dispatch. The adapter
 must be deterministic, bounded and free of foreign effects.
 
-The host calls `policy.(request, authority, access)` after resolution. Check
+For dynamic authorization the host calls `policy.(request, authority, access)` after resolution. Check
 `access.principal`, the semantic input and the concrete `access.dispatch`,
 binding, release and scope. Return independently established Evidence and an
 exact Grant including that access. No caller field selects the principal.

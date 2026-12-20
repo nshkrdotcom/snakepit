@@ -8,10 +8,10 @@ defmodule Snakepit.Core.Protocol do
   """
   alias Snakepit.Core.{Error, Outcome, Request}
 
-  @type event :: {:admitted, Request.t()} | {:bytes, binary()} |
+  @type event :: Snakepit.Core.Session.event() | {:admitted, Request.t()} | {:bytes, binary()} |
           {:written, non_neg_integer()} | {:credit, non_neg_integer()} |
           {:elapsed_ms, non_neg_integer()} | :revoke | :gap | :eof
-  @type action :: {:write, iodata()} | {:read, pos_integer()} |
+  @type action :: Snakepit.Core.Session.effect() | {:write, iodata()} | {:read, pos_integer()} |
           {:reply, Outcome.t()} | {:fail, :not_dispatched | :possibly_dispatched, Error.t()} |
           :close
   @callback step(state :: term(), event()) :: {term(), [action()]}

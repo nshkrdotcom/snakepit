@@ -6,7 +6,7 @@ defmodule Snakepit.Lite do
   alias Snakepit.Core.{Deployment, Error, Executor, Outcome, Request, Target}
   alias Snakepit.Worker.Instance
 
-  @keys ~w(needs id authority transport custody owner backend catalog principal_resolver admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment guest)a
+  @keys ~w(session_profile continuity needs id authority transport custody owner backend catalog principal_resolver admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment guest)a
   @enforce_keys [:target, :executor, :executor_options]
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}
@@ -38,16 +38,38 @@ defmodule Snakepit.Lite do
   def connect(supervisor, opts) do
     with {:ok, plan} <- plan(opts) do
       opts = Keyword.merge(opts, transport: plan.transport, custody: plan.custody)
+      local = plan.shape == :endpoint and plan.custody == :sub_direct and
+        Keyword.get(opts, :custody, :sub_direct) == :sub_direct and plan.isolation == :external and
+        plan.driver == :owner and is_nil(opts[:owner]) and is_nil(opts[:principal_resolver]) and
+        Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound
+      profile = Keyword.get(opts, :session_profile, :serial)
+      continuity = Keyword.get(opts, :continuity, :pinned)
       cond do
+        profile not in [:serial, :multiplex] or continuity not in [:pinned, :stateless] ->
+          {:error, Error.new(:invalid_deployment)}
+        (profile == :multiplex or continuity == :stateless) and
+            not Code.ensure_loaded?(Snakepit.Worker.ClientRoute) ->
+          Error.deferred("worker.client_route")
+        profile == :multiplex and plan.shape != :endpoint ->
+          {:error, Error.new(:invalid_deployment)}
+        continuity == :stateless and not local ->
+          {:error, Error.new(:invalid_deployment)}
+        opts[:admission_policy] != nil and not is_function(opts[:admission_policy], 3) ->
+          {:error, Error.new(:admission_denied)}
         Keyword.get(opts, :admission_mode, :contract_bound) not in [:contract_bound, :trusted_dynamic, :named_service] ->
           {:error, Error.new(:invalid_admission_mode)}
         plan.shape == :endpoint and Keyword.get(opts, :admission_mode, :contract_bound) != :trusted_dynamic and
-            not is_function(opts[:admission_policy], 3) -> {:error, Error.new(:admission_denied)}
+            not local and not is_function(opts[:admission_policy], 3) -> {:error, Error.new(:admission_denied)}
         plan.shape == :endpoint and Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound and
             not match?(%Snakepit.Core.Catalog{}, opts[:catalog]) -> {:error, Error.new(:missing_catalog)}
         plan.driver == :owner and plan.custody != :sub_direct and is_nil(opts[:owner]) ->
           {:error, Error.new(:missing_owner)}
-        true -> acquire(plan, supervisor, opts)
+        true ->
+          opts = if local and is_nil(opts[:admission_policy]),
+            do: Keyword.put(opts, :admission_policy, :local_catalog), else: opts
+          if profile == :multiplex or continuity == :stateless,
+            do: apply(Snakepit.Worker.ClientRoute, :connect, [supervisor, plan, opts]),
+            else: acquire(plan, supervisor, opts)
       end
     end
   end
@@ -94,6 +116,11 @@ defmodule Snakepit.Lite do
   catch
     _, _ -> Outcome.unknown(request, :executor_lost)
   end
+
+  @doc "Wait for authenticated readiness of a replaceable route without submitting work."
+  def await_ready(%__MODULE__{instance: route}, timeout_ms) when is_pid(route) and
+      is_integer(timeout_ms) and timeout_ms > 0,
+    do: apply(Snakepit.Worker.ClientRoute, :await_ready, [route, timeout_ms])
 
   def stop(%__MODULE__{instance: nil}), do: :ok
   def stop(%__MODULE__{} = client),
