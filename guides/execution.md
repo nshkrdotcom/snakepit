@@ -22,7 +22,7 @@ The pool queue physically removes expired/cancelled entries. It does not retain 
 
 ## Scopes are endpoint-owned
 
-A copied result needs no scope. A live guest object needs an explicit scope opened by an owner process. The scope contains authority/epoch, worker/incarnation, scope/owner identity and generation. A pool derives affinity from those fields and its member list. It does not maintain a second authoritative affinity table.
+A copied result needs no scope. A live guest object needs an explicit scope opened by an owner process. The scope contains authority/epoch, resource domain/epoch, scope/owner identity and generation. In the worker profile the domain maps the real worker/incarnation. A pool derives affinity from those fields and its member list. It does not maintain a second authoritative affinity table.
 
 The original owner PID is carried as trusted **local execution metadata**, outside Request/Target/Trace/wire data. A pool forwards it through dispatch tasks. The endpoint monitors that owner. Passing a handle/context to another PID transfers no authority. The initial same-node implementation trusts its own application code; `caller:` is not an authentication boundary against malicious code running in the BEAM.
 
@@ -61,6 +61,8 @@ Sources: `0210_distributed_architecture_reset.md`; `snake20261128.zip::snake/his
 
 ## Final deployment check
 
-For generated calls Requirements.contract identifies a single operation and interface. A consumer can require isolation: :external. Requirements.satisfied? filters advertised facts. The executor still checks availability, resource affinity and current authorization. Admission.check/4 compares a host-supplied authority, trusted Evidence and a host Grant. Both must refer to the current authority epoch and deployment. An external isolation requirement refuses embedded execution even for the same interface. A remote service needs only authority_id and authority_epoch. A worker uses its full fence.
+For generated calls Operation.ref identifies the actual operation/interface pair; Requirements contains only constraints. A consumer can require isolation: :external. Requirements.satisfied? filters advertised facts. The executor still checks availability, resource affinity and current authorization. Admission.check(request, authority, evidence, grant) compares the exact actual request, current authority and trusted deployment evidence. The host grant is local policy and the backend still verifies dispatch correspondence. An external isolation requirement refuses embedded execution even for the same interface. A remote service needs only authority_id and authority_epoch. A worker uses its full fence.
 
 Pass admission_policy: fn request, fence -> {:ok, evidence, grant} end when configuring a worker for generated or isolation-constrained requests. The policy must use current local evidence and validate the operation against its approved route. It must be bounded, with no network or blocking work in the endpoint. Missing permission rejects before dispatch. The callback and grants stay local. Existing scope cleanup remains fenced during revocation. Raw calls retain their selected trust profile. Custom executors own equivalent enforcement.
+
+See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

@@ -156,8 +156,8 @@ defmodule Snakepit.Worker.EndpointTest do
     handle = %Handle{
       authority_id: scope.authority_id,
       authority_epoch: scope.authority_epoch,
-      worker_id: scope.worker_id,
-      incarnation_id: "replaced-incarnation",
+      domain_id: scope.domain_id,
+      domain_epoch: "replaced-incarnation",
       scope_id: scope.id,
       scope_generation: scope.generation,
       owner_id: scope.owner_id,

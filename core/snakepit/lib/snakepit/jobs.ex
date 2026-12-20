@@ -56,12 +56,12 @@ defmodule Snakepit.Jobs do
          do: DB.execute(db, "COMMIT")
   end
 
-  defp schema(_, @application_id, 3), do: :ok
+  defp schema(_, @application_id, 4), do: :ok
 
   defp schema(db, 0, 0) do
     with {:ok, [[0]]} <- query(db, "SELECT count(*) FROM sqlite_schema", []),
          :ok <- DB.execute(db, @schema) do
-      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=3")
+      DB.execute(db, "PRAGMA application_id=#{@application_id}; PRAGMA user_version=4")
     else
       _ -> {:error, :job_store_initialization_failed}
     end
@@ -69,7 +69,7 @@ defmodule Snakepit.Jobs do
 
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
-  @doc "Commit a unique submission. Identical retries return the original job ID."
+  @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."
   def submit(store, key, release_id, operation, budget_ms, trace \\ Snakepit.trace()) do
     with :ok <- Snakepit.Core.Trace.validate(trace),
          true <- Contract.id?(key),
@@ -77,10 +77,11 @@ defmodule Snakepit.Jobs do
          true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,
          :ok <- Operation.validate(operation),
          true <- operation.namespace != "snakepit.resource",
+         true <- is_nil(operation.ref), # Contract-bound durable admission is deferred.
          false <- live_resource?(operation.payload),
          {:ok, payload} <- Value.encode(operation.payload) do
       encoded =
-        JSON.encode!(%{namespace: operation.namespace, name: operation.name, payload: payload})
+        JSON.encode!(%{namespace: operation.namespace, name: operation.name, ref: operation.ref, payload: payload})
 
       transaction(store, fn db ->
         case query(db, "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?", [

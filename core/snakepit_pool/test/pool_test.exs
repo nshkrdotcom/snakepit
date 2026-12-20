@@ -21,7 +21,7 @@ defmodule Snakepit.PoolTest do
     end
     def open_scope(_, _, _) do
       {:ok, %Snakepit.Core.Scope{authority_id: "foreign", authority_epoch: "epoch",
-        worker_id: "other", incarnation_id: "guest", id: "scope", owner_id: "impostor"}}
+        domain_id: "other", domain_epoch: "guest", id: "scope", owner_id: "impostor"}}
     end
     def close_scope(_, _, _), do: raise("not used in this test")
     def release(_, _, _, _), do: raise("not used in this test")

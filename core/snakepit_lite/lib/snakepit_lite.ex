@@ -6,7 +6,7 @@ defmodule Snakepit.Lite do
   alias Snakepit.Core.{Deployment, Error, Executor, Outcome, Request, Target}
   alias Snakepit.Worker.Instance
 
-  @keys ~w(id authority transport custody owner backend admission_policy binding binding_options bootstrap executable argv spawn_options containment guest)a
+  @keys ~w(id authority transport custody owner backend admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment guest)a
   @enforce_keys [:target, :executor, :executor_options]
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}

@@ -260,7 +260,7 @@ defmodule Snakepit.Pool do
 
   defp validate_result(%{command: {:open_scope, owner_id}, target: target} = job, {:ok, %Scope{} = scope} = result) do
     if Scope.validate(scope) == :ok and scope.owner_id == owner_id and
-         {scope.authority_id, scope.worker_id} == Model.identity(target),
+         {scope.authority_id, scope.domain_id} == Model.identity(target),
       do: result, else: uncertainty(job.command, job.request, :invalid_scope)
   end
   defp validate_result(%{command: {:open_scope, _}}, {:error, %Error{}} = result), do: result

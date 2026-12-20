@@ -32,3 +32,5 @@ No opt-in permits uncertain same-incarnation reuse. Planned owned retirement is
 requested through endpoint drain; lifecycle can reclaim after loss or retry
 physical reclamation, not replay guest finalizers. The launch secret is transient,
 not a persisted config value. Status excludes credentials and payloads.
+
+See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

@@ -19,8 +19,8 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "scope selects its endpoint without a pool affinity registry" do
-    scope = %Scope{authority_id: "host", authority_epoch: "epoch", worker_id: "b",
-      incarnation_id: "guest", id: "scope", owner_id: "owner"}
+    scope = %Scope{authority_id: "host", authority_epoch: "epoch", domain_id: "b",
+      domain_epoch: "guest", id: "scope", owner_id: "owner"}
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
     assert {:dispatch, _, target} = Model.offer(state, :request, scope)
     assert target == worker("b")
@@ -37,8 +37,8 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "a blocked scoped queue does not prevent an idle member receiving work" do
-    scope_a = %Scope{authority_id: "host", authority_epoch: "e", worker_id: "a",
-      incarnation_id: "g", id: "s", owner_id: "o"}
+    scope_a = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
+      domain_epoch: "g", id: "s", owner_id: "o"}
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 1)
     assert {:dispatch, state, _} = Model.offer(state, :active_a, scope_a)
     assert {:queued, state} = Model.offer(state, :queued_a, scope_a)
@@ -54,8 +54,8 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "a scope outside membership is rejected before dispatch" do
-    scope = %Scope{authority_id: "host", authority_epoch: "e", worker_id: "missing",
-      incarnation_id: "g", id: "s", owner_id: "o"}
+    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "missing",
+      domain_epoch: "g", id: "s", owner_id: "o"}
     state = Model.new([worker("a")], [])
     assert {:error, :scope_worker_unavailable, ^state} = Model.offer(state, :one, scope)
   end

@@ -30,8 +30,8 @@ defmodule Snakepit.JobsTest do
       struct!(Handle, %{
         authority_id: "a",
         authority_epoch: "e",
-        worker_id: "w",
-        incarnation_id: "i",
+        domain_id: "w",
+        domain_epoch: "i",
         scope_id: "s",
         scope_generation: 0,
         owner_id: "o",

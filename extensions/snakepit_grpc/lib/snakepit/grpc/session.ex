@@ -43,7 +43,7 @@ defmodule Snakepit.GRPC.Session do
         "worker_id" => config.worker_id,
         "session_ttl_ms" => config.session_ttl_ms,
         "max_frame_bytes" => config.max_frame_bytes,
-        "body_contract" => "snakepit.body/2"
+        "body_contract" => "snakepit.body/3"
       }
 
       body =

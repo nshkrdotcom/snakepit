@@ -1,12 +1,12 @@
 defmodule Snakepit.Core.Handle do
-  @moduledoc "Inert guest-resource reference. Possession alone never transfers scope ownership."
+  @moduledoc "Inert portable resource reference. Possession alone never transfers scope ownership."
   alias Snakepit.Core.{Contract, Scope}
 
   @enforce_keys [
     :authority_id,
     :authority_epoch,
-    :worker_id,
-    :incarnation_id,
+    :domain_id,
+    :domain_epoch,
     :scope_id,
     :scope_generation,
     :owner_id,
@@ -18,8 +18,8 @@ defmodule Snakepit.Core.Handle do
   @type t :: %__MODULE__{
           authority_id: binary(),
           authority_epoch: binary(),
-          worker_id: binary(),
-          incarnation_id: binary(),
+          domain_id: binary(),
+          domain_epoch: binary(),
           scope_id: binary(),
           scope_generation: non_neg_integer(),
           owner_id: binary(),
@@ -34,7 +34,7 @@ defmodule Snakepit.Core.Handle do
          handle.scope_generation in 0..4_294_967_295,
        do: :ok,
        else:
-         Contract.error(:invalid_handle, "Handle requires complete scope and incarnation fences")
+         Contract.error(:invalid_handle, "Handle requires complete scope and resource-domain fences")
   end
 
   def validate(_), do: Contract.error(:invalid_handle, "Expected a Handle")
@@ -42,7 +42,7 @@ defmodule Snakepit.Core.Handle do
   def valid_for?(%__MODULE__{} = handle, %Scope{} = scope) do
     handle.scope_id == scope.id and handle.scope_generation == scope.generation and
       Enum.all?(
-        [:authority_id, :authority_epoch, :worker_id, :incarnation_id, :owner_id],
+        [:authority_id, :authority_epoch, :domain_id, :domain_epoch, :owner_id],
         &(Map.get(handle, &1) == Map.get(scope, &1))
       )
   end

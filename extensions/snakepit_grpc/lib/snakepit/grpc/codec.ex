@@ -69,6 +69,7 @@ defmodule Snakepit.GRPC.Codec do
          "operation" => %{
            "namespace" => request.operation.namespace,
            "name" => request.operation.name,
+           "ref" => request.operation.ref,
            "payload" => payload
          },
          "trace" => trace,
@@ -89,7 +90,7 @@ defmodule Snakepit.GRPC.Codec do
              ~w(worker_id incarnation_id session_id lease_ms max_frame_bytes body_contract capabilities)
            ),
          true <- map["worker_id"] == worker_id,
-         true <- map["body_contract"] == "snakepit.body/2",
+         true <- map["body_contract"] == "snakepit.body/3",
          true <- Contract.id?(map["incarnation_id"]) and Contract.id?(map["session_id"]),
          true <- map["lease_ms"] === lease_ms and map["max_frame_bytes"] === maximum,
          {:ok, capabilities} when is_map(capabilities) <- Value.decode(map["capabilities"]),

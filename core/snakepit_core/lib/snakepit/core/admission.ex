@@ -1,11 +1,12 @@
 defmodule Snakepit.Core.Admission do
   @moduledoc """
-  Pure dispatch check. The executor supplies the current authority and trusted
-  deployment evidence separately from a fresh host permission. Never derive
-  permission from a peer advertisement. Availability and resource ownership
-  remain independent gates at the backend.
+  Pure final admission comparison. The backend supplies current trusted deployment
+  evidence and a host decision over the actual request (including route, receiver,
+  payload, requirements and attempt). Neither a peer claim nor a request ref is a
+  grant. The backend must separately verify its approved dispatch table, resource
+  ownership, capacity reservation and suitability before effects. No I/O here.
   """
-  alias Snakepit.Core.{Contract, Error, Requirements}
+  alias Snakepit.Core.{Contract, Error, OperationRef, Request, Requirements}
 
   defmodule Evidence do
     @enforce_keys [:authority, :deployment_id, :interfaces, :isolation]
@@ -13,20 +14,22 @@ defmodule Snakepit.Core.Admission do
   end
 
   defmodule Grant do
-    @enforce_keys [:authority, :deployment_id, :contract]
+    @moduledoc "Host-local exact request authorization. Never serialize as guest credentials."
+    @enforce_keys [:authority, :deployment_id, :request]
     defstruct @enforce_keys
   end
 
-  def check(%Requirements{} = req, authority, %Evidence{} = evidence, %Grant{} = grant) do
-    with :ok <- Requirements.validate(req),
+  def check(%Request{} = request, authority, %Evidence{} = evidence, %Grant{} = grant) do
+    req = request.requirements || %Requirements{}
+    with :ok <- Request.validate(request),
          true <- valid_authority?(authority),
          true <- authority == evidence.authority and authority == grant.authority,
          true <- Contract.id?(evidence.deployment_id) and evidence.deployment_id == grant.deployment_id,
-         true <- grant.contract == req.contract,
+         true <- grant.request === request,
          true <- is_nil(req.approved_fences) or authority in req.approved_fences,
          true <- evidence.isolation in [:embedded, :external],
          true <- is_nil(req.isolation) or evidence.isolation == req.isolation,
-         true <- supports?(evidence.interfaces, req.contract) do
+         true <- supports?(evidence.interfaces, request.operation.ref) do
       :ok
     else
       _ -> {:error, Error.new(:admission_denied)}
@@ -39,7 +42,6 @@ defmodule Snakepit.Core.Admission do
   defp valid_authority?(fence) when is_map(fence), do: Requirements.valid_fences?([fence])
   defp valid_authority?(_), do: false
 
-  defp supports?(_, nil), do: true
-  defp supports?(interfaces, %{"operation_id" => op, "interface_id" => interface}),
-    do: is_map(interfaces) and Map.get(interfaces, op) == interface
+  defp supports?(pairs, nil), do: OperationRef.valid_set?(pairs)
+  defp supports?(pairs, pair), do: OperationRef.supported?(pairs, pair)
 end

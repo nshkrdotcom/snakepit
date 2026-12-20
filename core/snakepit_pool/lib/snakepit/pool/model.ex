@@ -55,7 +55,7 @@ defmodule Snakepit.Pool.Model do
   def key(%Target{} = t), do: {t.authority_id, t.selector, t.node}
   def identity(%Target{authority_id: authority, selector: {:worker, id}}), do: {authority, id}
   def hint(nil), do: nil
-  def hint(%Scope{authority_id: authority, worker_id: id}), do: {authority, id}
+  def hint(%Scope{authority_id: authority, domain_id: id}), do: {authority, id}
 
   def offer(state, id, scope, requirements \\ nil, excluded \\ MapSet.new()) do
     affinity = hint(scope)

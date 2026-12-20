@@ -52,3 +52,5 @@ Source Bridge Runtime depends on Pit Core only. A source host using Bridge's def
 Native builds, full projection, exact Hex archives and live execution are different proofs. The wrappers invoke real Weld; they do not reconstruct a projected product with a bespoke copier. The detached consumer copies the resulting regular product trees to remove hidden source-tree access, then runs ordinary Mix. A signed candidate registry supplies the exact unpublished archives for the Hex lane. Neither lane was runnable in the authoring environment.
 
 Sources: `0220_mix_composition_and_rebuild_spec.md`; `README_blitz.md`; `guides_blitz.zip::guides/downstream_integration.md`; `weld_guides.zip::guides/manifest_reference.md`; `weld_guides.zip::guides/consumer_repo_integration.md`; `med_fabric-20261128-112000(1).zip::build_support/weld.exs`.
+
+See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

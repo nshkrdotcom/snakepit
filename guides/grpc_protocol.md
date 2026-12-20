@@ -85,7 +85,7 @@ generates a new nonce. `Invoke` is never retried.
 
 Requests contain exactly `request_id`, `attempt_id`, positive remaining
 `budget_ms` (at most 86,400,000), `operation`, `trace` and nullable `scope`.
-Operation contains `namespace`, `name` and tagged `payload`. Trace contains its
+Operation contains exactly `namespace`, `name`, nullable `ref` (exact operation/interface pair), and tagged `payload`. Trace contains its
 three ID fields and tagged metadata. Scope contains the Core fields with its
 nullable pool annotation tagged. PIDs, ports and monotonic clock readings never
 cross this boundary. The server subtracts its own pre-dispatch elapsed time and
@@ -178,7 +178,7 @@ The existing envelope and protocol version establish worker/incarnation/session 
 
 ### Body contract and owned-peer authentication
 
-Hello requires `body_contract: "snakepit.body/2"` on both sides and a versioned
+Hello requires `body_contract: "snakepit.body/3"` on both sides and a versioned
 capability map. The protobuf service remains protocol 1. Tagged integer text is
 canonical and limited to 4096 bytes, and scope generations are unsigned 32-bit.
 An owned binding also submits a fresh launch challenge and verifies an HMAC-SHA256
@@ -188,3 +188,5 @@ checks the same receipt before admitting the endpoint. Attached sessions never
 claim that proof. Expired or abandoned sessions remain retired for that guest
 incarnation even after cleanup. Resource-producing responses require local
 confirmation by the original owner before the endpoint admits more work.
+
+See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

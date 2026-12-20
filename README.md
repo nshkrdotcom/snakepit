@@ -102,3 +102,7 @@ The [shared Snakepit & SnakeBridge architecture specification](https://github.co
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.
+
+## Foundation refinement
+
+See [D-17–D-26 skeleton boundaries](guides/foundations.md) for the coordinated architecture revision and explicit deferred profile boundaries. This revision is not a release or runtime qualification.

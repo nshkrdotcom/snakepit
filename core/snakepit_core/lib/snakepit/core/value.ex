@@ -13,7 +13,7 @@ defmodule Snakepit.Core.Value.Extension do
 end
 
 defmodule Snakepit.Core.Value do
-  @moduledoc "Bounded portable values and a fully tagged wire representation; user maps are always data."
+  @moduledoc "Bounded copied control-plane values and portable inert references; user maps are always data. Native-local resource tokens and bulk transfer are separate profiles."
   alias Snakepit.Core.{Contract, Error, Handle}
   alias __MODULE__.{Bytes, Extension}
 

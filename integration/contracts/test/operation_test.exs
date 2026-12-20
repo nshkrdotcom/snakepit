@@ -26,17 +26,21 @@ defmodule Reference.OperationTest do
   test "same remote contract, independent authority, deployment and isolation decisions" do
     alias Snakepit.Core.{Admission, Requirements}
     authority = %{"authority_id" => "remote", "authority_epoch" => "e1"}
-    {:ok, req} = Requirements.with_contract(%Requirements{isolation: :external}, "read", "typed")
+    ref = Snakepit.Core.OperationRef.new("read", "typed")
+    request = %Request{request_id: "r", attempt_id: "a", budget_ms: 500,
+      trace: %Trace{trace_id: "t", span_id: "s"}, requirements: %Requirements{isolation: :external},
+      operation: %Operation{namespace: "example", name: "read", payload: 42, ref: ref}}
     facts = %Admission.Evidence{authority: authority, deployment_id: "release",
-      isolation: :external, interfaces: %{"read" => "typed", "other" => "unrelated"}}
-    grant = %Admission.Grant{authority: authority, deployment_id: "release", contract: req.contract}
-    assert :ok = Admission.check(req, authority, facts, grant)
-    for invalid <- [nil, %{grant | deployment_id: "another"}, %{grant | contract: nil}] do
-      assert {:error, _} = Admission.check(req, authority, facts, invalid)
+      isolation: :external, interfaces: [ref, Snakepit.Core.OperationRef.new("read", "another")]}
+    grant = %Admission.Grant{authority: authority, deployment_id: "release", request: request}
+    assert :ok = Admission.check(request, authority, facts, grant)
+    for invalid <- [nil, %{grant | deployment_id: "another"}, %{grant | request: nil}] do
+      assert {:error, _} = Admission.check(request, authority, facts, invalid)
     end
-    assert {:error, _} = Admission.check(req, authority, %{facts | isolation: :embedded}, grant)
-    assert {:error, _} = Admission.check(req, authority, %{facts | interfaces: %{}}, grant)
-    assert {:error, _} = Admission.check(req, %{authority | "authority_epoch" => "e2"}, facts, grant)
-    assert {:error, _} = Requirements.with_contract(req, "read", "other")
+    assert {:error, _} = Admission.check(request, authority, %{facts | isolation: :embedded}, grant)
+    assert {:error, _} = Admission.check(request, authority, %{facts | interfaces: []}, grant)
+    assert {:error, _} = Admission.check(request, %{authority | "authority_epoch" => "e2"}, facts, grant)
+    changed = %{request | operation: %{request.operation | payload: 43}}
+    assert {:error, _} = Admission.check(changed, authority, facts, grant)
   end
 end
