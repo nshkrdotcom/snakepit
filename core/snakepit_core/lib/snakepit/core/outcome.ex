@@ -63,7 +63,7 @@ defmodule Snakepit.Core.Outcome do
   def validate(_), do: Contract.error(:invalid_outcome, "Expected an Outcome")
 
   defp valid_assessment?(%{result_validity: :invalid, status: :completed,
-      error: %Error{code: :invalid_foreign_result}, resource_safety: :quarantine}), do: true
+      error: %Error{code: code}, resource_safety: :quarantine}), do: code in [:invalid_foreign_result, :missing_assessment]
   defp valid_assessment?(%{result_validity: :valid, status: :completed,
       error: nil, resource_safety: safety}), do: safety in [:unassessed, :quarantine]
   defp valid_assessment?(%{result_validity: :unchecked, resource_safety: s}),

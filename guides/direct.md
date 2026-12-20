@@ -4,7 +4,7 @@
 
 The default managed deployment requires an explicit `admission_policy`.
 Supply `Evidence.bindings` as a trusted map from each exact operation/interface
-pair to the one approved binding ID. Match `Grant.binding_id` to that entry,
+pair to the one approved binding ID. Match `Grant.access.binding_id` to that entry,
 the release, authority and actual request. Dynamic calls require an explicit
 `admission_mode: :trusted_dynamic`. Scope controls keep their owner checks.
 
@@ -14,7 +14,7 @@ isolation, resources and representations against `needs`. Select an explicit
 binding and owner for custom mechanisms. Declarations never certify a live
 deployment. A managed driver still verifies containment and authentication.
 
-Use the local `result_check` executor option for bounded semantic validation.
+The authority uses the installed definition to assess the result. No caller validator is accepted.
 Pit settles before worker publication. A correlated completed result with a
 bad value remains completed with `:invalid_foreign_result`, no value and a
 quarantine decision. A lost reply remains unknown. No outcome proves OS cleanup.
@@ -40,11 +40,11 @@ Add snakepit_worker for endpoint connections and snakepit_grpc for gRPC or snake
 
     {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
     {:ok, client} = Snakepit.Lite.connect(host,
-      id: "reader", transport: :grpc, custody: :attached, admission_policy: policy, binding_options: grpc_options)
+      id: "reader", transport: :grpc, custody: :attached, catalog: catalog, admission_policy: policy, binding_options: grpc_options)
     outcome = Snakepit.Lite.invoke(client, request)
     :ok = Snakepit.Lite.stop(client)
 
-Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, admission_policy: policy, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
+Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, catalog: catalog, admission_policy: policy, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
 
 ## Custody
 
@@ -53,3 +53,29 @@ Managed defaults select :socket and :sub_direct. The host adds extensions/snakep
 Sub Direct owns a Windows Job or a Linux root. Unconfirmed cleanup retains debt. No visible process replacement is safe merely because a supervisor exited. Lite rejects :sub_independent. Full recovery belongs to core/snakepit_managed and requires a future public Sub provider. Until then, an existing independent service may be attached under external authority. Reclaim remains distinct from adoption.
 
 Remote guest addresses work with a local authority. The optional Core.Placement contract spends remaining budget, checks authority and hop bounds, and correlates settlement. It starts no service and never sends a request. See [architecture](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/lite.md).
+
+## Host installation
+
+Install `catalog: catalog` and `admission_policy: policy` once on each
+contract-bound authority. `Core.Catalog.new(id, deployment_id, definitions)`
+rejects duplicate pairs or binding IDs. Use a verified immutable release pin.
+A host adapter implements `Core.Definition.lower/3` and `validate_result/2`.
+Only the selected definition may construct the concrete dispatch. The adapter
+must be deterministic, bounded and free of foreign effects.
+
+The host calls `policy.(request, authority, access)` after resolution. Check
+`access.principal`, the semantic input and the concrete `access.dispatch`,
+binding, release and scope. Return independently established Evidence and an
+exact Grant including that access. No caller field selects the principal.
+A dedicated local application defaults to `Principal.local/0`. For shared
+hosts install `principal_resolver: resolver` at startup. It maps the trusted
+owner association or the explicit warmup action to a current attested principal.
+Reject absent or revoked sessions. Never derive identity from a user-provided PID.
+Only trusted local forwarders preserve owner metadata. Untrusted clients must
+enter through an authenticating host boundary.
+
+Pool indexes contain pair membership by catalog ID, separate from eligibility
+snapshots. The endpoint repeats selection and authorization on every attempt.
+An invoke-only executor uses the same pure prepare, admission and assessment
+steps without starting an endpoint. Named services and explicit trusted dynamic
+endpoints take direct operations. Keep reserved cleanup on the resource API.

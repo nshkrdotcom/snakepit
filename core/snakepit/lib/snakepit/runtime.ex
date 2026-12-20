@@ -82,6 +82,18 @@ defmodule Snakepit.Runtime.Children do
       end
       start_boundary(spec, registry, authority, :worker, id)
     end
+    # Build once per topology. Notifications carry only the immutable catalog ID.
+    index = Enum.reduce(Keyword.get(opts, :workers, []), %{}, fn worker, index ->
+      case worker[:catalog] do
+        nil -> index
+        catalog ->
+          pairs = MapSet.new(Map.keys(catalog.entries))
+          Map.update(index, catalog.id, pairs, fn
+            ^pairs -> pairs
+            _ -> raise ArgumentError, "conflicting catalog membership"
+          end)
+      end
+    end)
     pools = for pool <- Keyword.get(opts, :pools, []) do
       id = Keyword.fetch!(pool, :id)
       adapter = Keyword.get(pool, :implementation, Snakepit.Pool)
@@ -89,6 +101,7 @@ defmodule Snakepit.Runtime.Children do
         if is_binary(member), do: Snakepit.worker(member, authority_id: authority), else: member
       end
       options = pool |> Keyword.delete(:implementation) |> Keyword.put(:workers, targets)
+        |> Keyword.put_new(:catalog_index, index)
         |> Keyword.put(:executor, Snakepit.Executor) |> Keyword.put(:executor_options, [runtime: Snakepit.Runtime.ref(opts)])
         |> Keyword.put_new(:telemetry_sink, &:telemetry.execute/3) |> Keyword.put(:name, via(registry, authority, :pool, id, adapter))
       Supervisor.child_spec({adapter, options}, id: {:pool, id})
@@ -167,7 +180,7 @@ defmodule Snakepit.Config do
     end)
     Enum.each(pools, fn pool ->
       if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
-        keys!(pool, [:id, :workers, :implementation, :max_active, :max_queue, :policy, :telemetry_sink])
+        keys!(pool, [:id, :workers, :implementation, :max_active, :max_queue, :policy, :catalog_index, :telemetry_sink])
       end
       members = Keyword.fetch!(pool, :workers)
       unless is_list(members) and members != [], do: raise(ArgumentError, "a pool needs explicit members")

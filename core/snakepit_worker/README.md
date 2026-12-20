@@ -7,7 +7,7 @@ No pool starts implicitly.
 ```elixir
 {:ok, endpoint} = Snakepit.Worker.Endpoint.start_link(
   authority_id: "application", id: "worker-a",
-  binding: MyBinding, binding_options: connection_options, admission_policy: policy,
+  binding: MyBinding, binding_options: connection_options, catalog: catalog, admission_policy: policy,
   ownership: :attached
 )
 

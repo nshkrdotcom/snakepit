@@ -6,7 +6,7 @@ defmodule Snakepit.Lite do
   alias Snakepit.Core.{Deployment, Error, Executor, Outcome, Request, Target}
   alias Snakepit.Worker.Instance
 
-  @keys ~w(needs id authority transport custody owner backend admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment guest)a
+  @keys ~w(needs id authority transport custody owner backend catalog principal_resolver admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment guest)a
   @enforce_keys [:target, :executor, :executor_options]
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}
@@ -39,10 +39,12 @@ defmodule Snakepit.Lite do
     with {:ok, plan} <- plan(opts) do
       opts = Keyword.merge(opts, transport: plan.transport, custody: plan.custody)
       cond do
-        Keyword.get(opts, :admission_mode, :contract_bound) not in [:contract_bound, :trusted_dynamic] ->
+        Keyword.get(opts, :admission_mode, :contract_bound) not in [:contract_bound, :trusted_dynamic, :named_service] ->
           {:error, Error.new(:invalid_admission_mode)}
+        plan.shape == :endpoint and Keyword.get(opts, :admission_mode, :contract_bound) != :trusted_dynamic and
+            not is_function(opts[:admission_policy], 3) -> {:error, Error.new(:admission_denied)}
         plan.shape == :endpoint and Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound and
-            not is_function(opts[:admission_policy], 2) -> {:error, Error.new(:admission_denied)}
+            not match?(%Snakepit.Core.Catalog{}, opts[:catalog]) -> {:error, Error.new(:missing_catalog)}
         plan.driver == :owner and plan.custody != :sub_direct and is_nil(opts[:owner]) ->
           {:error, Error.new(:missing_owner)}
         true -> acquire(plan, supervisor, opts)
@@ -80,10 +82,10 @@ defmodule Snakepit.Lite do
   end
 
   def invoke(%__MODULE__{executor: executor} = client, %Request{} = request) do
-    with :ok <- Request.validate(request),
+    with :ok <- Request.ingress(request),
          :ok <- Executor.admit_shape(executor.module_info(:exports), request) do
       outcome = executor.invoke(client.target, request, client.executor_options)
-      Snakepit.Core.Settlement.resolve(request, {:ok, outcome}, client.executor_options[:result_check])
+      Snakepit.Core.Settlement.resolve(request, {:ok, outcome})
     else
       {:error, error} -> Outcome.rejected(request, error)
     end

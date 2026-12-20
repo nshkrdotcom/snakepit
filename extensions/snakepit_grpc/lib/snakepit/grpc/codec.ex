@@ -55,7 +55,7 @@ defmodule Snakepit.GRPC.Codec do
     if frame_size(byte_size(body)) <= maximum, do: :ok, else: :error
   end
 
-  def request(%Request{} = request) do
+  def request(%Request{operation: %Snakepit.Core.Operation{}} = request) do
     with :ok <- Request.validate(request),
          true <- request.budget_ms <= 86_400_000,
          {:ok, payload} <- Value.encode(request.operation.payload),

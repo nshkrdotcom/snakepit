@@ -4,15 +4,15 @@ See the coordinated [architecture docset](https://github.com/nshkrdotcom/docs/tr
 
 | Area | Current skeleton | Deferred |
 |---|---|---|
-| Operation identity | `Core.OperationRef`, `Operation.ref`; no second contract in Requirements; exact pair membership | Backend-specific dispatch proof for additional profiles |
-| Admission | `Admission.check(request, authority, evidence, grant)` compares exact request; Endpoint `admission_mode` and actual-request policy | Authenticated new backend qualification |
+| Operation identity | `Core.OperationRef`, `Invocation.ref`; no second contract in Requirements; exact pair membership | Backend-specific dispatch proof for additional profiles |
+| Admission | `Admission.check(request, authority, access, evidence, grant)` compares exact request; Endpoint `admission_mode` and actual-request policy | Authenticated new backend qualification |
 | Resources | Neutral Scope/Handle domain ID and epoch; `Worker.ResourceDomain` maps worker incarnation; single scope | Typed native resources, multiple domains, transfer |
 | Requirements | `Requirements.combine/2` conjoins exact/nested hard requirements and fence intersections | Profile-specific quantitative capacity/affinity and reservation algorithms |
 | Value and profiles | `Core.DataPlane` and `ExecutionProfile` proposed shapes, no runtime implementation | Native-local tokens, bulk transfer, stream and durable contracts |
 | Durable prototype | Schema 4, trusted dynamic only; referenced work rejects | Contract-bound durable acceptance and dispatch approval |
 | Distribution | Existing canonical source ownership, isolated Weld research fixture | Publishable package closure and detached qualification |
 
-A trusted host configures `admission_mode: :contract_bound` with a policy accepting the actual request and authority and returning trusted evidence and a grant. Contract-bound is the default. Development reflection requires explicit `:trusted_dynamic` selection. A caller cannot switch modes by dropping its ref. Referenced requests and isolation requirements need grants even in the dynamic profile. A grant is not a credential or dispatch proof: the backend must bind the actual namespace/name/payload/receiver to the approved operation, verify ownership and reserve capacity before effects. Cleanup is a separate scoped action. Pool availability is advisory; the selected backend owns final admission. `Requirements.combine/2` is a limited pure conjunction, not a scheduler.
+A trusted host configures `admission_mode: :contract_bound` with a policy accepting the actual request, authority and attested access and returning trusted evidence and a grant. Contract-bound is the default. Development reflection requires explicit `:trusted_dynamic` selection. A caller cannot switch modes by dropping its ref. Referenced requests and isolation requirements need grants even in the dynamic profile. A grant is not a credential or dispatch proof: the backend must bind the actual namespace/name/payload/receiver to the approved operation, verify ownership and reserve capacity before effects. Cleanup is a separate scoped action. Pool availability is advisory; the selected backend owns final admission. `Requirements.combine/2` is a limited pure conjunction, not a scheduler.
 
 Scope and Handle are portable descriptors with `domain_id` and `domain_epoch`. The worker mapping uses real worker/incarnation IDs; transport fences continue using those fields. `Core.Value` is bounded copied control-plane data plus inert references. `LocalResource` is intentionally not a portable Value. No implicit copies or migration.
 

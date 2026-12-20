@@ -84,7 +84,7 @@ defmodule Contract.DirectTest do
   end
 
   test "P3 completed work with a bad typed value is quarantined before reuse", ctx do
-    checked = start("typed", ctx.book, fn v -> if is_integer(v), do: :ok, else: :error end)
+    checked = start("typed", ctx.book, :typed)
     assert %{status: :completed, result_validity: :invalid, resource_safety: :quarantine,
              value: nil, error: %{code: :invalid_foreign_result}} = checked.(request("echo", "bad"))
     assert %{status: :rejected} = checked.(request("echo", 42))

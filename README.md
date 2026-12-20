@@ -57,7 +57,7 @@ children = [
   {Snakepit.Runtime,
    authority_id: "analysis",
    workers: [
-     [id: "python-a", binding: Snakepit.GRPC.Binding, admission_policy: policy,
+     [id: "python-a", binding: Snakepit.GRPC.Binding, catalog: catalog, admission_policy: policy,
       binding_options: [endpoint: "python-a.example:7443", worker_id: "python-a",
                         token_file: "/run/secrets/worker-token",
                         tls: [cacertfile: "/etc/worker-ca.pem"]]]

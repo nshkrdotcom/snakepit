@@ -35,7 +35,7 @@ defmodule Snakepit.Pool.Model do
   Scopes carry endpoint identity, so restarting a pool needs no resource-affinity reconstruction.
   """
   alias Snakepit.Core.{Eligibility, Requirements, Scope, Target}
-  defstruct [:workers, :max_active, :max_queue, :policy, cursor: 0, queue: [], active: %{}, eligibility: %{}, observe?: false, excluded_members: MapSet.new()]
+  defstruct [:workers, :max_active, :max_queue, :policy, catalog_index: %{}, cursor: 0, queue: [], active: %{}, eligibility: %{}, observe?: false, excluded_members: MapSet.new()]
 
   def new(workers, opts) when is_list(workers) and workers != [] do
     max_active = Keyword.get(opts, :max_active, length(workers))
@@ -49,6 +49,7 @@ defmodule Snakepit.Pool.Model do
     unless length(Enum.uniq_by(workers, &identity/1)) == length(workers),
       do: raise(ArgumentError, "pool member authority/worker identities must be unique")
     %__MODULE__{workers: workers, max_active: max_active, max_queue: max_queue,
+      catalog_index: Keyword.get(opts, :catalog_index, %{}),
       policy: Keyword.get(opts, :policy, Snakepit.Pool.RoundRobin), observe?: Keyword.get(opts, :observe?, false)}
   end
 
@@ -99,6 +100,17 @@ defmodule Snakepit.Pool.Model do
   end
   defp reserve(_, _, _, _, _), do: :busy
 
+  # Static host index maps catalog ID to the supported pairs. Structural events
+  # carry a single pin. Stale or absent facts cannot authorize dispatch.
+  defp suitable?(state, target, {requirements, {:contract, ref}}) do
+    with %Eligibility{catalog_id: id} = facts when is_binary(id) <- state.eligibility[key(target)],
+         %MapSet{} = pairs <- state.catalog_index[id] do
+      MapSet.member?(pairs, ref) and Eligibility.selectable?(facts) and
+        Requirements.satisfied?(requirements, facts) == :ok
+    else
+      _ -> false
+    end
+  end
   defp suitable?(%{observe?: false}, _target, {nil, _namespace}), do: true
   defp suitable?(state, target, {requirements, namespace}) do
     case Map.get(state.eligibility, key(target)) do

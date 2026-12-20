@@ -6,7 +6,7 @@ defmodule Snakepit.Core.Admission do
   grant. The backend must separately verify its approved dispatch table, resource
   ownership, capacity reservation and suitability before effects. No I/O here.
   """
-  alias Snakepit.Core.{Contract, Error, OperationRef, Request, Requirements}
+  alias Snakepit.Core.{Catalog, Contract, Error, OperationRef, Principal, Request, Requirements}
 
   defmodule Evidence do
     @enforce_keys [:authority, :deployment_id, :bindings, :isolation]
@@ -14,30 +14,51 @@ defmodule Snakepit.Core.Admission do
     defstruct @enforce_keys ++ [capabilities: %{}, labels: %{}, profile: nil, environment_claims: %{}]
   end
 
-  defmodule Grant do
-    @moduledoc "Host-local exact request authorization. Never serialize as guest credentials."
-    @enforce_keys [:authority, :deployment_id, :request]
-    defstruct @enforce_keys ++ [binding_id: nil]
+  defmodule Access do
+    @moduledoc "Attested subject and actual operation selected at this authority."
+    @enforce_keys [:principal, :dispatch]
+    defstruct @enforce_keys ++ [:binding_id, :deployment_id, :catalog_id]
   end
 
-  def check(%Request{} = request, authority, %Evidence{} = evidence, %Grant{} = grant) do
+  defmodule Grant do
+    @moduledoc "Host-local exact authorization. Never a guest credential."
+    @enforce_keys [:authority, :deployment_id, :request, :access]
+    defstruct @enforce_keys
+  end
+
+  def access(%Principal{} = principal, %Catalog.Prepared{} = prepared) do
+    %Access{principal: principal, dispatch: prepared.operation,
+      binding_id: prepared.definition && prepared.definition.binding_id,
+      deployment_id: prepared.deployment_id, catalog_id: prepared.catalog_id}
+  end
+
+  def check(%Request{} = request, authority, %Access{} = access, %Evidence{} = evidence, %Grant{} = grant) do
     req = request.requirements || %Requirements{}
     with :ok <- Request.validate(request),
          true <- valid_authority?(authority),
          true <- authority == evidence.authority and authority == grant.authority,
          true <- Contract.id?(evidence.deployment_id) and evidence.deployment_id == grant.deployment_id,
-         true <- grant.request === request,
+         true <- grant.request === request and grant.access === access,
+         true <- Principal.valid?(access.principal),
+         true <- matches?(request.operation, access, evidence.deployment_id),
          true <- is_nil(req.approved_fences) or authority in req.approved_fences,
          true <- evidence.isolation in [:embedded, :external],
          true <- is_nil(req.isolation) or evidence.isolation == req.isolation,
          :ok <- Requirements.satisfied?(%{req | approved_fences: nil}, evidence),
-         true <- approved?(evidence.bindings, request.operation.ref, grant.binding_id) do
+         true <- approved?(evidence.bindings, request.operation.ref, access.binding_id) do
       :ok
     else
       _ -> {:error, Error.new(:admission_denied)}
     end
   end
-  def check(_, _, _, _), do: {:error, Error.new(:admission_denied)}
+  def check(_, _, _, _, _), do: {:error, Error.new(:admission_denied)}
+
+  defp matches?(%Snakepit.Core.Invocation{ref: ref},
+      %Access{dispatch: %Snakepit.Core.Operation{ref: ref}, deployment_id: id, catalog_id: pin}, id),
+    do: Contract.id?(pin)
+  defp matches?(%Snakepit.Core.Operation{ref: nil} = op,
+      %Access{dispatch: op, binding_id: nil, deployment_id: nil, catalog_id: nil}, _), do: true
+  defp matches?(_, _, _), do: false
 
   defp valid_authority?(%{"authority_id" => id, "authority_epoch" => epoch} = a) when map_size(a) == 2,
     do: Contract.id?(id) and Contract.id?(epoch)

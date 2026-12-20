@@ -8,7 +8,12 @@ defmodule Snakepit.Jobs do
   alias Snakepit.Core.{Contract, Handle, Operation, Value}
 
   @enforce_keys [:directory]
-  defstruct [:directory]
+  # Single application store. Never accept tenant identity as a submit option.
+  # Multi-principal submission must partition keys and reattest on dispatch.
+  defstruct [:directory, principal: %Snakepit.Core.Principal{kind: :local_host, subject: "application"}]
+
+  def submit_intent(_, %Snakepit.Core.ExecutionProfile.DurableIntent{}),
+    do: Snakepit.Core.Error.deferred("principal_bound_durable_admission")
 
   # The versioned table is also the worker protocol. Commit each transition before
   # acknowledging acceptance, invoking foreign code, or making a result visible.
@@ -71,7 +76,8 @@ defmodule Snakepit.Jobs do
 
   @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."
   def submit(store, key, release_id, operation, budget_ms, trace \\ Snakepit.trace()) do
-    with :ok <- Snakepit.Core.Trace.validate(trace),
+    with true <- store.principal == Snakepit.Core.Principal.local(),
+         :ok <- Snakepit.Core.Trace.validate(trace),
          true <- Contract.id?(key),
          true <- Contract.id?(release_id) and not String.contains?(release_id, <<0>>),
          true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,

@@ -33,18 +33,39 @@ defmodule Contract.Peer do
   end
 end
 
+defmodule Contract.IntegerEcho do
+  @behaviour Snakepit.Core.Definition
+  def lower(d, input, false), do: {:ok, %Snakepit.Core.Operation{
+    namespace: "reference", name: "echo", payload: input, ref: d.ref}}
+  def validate_result(_, value), do: if(is_integer(value), do: :ok, else: :error)
+end
+
 defmodule Contract.Client do
   import ExUnit.Callbacks
   alias Snakepit.Core.{Operation, Request, Trace}
   alias Snakepit.Lite
 
-  def start(id, book, check \\ nil) do
+  def start(id, book, profile \\ :direct) do
     host = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: {:host, id})
-    {:ok, client} = Lite.connect(host, authority: "contract", id: id, custody: :attached,
-      transport: :socket, admission_mode: :trusted_dynamic, binding: Contract.Peer,
-      binding_options: %{id: id, test: self(), book: book, incarnation: identity()})
-    options = Keyword.put(client.executor_options, :result_check, check)
-    fn request -> Lite.invoke(%{client | executor_options: options}, request) end
+    opts = [authority: "contract", id: id, custody: :attached, transport: :socket,
+      binding: Contract.Peer, binding_options: %{id: id, test: self(), book: book, incarnation: identity()}]
+    case profile do
+      :direct ->
+        {:ok, client} = Lite.connect(host, [admission_mode: :trusted_dynamic] ++ opts)
+        fn request -> Lite.invoke(client, request) end
+      :typed ->
+        alias Snakepit.Core.{Admission, Catalog, Definition, Invocation, OperationRef}
+        ref = OperationRef.new("echo", "integer")
+        {:ok, catalog} = Catalog.new("typed", id, [%Definition{ref: ref, binding_id: "int",
+          adapter: Contract.IntegerEcho, spec: %{}}])
+        policy = fn request, authority, access ->
+          {:ok, %Admission.Evidence{authority: authority, deployment_id: id,
+               bindings: Catalog.bindings(catalog), isolation: :external},
+           %Admission.Grant{authority: authority, deployment_id: id, request: request, access: access}}
+        end
+        {:ok, client} = Lite.connect(host, [catalog: catalog, admission_policy: policy] ++ opts)
+        fn req -> Lite.invoke(client, %{req | operation: %Invocation{ref: ref, input: req.operation.payload}}) end
+    end
   end
 
   def request(name, value, budget \\ 5_000) do

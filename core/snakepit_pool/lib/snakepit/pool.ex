@@ -40,7 +40,7 @@ defmodule Snakepit.Pool do
     unless is_atom(executor) and Code.ensure_loaded?(executor) and Executor.check(executor.module_info(:exports), :invoke) == :ok,
       do: raise(ArgumentError, "pool executor must implement invoke/3")
     observe? = Executor.check(executor.module_info(:exports), :eligibility) == :ok
-    keys = [:id, :name, :workers, :executor, :executor_options, :max_active, :max_queue, :policy, :telemetry_sink]
+    keys = [:id, :name, :workers, :executor, :executor_options, :max_active, :max_queue, :policy, :catalog_index, :telemetry_sink]
     unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
            Enum.all?(Keyword.keys(opts), &(&1 in keys)) and is_atom(executor) and executor not in [nil, true, false] and
            Keyword.keyword?(Keyword.get(opts, :executor_options, [])), do: raise(ArgumentError, "invalid pool configuration")
@@ -94,7 +94,7 @@ defmodule Snakepit.Pool do
 
   def handle_call({:submit, command, opts, submitted}, from, state) do
     request = request(command, opts)
-    with :ok <- Request.validate(request),
+    with :ok <- Request.ingress(request),
          :ok <- Executor.admit_shape(state.executor.module_info(:exports), request),
          true <- request.budget_ms <= 86_400_000 do
       remaining = request.budget_ms - max(0, System.monotonic_time(:millisecond) - submitted)
@@ -111,7 +111,7 @@ defmodule Snakepit.Pool do
 
   defp admit(command, request, opts, from, state) do
     id = make_ref()
-    case Model.offer(state.model, id, request.scope, {request.requirements, request.operation.namespace}) do
+    case Model.offer(state.model, id, request.scope, {request.requirements, Request.route(request.operation)}) do
       {:error, code, _} -> {:reply, rejection(command, request, Error.new(code)), state}
       selection ->
         {:ok, model, target} = case selection do
@@ -136,7 +136,7 @@ defmodule Snakepit.Pool do
       if remaining == 0 do
         rejection(job.command, job.request, Error.new(:deadline))
       else
-        opts = Keyword.merge(job.opts, Keyword.delete(local_options, :result_check)) |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
+        opts = Keyword.merge(job.opts, local_options) |> Keyword.put(:budget_ms, remaining) |> Keyword.put(:trace, job.request.trace)
           |> Keyword.put(:request_id, job.request.request_id) |> Keyword.put(:attempt_id, job.request.attempt_id)
         case job.command do
           {:invoke, _request} -> executor.invoke(target, %{job.request | budget_ms: remaining}, opts)
@@ -217,7 +217,7 @@ defmodule Snakepit.Pool do
     if Outcome.valid_for?(result, job.request) and match?({:invoke, _}, job.command) and is_nil(job.request.scope) and
          to_string(code) in ~w(busy worker_busy draining quarantined target_unavailable session_lost capability_unsupported requirements_unsatisfied) and
          job.deadline > System.monotonic_time(:millisecond) and Process.alive?(Keyword.fetch!(job.opts, :caller)) do
-      case Model.reselect(state.model, id, {job.request.requirements, job.request.operation.namespace}, job.tried) do
+      case Model.reselect(state.model, id, {job.request.requirements, Request.route(job.request.operation)}, job.tried) do
         {:ok, model, target} ->
           next = %{state | model: model, task_refs: Map.delete(state.task_refs, job.task.ref)}
           dispatch(next, id, target)

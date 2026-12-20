@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Request do
   @moduledoc "One invocation attempt. Budget is a remaining duration, never an absolute clock reading."
-  alias Snakepit.Core.{Contract, Operation, Requirements, Scope, Trace}
+  alias Snakepit.Core.{Contract, Invocation, Operation, Requirements, Scope, Trace}
   @enforce_keys [:request_id, :attempt_id, :operation, :budget_ms, :trace]
   defstruct [
     :request_id,
@@ -15,7 +15,7 @@ defmodule Snakepit.Core.Request do
   @type t :: %__MODULE__{
           request_id: binary(),
           attempt_id: binary(),
-          operation: Operation.t(),
+          operation: Invocation.t() | Operation.t(),
           budget_ms: pos_integer(),
           trace: Trace.t(),
           scope: Scope.t() | nil,
@@ -39,10 +39,23 @@ defmodule Snakepit.Core.Request do
     }
   end
 
+  def input(%Invocation{input: input}), do: input
+  def input(%Operation{payload: payload}), do: payload
+  def route(%Invocation{ref: ref}), do: {:contract, ref}
+  def route(%Operation{namespace: namespace}), do: namespace
+
+  # A referenced native dispatch is legal only between the authority and Binding.
+  def ingress(%__MODULE__{operation: %Operation{ref: ref}}) when not is_nil(ref),
+    do: Contract.error(:unapproved_dispatch, "Expected semantic input")
+  def ingress(request), do: validate(request)
+
+  defp validate_operation(%Invocation{} = invocation), do: Invocation.validate(invocation)
+  defp validate_operation(operation), do: Operation.validate(operation)
+
   def validate(%__MODULE__{} = request) do
     if Contract.fields(request, [:request_id, :attempt_id]) and
          is_integer(request.budget_ms) and request.budget_ms in 1..@maximum_budget_ms do
-      with :ok <- Operation.validate(request.operation),
+      with :ok <- validate_operation(request.operation),
            :ok <- Trace.validate(request.trace),
            :ok <- validate_scope(request.scope),
            :ok <- Requirements.validate(request.requirements),

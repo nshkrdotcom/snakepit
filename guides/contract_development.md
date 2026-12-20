@@ -26,3 +26,10 @@ reply after the effect. Keep faults deterministic so the dispatch boundary
 is known. The companion Bridge consumer repeats the observable guarantees
 over the [live matrix](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/initial-build.md)
 with real generated calls. Keep the neutral suite free of guest dependencies.
+
+P0 submits a bounded semantic invocation. The host selects the concrete route and
+principal before granting the exact dispatch. A crossed principal, binding or
+route must fail before any effect. P3 installs a typed authority definition and
+observes quarantine after a bad completion without a caller validator. Structural
+pool updates carry a catalog ID only. Direct raw and resource profiles retain
+their own restrictions. No distributed runner is required for these contracts.

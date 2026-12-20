@@ -1,5 +1,5 @@
 defmodule Snakepit.Core.Operation do
-  @moduledoc "Language-neutral invocation. ref is the authoritative semantic pair; namespace/name/payload are its actual dispatch projection. Dynamic operations have nil ref. The backend must verify correspondence before effects."
+  @moduledoc "Concrete dispatch or explicitly direct operation. ref is the authoritative semantic pair; namespace/name/payload are its actual dispatch projection. Dynamic operations have nil ref. The backend must verify correspondence before effects."
   alias Snakepit.Core.{Contract, OperationRef, Value}
   @enforce_keys [:namespace, :name, :payload]
   defstruct [:namespace, :name, :payload, :ref]

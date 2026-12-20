@@ -1,40 +1,34 @@
 defmodule Snakepit.Core.Settlement do
-  @moduledoc """
-  Single result decision for worker and invoke-only executors. A trusted,
-  deterministic checker supplies evidence only. Never accepts a replacement
-  value, retries, changes certainty or releases a physical slot.
-  """
-  alias Snakepit.Core.{Error, Outcome}
+  @moduledoc "Authority assessment precedes publication. Consumers can only correlate its decision."
+  alias Snakepit.Core.{Definition, Error, Invocation, Outcome}
 
-  # The execution shell captures failures. This pure decision is also used by
-  # clients with no worker, so language runtimes never classify a receipt.
-  def resolve(request, captured, check \\ nil)
-  def resolve(request, {:ok, reply}, check) do
-    if Outcome.valid_for?(reply, request),
-      do: assess(reply, check),
-      else: resolve(request, {:error, :invalid_settlement}, nil)
-  end
-  def resolve(request, {:error, reason}, _),
-    do: assess(Outcome.unknown(request, reason), nil)
-
-  # Called before a completed result is published. Only an executor local
-  # to this host can return a previously assessed result.
-  def assess(%Outcome{status: :completed, error: nil, result_validity: :unchecked} = reply, check)
-      when is_function(check, 1) do
-    case verdict(check, reply.value) do
-      :ok -> %{reply | result_validity: :valid}
-      _ -> %{reply | value: nil, error: Error.new(:invalid_foreign_result),
-             result_validity: :invalid, resource_safety: :quarantine}
+  def resolve(request, {:ok, reply}) do
+    cond do
+      not Outcome.valid_for?(reply, request) -> resolve(request, {:error, :invalid_settlement})
+      match?(%Invocation{}, request.operation) and reply.status == :completed and
+          reply.error == nil and reply.result_validity != :valid ->
+        # The authority broke its protocol. Never publish an unchecked value or
+        # infer nondispatch. Only that authority can quarantine its physical owner.
+        invalid(reply, :missing_assessment)
+      true -> reply
     end
   end
-  def assess(%Outcome{status: :unknown} = reply, _), do: %{reply | resource_safety: :quarantine}
-  def assess(reply, _), do: reply
+  def resolve(request, {:error, reason}),
+    do: %{Outcome.unknown(request, reason) | resource_safety: :quarantine}
 
-  defp verdict(check, value) do
-    check.(value)
+  def assess(%Outcome{status: :completed, error: nil} = receipt, %Definition{} = definition) do
+    case definition.adapter.validate_result(definition, receipt.value) do
+      :ok -> %{receipt | result_validity: :valid}
+      _ -> invalid(receipt, :invalid_foreign_result)
+    end
   rescue
-    _ -> :invalid
+    _ -> invalid(receipt, :invalid_foreign_result)
   catch
-    _, _ -> :invalid
+    _, _ -> invalid(receipt, :invalid_foreign_result)
   end
+  def assess(%Outcome{status: :unknown} = receipt, _), do: %{receipt | resource_safety: :quarantine}
+  def assess(receipt, _), do: receipt
+
+  defp invalid(reply, code), do: %{reply | value: nil, error: Error.new(code),
+    result_validity: :invalid, resource_safety: :quarantine}
 end

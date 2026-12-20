@@ -11,10 +11,10 @@ defmodule Snakepit.Core.Executor do
   settlement returns `:scope_open_unknown`, never an unconfirmed descriptor;
   its error details retain request, attempt and trace IDs when allocated.
 
-  The host-local :result_check option is a bounded pure value checker.
-  Forward it unchanged to the final authority. A worker must call Settlement.assess
-  before publication or reuse. Stateless adapters can return an unchecked receipt
-  to the Pit settlement boundary. No checker or reuse decision travels on the wire.
+  Generated requests contain Invocation. The authority resolves Catalog.prepare,
+  authorizes the exact dispatch and calls Settlement.assess with the selected
+  Definition before publication or reuse, including for invoke-only execution.
+  Never accept caller definitions, validators or principals in per-call options.
 
   Resource options carry `:budget_ms`, `:trace`, `:request_id` and `:attempt_id`.
   Omitted IDs are allocated once by the effect shell. Trusted local `:caller`
@@ -37,8 +37,8 @@ defmodule Snakepit.Core.Executor do
   @doc "Check structural support after validating the bounded request. The backend still owns admission."
   def admit_shape(exports, %Request{scope: nil, operation: op}) do
     cond do
-      op.namespace == "snakepit.resource" -> check(exports, :resources)
-      contains_handle?(op.payload) -> {:error, Error.new(:scope_required)}
+      match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) -> check(exports, :resources)
+      contains_handle?(Request.input(op)) -> {:error, Error.new(:scope_required)}
       true -> :ok
     end
   end

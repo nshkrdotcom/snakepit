@@ -18,14 +18,14 @@ defmodule Snakepit.Core.ExecutionProfile do
     defstruct @enforce_keys
   end
   defmodule DurableIntent do
-    @enforce_keys [:operation, :requirements, :submission_key, :policy_id, :approval_at, :trace, :request_id, :release_id]
+    @enforce_keys [:principal, :operation, :requirements, :submission_key, :policy_id, :approval_at, :trace, :request_id, :release_id]
     defstruct @enforce_keys
     # approval_at is an explicit submission/dispatch/both policy; durable grants
     # are not serialized live host Grant structs. Revalidation and revocation
     # behavior remain required design obligations for a real durable backend.
   end
   defmodule StreamIntent do
-    @enforce_keys [:operation, :requirements, :credit, :loss_policy, :trace, :request_id, :stream_id, :authority, :revocation]
+    @enforce_keys [:principal, :operation, :requirements, :credit, :loss_policy, :trace, :request_id, :stream_id, :authority, :revocation]
     defstruct @enforce_keys
   end
 end

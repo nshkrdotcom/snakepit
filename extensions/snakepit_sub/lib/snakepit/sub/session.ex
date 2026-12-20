@@ -34,7 +34,8 @@ defmodule Snakepit.Sub.Session do
                Direct.observe(policy, handle),
              endpoint_opts = binding_opts
                |> Keyword.merge(Keyword.take(opts, [:binding]))
-               |> Keyword.merge(admission_policy: opts[:admission_policy],
+               |> Keyword.merge(catalog: opts[:catalog], principal_resolver: opts[:principal_resolver],
+                                admission_policy: opts[:admission_policy],
                                 admission_mode: Keyword.get(opts, :admission_mode, :contract_bound)),
              {:ok, config} <- Transport.endpoint(plan.id, plan.transport, endpoint_opts),
              {:ok, endpoint} <- Endpoint.start_link(Keyword.put(config, :authority_id, plan.authority)) do

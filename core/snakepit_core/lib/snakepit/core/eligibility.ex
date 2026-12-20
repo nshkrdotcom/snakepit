@@ -7,6 +7,7 @@ defmodule Snakepit.Core.Eligibility do
     :incarnation_id,
     :session_id,
     :profile,
+    :catalog_id,
     :reason,
     observed_seq: 0,
     lifecycle_phase: :attached,
