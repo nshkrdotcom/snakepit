@@ -37,7 +37,7 @@ defmodule Snakepit.Lite do
   def bind(%Target{node: :local} = target, executor, options) do
     with :ok <- Target.validate(target),
          true <- Keyword.keyword?(options) and is_atom(executor) and Code.ensure_loaded?(executor),
-         :ok <- Executor.check(executor, :invoke) do
+         :ok <- Executor.check(executor.module_info(:exports), :invoke) do
       {:ok, %__MODULE__{target: target, executor: executor, executor_options: options}}
     else
       false -> {:error, Error.new(:invalid_executor)}
@@ -81,7 +81,7 @@ defmodule Snakepit.Lite do
 
   def invoke(%__MODULE__{executor: executor} = client, %Request{} = request) do
     with :ok <- Request.validate(request),
-         :ok <- Executor.admit_shape(executor, request) do
+         :ok <- Executor.admit_shape(executor.module_info(:exports), request) do
       outcome = executor.invoke(client.target, request, client.executor_options)
       if Outcome.valid_for?(outcome, request), do: outcome,
         else: Outcome.unknown(request, :invalid_settlement)

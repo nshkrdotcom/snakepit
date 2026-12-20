@@ -9,12 +9,13 @@ defmodule Snakepit.Core.DataPlane do
   """
   defmodule LocalResource do
     @moduledoc "Host-local only; never encode with Core.Value or send to another authority."
-    @enforce_keys [:domain, :type_id, :token]
+    @enforce_keys [:domain, :epoch, :type_id, :token, :owner_lane, :release]
     defstruct @enforce_keys
   end
   defmodule TransferSpec do
     @moduledoc "Proposed profile shape, not negotiated support or a transfer receipt."
-    @enforce_keys [:format, :maximum_bytes, :locality, :ownership, :synchronization, :release]
+    @enforce_keys [:semantic_type, :format, :maximum_bytes, :locality, :ownership,
+                   :synchronization, :release, :on_owner_loss]
     defstruct @enforce_keys
   end
 end

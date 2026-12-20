@@ -1,6 +1,10 @@
 defmodule Snakepit.Core.Binding do
   @moduledoc """
-  Communication effects. Failures say whether execution may have been dispatched.
+  Communication effects. A binding drives its protocol from explicit byte,
+  time, demand and loss events. Only the driver owns I/O and timers. Protocol
+  transitions never invoke guest code, grant admission or release capacity.
+  A driver must retain its session fence across asynchronous completions.
+  Failures say whether execution may have been dispatched.
 
   `connect/1` uses a finite configured readiness budget and returns only after
   peer identity/capabilities are established. OS launch receipt is not guest

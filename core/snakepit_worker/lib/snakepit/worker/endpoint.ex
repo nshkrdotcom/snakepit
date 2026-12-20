@@ -30,6 +30,14 @@ defmodule Snakepit.Worker.Endpoint do
 
   alias Snakepit.Worker.Custodian
 
+  # Private, single-turn evidence of the endpoint decision. This type is
+  # neither a transferable credential nor a substitute for Admission.check/4.
+  defmodule Admitted do
+    @moduledoc false
+    @enforce_keys [:request, :action, :fence, :deadline]
+    defstruct @enforce_keys
+  end
+
   def start_link(opts),
     do:
       GenServer.start_link(
@@ -344,13 +352,14 @@ defmodule Snakepit.Worker.Endpoint do
       budget_ms: Keyword.get(warmup, :budget_ms, 30_000)
     }
 
+    deadline = now() + request.budget_ms
     if Request.validate(request) == :ok and request.budget_ms <= state.max_budget_ms and
          request.operation.namespace != "snakepit.resource" and
          capability_allowed?(request, state) and
          Requirements.satisfied?(request.requirements, description(state)) == :ok and
          validate_handles(request.operation.payload, nil) == :ok and
-         deployment_check(request.requirements, request, :warmup, state) == :ok do
-      {:noreply, dispatch(request, nil, nil, :warmup, state)}
+         deployment_check(request.requirements, request, :warmup, state) == :ok and now() < deadline do
+      {:noreply, dispatch(admitted(request, :warmup, deadline, state), nil, nil, state)}
     else
       {:noreply, publish(%{state | eligibility: :warmup_failed})}
     end
@@ -626,6 +635,7 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp admit_valid(request, owner, submitted, from, action, state) do
+    deadline = submitted + request.budget_ms
     request = %{request | budget_ms: request.budget_ms - max(0, now() - submitted)}
 
     result =
@@ -667,12 +677,17 @@ defmodule Snakepit.Worker.Endpoint do
                :ok <- deployment_check(requirements, request, action, state),
                :ok <- authorize_scope(request.scope, owner, state),
                :ok <- validate_handles(request.operation.payload, request.scope),
-               do: :ok
+               true <- now() < deadline do
+            {:ok, admitted(request, action, deadline, state)}
+          else
+            false -> {:error, Error.new(:deadline_exceeded)}
+            error -> error
+          end
       end
 
     case result do
-      :ok ->
-        {:noreply, dispatch(request, owner, from, action, state)}
+      {:ok, %Admitted{} = decision} ->
+        {:noreply, dispatch(decision, owner, from, state)}
 
       {:error, error} ->
         outcome = Outcome.rejected(request, error)
@@ -758,15 +773,29 @@ defmodule Snakepit.Worker.Endpoint do
     end)
   end
 
-  defp dispatch(request, owner, from, action, state) do
-    deadline = now() + request.budget_ms
+  defp admitted(request, action, deadline, state) do
+    %Admitted{request: request, action: action, deadline: deadline,
+              fence: Requirements.fence(description(state))}
+  end
+
+  # No queue or intervening receive between final admission and this handoff.
+  defp dispatch(%Admitted{request: request, action: action, deadline: deadline,
+                          fence: fence}, owner, from, state) do
+    ^fence = Requirements.fence(description(state))
     {attempt, [:dispatch]} = Attempt.step(Attempt.new(request), :dispatch)
     monitor = if owner, do: Process.monitor(owner), else: nil
     binding = state.binding
     connection = state.connection
 
     task =
-      Task.Supervisor.async_nolink(state.tasks, fn -> binding.execute(connection, request) end)
+      Task.Supervisor.async_nolink(state.tasks, fn ->
+        # A delayed task cannot restart the admitted time budget.
+        case deadline - now() do
+          remaining when remaining > 0 ->
+            binding.execute(connection, %{request | budget_ms: min(remaining, request.budget_ms)})
+          _ -> {:error, :not_dispatched, Error.new(:deadline_exceeded)}
+        end
+      end)
 
     timer = Process.send_after(self(), {:request_deadline, task.ref}, max(0, deadline - now()))
 
@@ -1257,7 +1286,9 @@ defmodule Snakepit.Worker.Endpoint do
         trace: trace
       )
 
-    dispatch(request, nil, nil, :cleanup, %{state | cleanup: remaining})
+    # Only the endpoint's owner-loss queue may authorize this close.
+    close = admitted(request, :cleanup, now() + request.budget_ms, state)
+    dispatch(close, nil, nil, %{state | cleanup: remaining})
   end
 
   defp maybe_cleanup(state), do: state

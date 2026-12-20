@@ -75,6 +75,14 @@ defmodule Contract.DirectTest do
     assert history(ctx.book) == []
   end
 
+  test "P3 local resources cannot escape inside an ordinary copied argument", ctx do
+    local = %Snakepit.Core.DataPlane.LocalResource{
+      domain: "a", epoch: 1, type_id: "frame", token: 42, owner_lane: "capture", release: :explicit
+    }
+    assert %{status: :rejected} = ctx.a.(request("echo", [%{"buffer" => local}]))
+    assert history(ctx.book) == []
+  end
+
   for fault <- ~w(drop wrong wrong_request wrong_trace crash park) do
     @fault fault
     test "P3 #{fault} after marker cannot trigger replay or false success", ctx do

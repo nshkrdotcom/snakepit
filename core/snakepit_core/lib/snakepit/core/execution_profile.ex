@@ -5,6 +5,14 @@ defmodule Snakepit.Core.ExecutionProfile do
   A reservation is current capacity, not compatibility or permission. These shapes
   authorize nothing and do not advertise an implemented scheduler or lifecycle.
   """
+  defmodule ExecutionLane do
+    @moduledoc "Host-local policy for a single owner. No automatic runtime selection."
+    @enforce_keys [:owner, :domain, :affinity, :scheduler, :max_in_flight,
+                   :max_pending_bytes, :native_threads, :reentrancy, :on_cancel]
+    defstruct @enforce_keys
+    # Defaults for an external Lite worker are one active call, no waiting
+    # callers and no nested entry. Blocking work needs a separate owning lane.
+  end
   defmodule Reservation do
     @enforce_keys [:authority, :deployment_id, :request_id, :attempt_id, :capacity_id, :limits, :release_condition]
     defstruct @enforce_keys

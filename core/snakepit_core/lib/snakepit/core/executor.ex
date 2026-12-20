@@ -1,7 +1,7 @@
 defmodule Snakepit.Core.Executor do
   @moduledoc """
   Execute an operation against an explicit target. Only invoke/3 is required.
-  The host loads the selected executor. Callback presence is a structural check.
+  The host supplies the selected executor’s exported name/arity pairs. Callback presence is a structural check.
   Each backend must admit requirements against its own trusted facts before effects.
   Resource and eligibility protocols are optional groups.
   Core declares the contract and performs no effects or target lookup.
@@ -30,14 +30,14 @@ defmodule Snakepit.Core.Executor do
                       describe: 2, subscribe: 3, unsubscribe: 3
 
   @doc "Check structural support after validating the bounded request. The backend still owns admission."
-  def admit_shape(module, %Request{scope: nil, operation: op}) do
+  def admit_shape(exports, %Request{scope: nil, operation: op}) do
     cond do
-      op.namespace == "snakepit.resource" -> check(module, :resources)
+      op.namespace == "snakepit.resource" -> check(exports, :resources)
       contains_handle?(op.payload) -> {:error, Error.new(:scope_required)}
       true -> :ok
     end
   end
-  def admit_shape(module, %Request{}), do: check(module, :resources)
+  def admit_shape(exports, %Request{}), do: check(exports, :resources)
 
   defp contains_handle?(%Handle{}), do: true
   defp contains_handle?(%Snakepit.Core.Value.Extension{value: value}), do: contains_handle?(value)
@@ -46,14 +46,14 @@ defmodule Snakepit.Core.Executor do
     do: Enum.any?(map, fn {_, value} -> contains_handle?(value) end)
   defp contains_handle?(_), do: false
 
-  def check(module, group) do
+  def check(exports, group) do
     callbacks = case group do
       :invoke -> [invoke: 3]
       :resources -> [open_scope: 3, close_scope: 3, release: 4]
       :eligibility -> [describe: 2, subscribe: 3, unsubscribe: 3]
     end
 
-    if is_atom(module) and Enum.all?(callbacks, fn {f, n} -> function_exported?(module, f, n) end),
+    if is_list(exports) and Enum.all?(callbacks, &(&1 in exports)),
       do: :ok, else: {:error, Error.new(if(group == :invoke, do: :invalid_executor, else: :unsupported_capability),
                                         "", %{"group" => Atom.to_string(group)})}
   end

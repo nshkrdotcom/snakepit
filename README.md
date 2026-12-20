@@ -4,6 +4,8 @@
 
 # Snakepit
 
+[Execution boundaries and ownership](guides/execution_boundaries.md) · RFC 002 design constraints
+
 Start with [Snakepit Lite](guides/direct.md). The Full root retains registry routing, pools, recoverable custody and durable jobs.
 Start with the [contract consumer and onboarding guide](guides/contract_development.md).
 

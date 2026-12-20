@@ -14,7 +14,12 @@ placement. A guest's gRPC address is independent binding configuration.
 distinguishes proved nondispatch from uncertain execution and ignores late
 settlements. It makes no worker-retirement or physical-capacity decision.
 
-`Scope` and `Handle` fence authority epoch, worker incarnation and owner identity.
+`Executor.check/2` consumes exported function pairs collected by the host.
+`Protocol.step/2` describes a driver-independent session engine. It is an
+internal design contract for new bindings. It grants no execution authority.
+See [execution boundaries](../../guides/execution_boundaries.md).
+
+`Scope` and `Handle` fence authority epoch, resource domain epoch and owner identity.
 Pool metadata is provenance. The endpoint remains resource authority, so a pool
 coordinator need not reconstruct another live-reference registry after restart.
 
