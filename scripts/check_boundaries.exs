@@ -3,13 +3,16 @@ Mix.start()
 expected = [
   snakepit_core: [],
   snakepit_worker: [:snakepit_core],
+  snakepit_lite: [:snakepit_core, :snakepit_worker],
+  snakepit_managed: [:snakepit_core, :snakepit_worker],
+  snakepit_sub: [:snakepit_worker],
   snakepit_grpc: [:snakepit_core],
   snakepit_pool: [:snakepit_core],
-  snakepit: [:snakepit_core, :snakepit_worker, :snakepit_grpc, :snakepit_pool]
+  snakepit: [:snakepit_managed, :snakepit_core, :snakepit_worker, :snakepit_grpc, :snakepit_pool]
 ]
 
 for {app, required} <- expected do
-  group = if app == :snakepit_grpc, do: "extensions", else: "core"
+  group = if app in [:snakepit_grpc, :snakepit_sub], do: "extensions", else: "core"
   path = Path.join([__DIR__, "..", group, Atom.to_string(app)])
 
   Mix.Project.in_project(app, path, fn _ ->
@@ -22,7 +25,7 @@ for {app, required} <- expected do
     unless Enum.sort(internal) == Enum.sort(required),
       do: raise("Wrong internal dependencies for #{app}: #{inspect(internal)}")
 
-    if app in [:snakepit_core, :snakepit_pool, :snakepit_worker] do
+    if app in [:snakepit_lite, :snakepit_managed, :snakepit_core, :snakepit_pool, :snakepit_worker] do
       unless Enum.sort(names) == Enum.sort(required),
         do: raise("Unexpected external dependency in independent component #{app}")
     end
@@ -32,4 +35,4 @@ for {app, required} <- expected do
   end)
 end
 
-IO.puts("Native Mix source dependency boundaries match the five-project composition.")
+IO.puts("Native Mix source dependency boundaries match the Lite and Full source graph.")

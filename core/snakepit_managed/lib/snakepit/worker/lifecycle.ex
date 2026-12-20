@@ -93,12 +93,9 @@ defmodule Snakepit.Worker.Lifecycle do
       type: :worker
     }
 
-  def launch_proof(server), do: GenServer.call(server, :launch_proof)
-
-  def attach(server, endpoint, identity),
-    do: GenServer.call(server, {:attach, endpoint, identity})
-
-  def retire(server, reason), do: GenServer.call(server, {:retire, reason})
+  defdelegate launch_proof(server), to: Snakepit.Worker.Custodian
+  defdelegate attach(server, endpoint, identity), to: Snakepit.Worker.Custodian
+  defdelegate retire(server, reason), to: Snakepit.Worker.Custodian
   def authority_lost(server), do: GenServer.call(server, :authority_lost)
   def status(server), do: GenServer.call(server, :status)
 

@@ -6,6 +6,7 @@ defmodule Snakepit.MixProject do
         {:telemetry, "~> 1.0"},
        {:exqlite, "~> 0.43.0"},
        {:snakepit_core, path: "../snakepit_core"},
+       {:snakepit_managed, path: "../snakepit_managed"},
        {:snakepit_worker, path: "../snakepit_worker"},
        {:snakepit_grpc, path: "../../extensions/snakepit_grpc"},
        {:snakepit_pool, path: "../snakepit_pool"},

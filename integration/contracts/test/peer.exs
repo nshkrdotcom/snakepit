@@ -33,17 +33,15 @@ end
 
 defmodule Contract.Client do
   import ExUnit.Callbacks
-  alias Snakepit.Core.{Deployment, Operation, Request, Trace}
-  alias Snakepit.Worker.Instance
+  alias Snakepit.Core.{Operation, Request, Trace}
+  alias Snakepit.Lite
 
   def start(id, book) do
-    {:ok, plan} = Deployment.plan(authority: "contract", id: id, custody: :attached, transport: :socket)
-    opts = [binding: Contract.Peer,
-            binding_options: %{id: id, test: self(), book: book, incarnation: identity()}]
-    pid = start_supervised!({Instance, {plan, opts}})
-    {:ok, target, route} = Instance.pin(plan, pid)
-    exec = route[:executor]
-    fn request -> exec.invoke(target, request, route[:executor_options]) end
+    host = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: {:host, id})
+    {:ok, client} = Lite.connect(host, authority: "contract", id: id, custody: :attached,
+      transport: :socket, binding: Contract.Peer,
+      binding_options: %{id: id, test: self(), book: book, incarnation: identity()})
+    fn request -> Lite.invoke(client, request) end
   end
 
   def request(name, value, budget \\ 5_000) do

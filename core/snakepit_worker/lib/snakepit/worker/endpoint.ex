@@ -5,7 +5,7 @@ defmodule Snakepit.Worker.Endpoint do
   A direct call starts no pool and has no hidden admission queue. Caller identity
   is local metadata; pools preserve `:caller` when forwarding through a task.
   Unknown results quarantine the endpoint. Killing a task is not evidence that
-  guest execution stopped. OS reclamation belongs to a separate Lifecycle.
+  guest execution stopped. OS reclamation belongs to a separate Custodian.
   """
   use GenServer
   @behaviour Snakepit.Core.Service
@@ -27,7 +27,7 @@ defmodule Snakepit.Worker.Endpoint do
     Value
   }
 
-  alias Snakepit.Worker.Lifecycle
+  alias Snakepit.Worker.Custodian
 
   def start_link(opts),
     do:
@@ -207,7 +207,7 @@ defmodule Snakepit.Worker.Endpoint do
         {:owned, custodian} = ownership
 
         :ok =
-          Lifecycle.attach(
+          Custodian.attach(
             custodian,
             self(),
             Map.put(identity, :launch_verified, Map.get(hello, :launch_verified, false))
@@ -379,7 +379,7 @@ defmodule Snakepit.Worker.Endpoint do
         {:owned, custodian} ->
           with true <-
                  Code.ensure_loaded?(binding) and function_exported?(binding, :connect_owned, 2),
-               {:ok, secret} <- Lifecycle.launch_proof(custodian) do
+               {:ok, secret} <- Custodian.launch_proof(custodian) do
             binding.connect_owned(options, secret)
           else
             _ -> {:error, Error.new(:owned_peer_unverified)}
@@ -1089,7 +1089,7 @@ defmodule Snakepit.Worker.Endpoint do
 
   defp retire_owned(custodian, reason) do
     try do
-      Lifecycle.retire(custodian, reason)
+      Custodian.retire(custodian, reason)
     catch
       :exit, _ -> :ok
     end

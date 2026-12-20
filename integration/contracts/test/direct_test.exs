@@ -3,7 +3,6 @@ defmodule Contract.DirectTest do
   use ExUnitProperties
   import Contract.Client
   alias Snakepit.Core.{Outcome, Requirements, Value}
-  alias Snakepit.Worker.Instance
 
   setup do
     book = start_supervised!({Agent, fn -> [] end})
@@ -53,7 +52,7 @@ defmodule Contract.DirectTest do
   end
 
   test "P2 a stale context cannot follow a reused name", %{a: old, book: book} do
-    stop_supervised!({Instance, "contract", "a"})
+    stop_supervised!({:host, "a"})
     fresh = start("a", book)
     refute old.(request("echo", "old")).status == :completed
     assert %{status: :completed} = fresh.(request("echo", "fresh"))
