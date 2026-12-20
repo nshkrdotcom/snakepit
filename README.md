@@ -3,6 +3,7 @@
 </div>
 
 # Snakepit
+Start with the [contract consumer and onboarding guide](guides/contract_development.md).
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
 [![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/snakepit)
