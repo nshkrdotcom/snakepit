@@ -39,4 +39,4 @@ connection reporting the same incarnation remains quarantined because a socket
 alone cannot prove quiescence. A replacement incarnation establishes a new epoch.
 Previously issued handles remain stale.
 
-Bindings advertise snakepit.capabilities/1 and a map of allowed operation namespaces. Missing permission fails closed. For recoverable ownership see [Managed](../snakepit_managed/README.md).
+Bindings advertise snakepit.capabilities/1 and a map of allowed operation namespaces. Missing permission fails closed. For recoverable ownership see [ownership](../../guides/ownership.md).

@@ -31,8 +31,8 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 | Role | Native source closure | Initial published closure |
 |---|---|---|
 | Copied calls | Core and a host executor | `snakepit_core` |
-| Persistent endpoints | Worker with an explicit binding | `snakepit_worker` plus the binding |
-| Direct | Direct acquisition | `snakepit_direct` and selected extensions |
+| Persistent endpoints | Worker with an explicit binding | `snakepit` plus the binding |
+| Direct | Direct acquisition | `snakepit` and selected extensions |
 | Full | Supervision and optional pools | `snakepit` and its declared dependencies |
 
 

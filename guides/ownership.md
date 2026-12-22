@@ -56,19 +56,9 @@ The `Lifecycle.Provider` contract is executable code. A provider must:
 
 Orderly shutdown traps exits and makes a bounded best-effort cleanup attempt (10 seconds by default). An exhausted budget, abrupt death or failed proof leaves the durable record for recovery. A task exit or process exit code is insufficient proof for descendants. Failure to establish proof retains the capacity obligation and blocks replacement. Retirement leaves the endpoint quarantined and the custodian reporting reclaiming/gone/error; replacement is an explicit host action. Reconnecting an owned endpoint without renewing its custody pair is rejected.
 
-## Concrete optional Systemd provider
+## Process custody
 
-`Snakepit.Worker.Systemd` supplies the first concrete owned provider. It requires a system manager, unified cgroup v2, systemd 254 or newer, GNU controller utilities, a private record directory, explicit service user, and permission to manage the unit. These are requirements of **this provider**, not of Snakepit attachment, Core, Pool, or other providers.
-
-The intent includes a stable ID, absolute command/argv, and explicit `memory_max_bytes` and `max_tasks` (or those bounds in provider options). The unit name/cgroup and specification digest are known before launch. The provider records intent durably, uses `Type=exec`, `ExitType=cgroup`, `KillMode=control-group`, and verifies the configured limits and invocation identity. Control calls have bounded time/output. Positive no-job evidence together with stopped unit state and empty recursive cgroup membership or validated absence is reclamation evidence; an unrelated reused PID is never evidence.
-
-`Type=exec` establishes process execution, not protocol readiness. `Binding.connect/1` has a separate finite readiness/Hello budget. Owned startup can therefore wait for the configured guest without confusing a process receipt with a healthy Python session.
-
-The Runtime acquires two Linux abstract Unix socket addresses before Systemd reconciliation. One covers the actual directory device/inode and one covers the manager namespace. Run all cooperating controllers of a manager in the same host network namespace and keep the directory identity stable. The runtime supervisor owns the sockets for the entire custody lifetime. Standalone compositions call `Systemd.acquire/1` in their long-lived supervisor and pass its returned options through reconciliation and each lifecycle child. A revoked optional authority predicate can further restrict operations.
-
-Each start or stop writes a boot-identified command marker and syncs the directory before invoking the manager. A missing acknowledgement leaves the marker next to the intent and blocks replacement. On a later boot the old manager command can no longer arrive. Reconciliation removes its marker and still verifies the original unit and containment. Preserve unresolved records during incident investigation.
-
-The Systemd implementation, deterministic plan/evidence tests, and an opt-in real host integration gate are included. Actual system-manager/reclamation qualification was not possible in the authoring environment.
+Use snakepit_sub or snakepit_sub_ind. Each owns acquisition through its selected provider. The Independent adapter records intent before launch and confirms the original native session before retiring the slot. See [composition](composition_and_packaging.md).
 
 ## Failure cases that determine the tree
 
@@ -88,8 +78,6 @@ The Systemd implementation, deterministic plan/evidence tests, and an opt-in rea
 
 Each Runtime may use explicitly distinct supervisor and Registry names. `Snakepit.Runtime.Ref` holds authority ID and Registry only; `Children` is registered under `:runtime_children` inside that Registry. Management and execution resolve current PIDs rather than retaining supervisor PIDs across restarts. No dynamic atoms are created. Pool membership is disjoint by default; `allow_shared_workers: true` explicitly permits overlap. Physical admission remains endpoint-owned.
 
-`Systemd.inventory/1` is bounded/read-only. The store locks cover reconciliation, launch, custody and reclaim. `Lifecycle.authority_lost/1` prevents further reclamation by that custodian; a pending manager command remains fenced by its marker. `Snakepit.Local.dev_store/1` constructs an explicit supported-provider configuration only. Portable development guests are launched by an external tool and attached. A process-group cleanup result cannot fulfill the owned-provider positive cgroup guarantee. Systemd user-manager support is conditional on equivalent proof, not an automatic fallback.
 
-Sources: `snake20261127.zip::snakepit_bridge_slop_report/snakepit/03-otp-state.md`; `snake20261127.zip::snakepit_bridge_slop_report/snakepit/06-findings.md`; `0210_distributed_architecture_reset.md`; `0220_mix_composition_and_rebuild_spec.md`. The provider's module documentation/tests contain its exact command and evidence contract; see official [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), [systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html), and [kernel cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) for the underlying facilities.
 
 See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.

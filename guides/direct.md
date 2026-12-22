@@ -33,9 +33,9 @@ See the [decision record](https://github.com/nshkrdotcom/docs/blob/main/snake-v2
 
 Select the source Mix dependency from a sibling project.
 
-    {:snakepit_direct, path: "../snakepit/core/snakepit_direct"}
+    {:snakepit, path: "../snakepit/core/snakepit"}
 
-Worker and the Sub adapter are included. A trusted backend implementing invoke/3 can execute an operation directly.
+For process custody add the selected Sub adapter explicitly. A trusted backend implementing invoke/3 can execute an operation directly.
 
     target = %Snakepit.Core.Target{authority_id: "app", selector: {:backend, "local"}}
     {:ok, client} = Snakepit.Direct.bind(target, MyExecutor)
