@@ -1,5 +1,3 @@
-# Snakepit
-
 <div align="center">
   <img src="assets/snakepit.png" alt="Snakepit Logo" width="225" height="225">
 </div>
@@ -8,6 +6,8 @@
 [![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/snakepit)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Elixir](https://img.shields.io/badge/Elixir-1.18%2B-purple.svg)](https://elixir-lang.org)
+
+# Snakepit
 
 Snakepit is the execution layer for calling external code from Elixir. It decides whether a request can run, sends it to the selected guest and reports what is known about the outcome. [SnakeBridge](https://github.com/nshkrdotcom/snakebridge) supplies generated Python and Rust bindings. [Sub](https://github.com/nshkrdotcom/sub) manages the native processes.
 
