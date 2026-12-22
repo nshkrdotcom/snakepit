@@ -5,7 +5,8 @@ defmodule Snakepit.Sub.Direct do
   Keep the acquired handle even if observation or peer authentication fails.
   """
   alias Snakepit.Worker.Custody
-  alias Sub.Contract.{Result, Status}
+  alias Sub.Contract.Status
+  alias SubCore.Contract.Result
 
   def acquire(policy, executable, argv, opts) do
     with {:ok, capabilities} <- Sub.capabilities(),

@@ -7,7 +7,7 @@ defmodule Snakepit.Sub.CLI do
   """
   alias Snakepit.Core.{Error, Operation, Value}
   @callback argv(Operation.t()) :: {:ok, [binary()]} | {:error, Error.t()}
-  @callback decode(Sub.Contract.Result.t(), binary()) :: {:ok, Value.t()} | {:error, Error.t()}
+  @callback decode(SubCore.Contract.Result.t(), binary()) :: {:ok, Value.t()} | {:error, Error.t()}
 
   @behaviour Snakepit.Core.Executor
   def prepare(_, _), do: Error.deferred("cli.run_once")

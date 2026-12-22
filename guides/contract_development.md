@@ -39,3 +39,26 @@ a stalled attachment, cancellation, sibling progress and stale epochs. The
 session reducer is deferred. This gate is open. The Full composition fixture
 also requires an unaffected worker to remain callable on ambiguous custody.
 See [foundation decisions](foundations.md).
+
+## Linked custody on Linux
+
+From extensions/snakepit_sub run `mix deps.get --check-locked` then
+`CARGO_TARGET_DIR="$PWD/_build/native" mix test --seed 41`. The defining
+project also resolves optional SubInd. Its tests require GNU wc at
+/usr/bin/wc and exercise Linux group containment. This suite checks transport
+and custody separately from the language consumers.
+
+Call Sub.spawn_async from the endpoint and match the returned ticket before
+passing the handle to Snakepit.Sub.Binding.bind/1. Keep the latest state from
+submit/3 and receive_reply/2 in that same process. A status submission on a
+suspect DOWN can establish stale attachment. Busy or expiry leaves ownership
+unresolved. Retain the outstanding command tags on loss. A write receipt
+alone cannot establish guest execution. Require final cleanup confirmation
+for the selected containment before forgetting the handle.
+
+## Optional store
+
+Declare snakepit_jobs explicitly to use Snakepit.Jobs. Its SQLite dependency
+is isolated from Full. From extensions/snakepit_jobs run
+`mix deps.get --check-locked` and `mix test --seed 41` to exercise the local
+store. These cases do not qualify durable guest execution.

@@ -74,8 +74,12 @@ defmodule Snakepit.Jobs do
 
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
+  defp new_trace do
+    %Snakepit.Core.Trace{trace_id: Base.encode16(:crypto.strong_rand_bytes(16)), span_id: Base.encode16(:crypto.strong_rand_bytes(8))}
+  end
+
   @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."
-  def submit(store, key, release_id, operation, budget_ms, trace \\ Snakepit.trace()) do
+  def submit(store, key, release_id, operation, budget_ms, trace \\ new_trace()) do
     with true <- store.principal == Snakepit.Core.Principal.local(),
          :ok <- Snakepit.Core.Trace.validate(trace),
          true <- Contract.id?(key),

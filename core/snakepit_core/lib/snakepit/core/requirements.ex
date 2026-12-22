@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Requirements do
   @moduledoc "Host-local bounded, declarative suitability constraints; not remote authorization."
-  alias Snakepit.Core.{Contract, Error, Value}
+  alias Snakepit.Core.{Error, Value}
 
   defstruct isolation: nil, capabilities: %{},
             labels: %{},

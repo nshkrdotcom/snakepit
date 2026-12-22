@@ -4,7 +4,6 @@ defmodule Snakepit.MixProject do
     [app: :snakepit, version: "1.0.0", elixir: "~> 1.18",
      deps: [
         {:telemetry, "~> 1.0"},
-       {:exqlite, "~> 0.43.0"},
        {:snakepit_core, path: "../snakepit_core"},
        {:snakepit_managed, path: "../snakepit_managed"},
        {:snakepit_worker, path: "../snakepit_worker"},
