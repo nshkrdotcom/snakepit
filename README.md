@@ -5,12 +5,14 @@
 
 # Snakepit
 
+**Active source development.** The badges below link to published material. Build this branch with the matching Sub checkout. Try [the generated Python and Rust examples](https://github.com/nshkrdotcom/snakebridge/tree/rfc/002-v2-architecture/examples) with SnakeBridge alongside them.
+
 **[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Direct continuity.
 
 [Execution boundaries and ownership](guides/execution_boundaries.md) · RFC 002 design constraints
 
 Start with [Snakepit Direct](guides/direct.md). The Full root retains registry routing, pools, recoverable custody.
-Start with the [contract consumer and onboarding guide](guides/contract_development.md).
+Check the [contract consumer and onboarding guide](guides/contract_development.md).
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
 [![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/snakepit)
@@ -31,7 +33,7 @@ Storage is isolated in snakepit_jobs. Installing Full does not install a job sto
 | `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
 | `core/snakepit_direct` | Core, Worker, Sub adapter, optional Managed | Direct executors and pinned endpoints |
 | `core/snakepit_managed` | Core + Worker | Recoverable lifecycle and systemd |
-| `extensions/snakepit_sub` | Worker + Sub | Local custody |
+| `extensions/snakepit_sub` | Worker + Sub, optional SubInd | Linked, local Independent and native agent custody |
 | `extensions/snakepit_jobs` | Core and Exqlite | Durable store |
 | `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Direct, Sub adapter, SubInd and Telemetry | Explicit supervision, local authority resolution and instrumentation |
 

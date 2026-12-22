@@ -1,4 +1,6 @@
-# Snakepit Managed · Full custody
+# Snakepit Managed
+
+The [Independent stdio path](../../guides/direct.md#independent-stdio) uses `Snakepit.Managed.Intent` to reserve one private persistent slot per client. Keep the slot until confirmed cleanup. The supervised service API below is a separate development composition.
 
 For owned workers, start `Snakepit.Worker.Owned` separately from pools and give
 it an explicit provider, durable launch intent, stable `custodian_name`, and

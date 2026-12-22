@@ -1,5 +1,7 @@
 """Serial inherited-stdio runner for a host-registered handler."""
 
+from time import monotonic
+from .lease import Lease
 import secrets
 import struct
 import sys
@@ -94,23 +96,24 @@ def serve(handler):
     release, digest = handler.describe()
     require(
         packet["method"] == "hello"
-        and hello["session_lifetime"] == "linked"
+        and hello["session_lifetime"] in ("linked", "lease")
         and hello["release_id"] == release
         and hello["deployment_sha256"] == digest
         and hello["max_frame_bytes"] == FRAME
         and hello["required_capabilities"] == ["copied", "scoped_buffer", "serial"]
     )
     session = {k: hello[k] for k in ("worker_id", "authority_epoch", "domain_epoch")}
-    session.update(
-        session_id=secrets.token_hex(16), incarnation_id=secrets.token_hex(16)
-    )
+    ttl = hello["session_ttl_ms"]
+    lease = Lease(ttl_ms=ttl) if ttl is not None else None
+    sid = lease.open(hello["client_id"], monotonic())["session_id"] if lease else secrets.token_hex(16)
+    session.update(session_id=sid, incarnation_id=secrets.token_hex(16))
     sink.write(
         response(
             packet,
             dict(
                 session,
-                session_lifetime="linked",
-                lease_ms=None,
+                session_lifetime=hello["session_lifetime"],
+                lease_ms=ttl,
                 release_id=release,
                 deployment_sha256=digest,
                 max_frame_bytes=FRAME,
@@ -129,6 +132,13 @@ def serve(handler):
         while True:
             packet = receive(source)
             body = packet["body"]
+            if packet["method"] == "renew":
+                seq = body.pop("renewal_seq")
+                require(lease and body == session and type(seq) is str and len(seq) <= 20 and str(int(seq)) == seq)
+                lease.renew(sid, int(seq), packet["call_id"], monotonic())
+                sink.write(response(packet, dict(session, renewal_seq=seq, lease_ms=ttl)))
+                sink.flush()
+                continue
             if packet["method"] == "close":
                 require(body == session)
                 sink.write(response(packet, dict(session, closing=True)))
@@ -138,6 +148,8 @@ def serve(handler):
             request = body.pop("request")
             require(body == session)
             validate_request(request)
+            if lease:
+                lease.begin(sid, monotonic())
             prepared = handler.prepare(request["operation"], request["scope"])
             staged = handler.invoke(prepared, request["budget_ms"])
             try:
@@ -151,6 +163,8 @@ def serve(handler):
                     result_validity="unchecked",
                 )
                 frame = response(packet, dict(session, outcome=result))
+                if lease:
+                    lease.finish(sid, monotonic())
                 handler.commit(staged)
             except BaseException:
                 handler.abort(staged)

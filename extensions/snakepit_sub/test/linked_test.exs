@@ -2,6 +2,14 @@ defmodule Snakepit.Sub.LinkedTest do
   use ExUnit.Case, async: true
 
   alias Snakepit.Sub.Binding
+  @scope Binding.containment()
+  @exit if @scope == :strong, do: {:windows_code, 0}, else: {:code, 0}
+
+  defp sort do
+    if @scope == :strong,
+      do: Path.join(System.fetch_env!("SystemRoot"), "System32/sort.exe"),
+      else: "/usr/bin/sort"
+  end
 
   defp deadline, do: System.monotonic_time(:millisecond) + 5000
 
@@ -9,7 +17,7 @@ defmodule Snakepit.Sub.LinkedTest do
     Sub.spawn_async(exe, [],
       owner: self(),
       owner_death: :terminate,
-      containment: :group,
+      containment: @scope,
       stdin: :pipe,
       stdout: :capture,
       stderr: :capture,
@@ -24,7 +32,7 @@ defmodule Snakepit.Sub.LinkedTest do
   end
 
   test "only the stale binding retires pending work after session loss" do
-    assert {:ok, start} = launch("/usr/bin/wc")
+    assert {:ok, start} = launch(sort())
     assert_receive {:sub_reply, ^start, {:ok, handle}}, 5500
     # Identify the monitored process only for fault injection.
     {:monitors, before_bind} = Process.info(self(), :monitors)
@@ -40,7 +48,7 @@ defmodule Snakepit.Sub.LinkedTest do
     assert {:ok, checking} = Binding.submit(pending, :status, deadline())
     assert_receive {:sub_reply, _, _} = message, 5000
 
-    assert {:ok, :status, {:ok, %{containment_actual: :group}}, ^pending} =
+    assert {:ok, :status, {:ok, %{containment_actual: @scope}}, ^pending} =
              Binding.receive_reply(checking, message)
 
     Process.exit(session, :kill)
@@ -57,8 +65,8 @@ defmodule Snakepit.Sub.LinkedTest do
     result
   end
 
-  test "asynchronous byte transfer, event credit and final group cleanup" do
-    assert {:ok, start} = launch("/usr/bin/wc")
+  test "asynchronous byte transfer, event credit and final containment cleanup" do
+    assert {:ok, start} = launch(sort())
     assert_receive {:sub_reply, ^start, {:ok, handle}}, 5500
     assert {:ok, state} = Binding.bind(handle)
     assert {:ok, ref} = command(state, :monitor)
@@ -67,16 +75,16 @@ defmodule Snakepit.Sub.LinkedTest do
     assert :ok = command(state, {:demonitor, ref})
     id = :crypto.strong_rand_bytes(16)
 
-    assert {:ok, %{op_id: ^id, accepted_bytes: 4}} =
-             command(state, {:write, "a b\n", [op_id: id, expected_offset: 0]})
+    assert {:ok, %{op_id: ^id, accepted_bytes: 6}} =
+             command(state, {:write, "b\r\na\r\n", [op_id: id, expected_offset: 0]})
 
-    assert {:ok, %{state: :written, written_bytes: 4}} = command(state, {:await_write, id})
+    assert {:ok, %{state: :written, written_bytes: 6}} = command(state, {:await_write, id})
     assert {:ok, _} = command(state, :close_stdin)
     data = drain(state, :stdout, 0, "")
-    assert String.split(data) == ["1", "2", "4"]
+    assert data == "a\r\nb\r\n"
     assert "" == drain(state, :stderr, 0, "")
-    assert {:ok, {:code, 0}} = command(state, {:wait, :root})
-    assert {:ok, %{cleanup: {:confirmed, :group}}} = command(state, {:wait, :final})
+    assert {:ok, @exit} = command(state, {:wait, :root})
+    assert {:ok, %{cleanup: {:confirmed, @scope}}} = command(state, {:wait, :final})
     assert :ok = command(state, :forget)
   end
 

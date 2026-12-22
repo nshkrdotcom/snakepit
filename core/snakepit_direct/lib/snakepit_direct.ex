@@ -1,6 +1,6 @@
 defmodule Snakepit.Direct do
   @moduledoc """
-  Start one linked endpoint with start_link/1 or bind an existing executor.
+  Use start_link/1 for linked custody or start_link/2 with explicit Independent custody.
   A supervised connection uses the host-provided supervisor.
   """
   alias Snakepit.Core.{Deployment, Error, Executor, Outcome, Request, Target}
@@ -11,11 +11,43 @@ defmodule Snakepit.Direct do
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}
 
-  def start_link(profile), do: Snakepit.Worker.Linked.start_link(profile, Snakepit.Sub.Binding)
+  @independent Snakepit.Sub.Independent
+  @store Snakepit.Managed.Intent
+
+  def start_link(profile), do: start_link(profile, :linked)
+
+  def start_link(profile, :linked) do
+    p = Map.merge(profile, %{containment: Snakepit.Sub.Binding.containment(), ttl: nil})
+    Snakepit.Worker.Stdio.start_link(p, Snakepit.Sub.Binding)
+  end
+
+  def start_link(profile, custody) do
+    if Code.ensure_loaded?(@store) and Code.ensure_loaded?(@independent) and
+         apply(@independent, :valid?, [custody]) do
+      p =
+        Map.merge(profile, %{
+          containment: custody.containment,
+          ttl: Map.get(custody, :lease_ms, 30000),
+          custody: custody,
+          store: @store,
+          provider: @independent
+        })
+
+      Snakepit.Worker.Stdio.start_link(p, Snakepit.Sub.Binding)
+    else
+      {:error, Error.new(:invalid_custody)}
+    end
+  end
+
+  def reclaim(custody) do
+    if Code.ensure_loaded?(@store) and Code.ensure_loaded?(@independent),
+      do: apply(@independent, :reclaim, [custody, @store]),
+      else: {:error, Error.new(:invalid_custody)}
+  end
 
   def context(pid) do
-    with {:ok, target, options} <- Snakepit.Worker.Linked.context(pid),
-         do: {:ok, target, Snakepit.Worker.Linked, options}
+    with {:ok, target, options} <- Snakepit.Worker.Stdio.context(pid),
+         do: {:ok, target, Snakepit.Worker.Stdio, options}
   end
 
   def plan(opts) when is_list(opts) do
@@ -156,9 +188,9 @@ defmodule Snakepit.Direct do
       do: apply(Snakepit.Worker.ClientRoute, :await_ready, [route, timeout_ms])
 
   def await_ready(pid, timeout) when is_pid(pid),
-    do: Snakepit.Worker.Linked.await_ready(pid, timeout)
+    do: Snakepit.Worker.Stdio.await_ready(pid, timeout)
 
-  def stop(pid) when is_pid(pid), do: Snakepit.Worker.Linked.stop(pid)
+  def stop(pid) when is_pid(pid), do: Snakepit.Worker.Stdio.stop(pid)
   def stop(%__MODULE__{instance: nil}), do: :ok
 
   def stop(%__MODULE__{} = client),

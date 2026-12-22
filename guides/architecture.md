@@ -6,7 +6,7 @@
 
 **Source architecture.** `snakepit_core` has no dependencies. Worker and Pool depend only on Core. gRPC depends on Core and transport libraries. Direct selects Worker and the Sub adapter. Full adds Managed, Pool, gRPC and independent custody. Jobs owns storage separately. There is no Worker→gRPC, Pool→Worker, Pit→Bridge, or Core→effect-shell edge. Tests exercise those seams through Core behaviours. No `Code.ensure_loaded?` probe selects a hidden alternate architecture.
 
-**Linked runtime.** Direct and Full with pooling disabled use one Worker.Linked per client. It owns the invocation, publication and binding state. One Sub Session owns the Port. The guardian and guest are external. No dispatch task or private supervisor is necessary.
+**Linked runtime.** Direct and Full with pooling disabled use one Worker.Stdio per client. It owns the invocation, publication and binding state. One Sub Session owns the Port. The guardian and guest are external. No dispatch task or private supervisor is necessary.
 
 **Full service runtime.** The host explicitly adds `Snakepit.Runtime`. It owns the local Registry and a supervisor of independently configured endpoints/pools. An endpoint has a private dispatch task supervisor. The gRPC session owns transport renewal and the channel. Each pool has a coordinator and a private task supervisor. An owned endpoint additionally has a custodian/restart pair. Pure modules and Mix projects do not imply processes.
 

@@ -1,21 +1,32 @@
 defmodule Snakepit.Sub.Binding do
   @moduledoc """
-  Endpoint-local correlation for a single linked session. Keep the returned
+  Endpoint-local correlation for a single linked or Independent session. Keep the returned
   state in the process that bound the handle. Each lane holds one ticket
   through completion. A DOWN prompts validation on this same binding.
   Retirement returns all unresolved tags for reconciliation by the authority.
   """
   @enforce_keys [:owner, :ref]
-  defstruct [:owner, :ref, pending: %{}]
+  defstruct [:owner, :ref, :provider, pending: %{}]
 
-  def start(%{exe: exe, argv: argv, session: id}, at) do
+  def containment, do: if(match?({:win32, _}, :os.type()), do: :strong, else: :group)
+
+  def environment(profile) do
+    env = Map.get(profile, :env, %{})
+
+    case System.get_env("SystemRoot") do
+      nil -> env
+      root -> Map.put(env, "SystemRoot", root)
+    end
+  end
+
+  def start(%{exe: exe, argv: argv, session: id, containment: scope} = profile, at) do
     Sub.spawn_async(exe, argv,
       session_id: id,
       owner: self(),
       owner_death: :terminate,
-      containment: :group,
+      containment: scope,
       env_mode: :replace,
-      env: %{},
+      env: environment(profile),
       stdin: :pipe,
       stdout: :capture,
       stderr: :capture,
@@ -24,8 +35,9 @@ defmodule Snakepit.Sub.Binding do
     )
   end
 
-  def bind(handle) do
-    with {:ok, ref} <- Sub.bind(handle), do: {:ok, %__MODULE__{owner: self(), ref: ref}}
+  def bind(handle, provider \\ Sub) do
+    with {:ok, ref} <- provider.bind(handle),
+         do: {:ok, %__MODULE__{owner: self(), ref: ref, provider: provider}}
   end
 
   def submit(binding, command, at, trace \\ nil)
@@ -42,7 +54,7 @@ defmodule Snakepit.Sub.Binding do
         {:error, :busy}
 
       true ->
-        case Sub.submit(ref, command, deadline: at, trace: trace) do
+        case state.provider.submit(ref, command, deadline: at, trace: trace) do
           {:ok, ticket} ->
             {:ok, %{state | pending: Map.put(pending, lane, {ticket, tag(command)})}}
 
@@ -75,8 +87,11 @@ defmodule Snakepit.Sub.Binding do
   defp tag({:write, bytes, opts}),
     do: {:write, opts[:op_id], opts[:expected_offset], byte_size(bytes)}
 
+  defp tag({:start, _}), do: :start
   defp tag(command), do: command
 
+  defp lane({:start, _}), do: :start
+  defp lane({:renew, _}), do: :renew
   defp lane({:read, channel, _, _}) when channel in [:stdout, :stderr], do: channel
   defp lane({:ack, channel, _}) when channel in [:stdout, :stderr], do: channel
   defp lane({:write, _, _}), do: :stdin
@@ -84,6 +99,10 @@ defmodule Snakepit.Sub.Binding do
   defp lane({:wait, scope}) when scope in [:root, :final], do: scope
   defp lane({:ack_monitor, _, _}), do: :event
   defp lane({:demonitor, _}), do: :subscription
-  defp lane(op) when op in [:monitor, :status, :cancel, :kill, :close_stdin, :forget], do: op
+
+  defp lane(op)
+       when op in [:monitor, :status, :reconcile_start, :cancel, :kill, :close_stdin, :forget],
+       do: op
+
   defp lane(_), do: :unsupported
 end

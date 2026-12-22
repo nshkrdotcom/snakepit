@@ -1,5 +1,5 @@
-defmodule Snakepit.Worker.Linked do
-  @moduledoc "One local serial endpoint. Only the owning endpoint advances the linked binding."
+defmodule Snakepit.Worker.Stdio do
+  @moduledoc "One serial endpoint for linked and leased stdio."
   use GenServer
   @behaviour Snakepit.Core.Executor
   alias Snakepit.Core.{Catalog, Error, GuestMessage, Invocation, Outcome, PG2, Request, Target}
@@ -160,6 +160,7 @@ defmodule Snakepit.Worker.Linked do
       phase: :starting,
       ref: nil,
       sub: nil,
+      lease: nil,
       notice: nil,
       final: nil,
       monitor: nil,
@@ -170,6 +171,7 @@ defmodule Snakepit.Worker.Linked do
       active: nil,
       trace: nil,
       packet: nil,
+      sent_at: nil,
       offset: 0,
       output: "",
       input: "",
@@ -186,7 +188,7 @@ defmodule Snakepit.Worker.Linked do
 
   @impl true
   def handle_continue(:write, %{active: {token, r, _, pid, _}} = s) do
-    if now() >= s.at or not Process.alive?(pid) do
+    if now() >= s.at or not live?(s) or not Process.alive?(pid) do
       Process.cancel_timer(s.timer)
       next = finish(s, token, Outcome.rejected(r, :not_dispatched))
       {:noreply, %{next | packet: nil, output: "", active: nil, timer: nil, at: nil, trace: nil}}
@@ -198,7 +200,10 @@ defmodule Snakepit.Worker.Linked do
   end
 
   def handle_continue(:acquire, %{adapter: a, profile: p, sid: sid, at: at} = s) do
-    case a.start(Map.put(p, :session, sid), at) do
+    provider = Map.get(p, :provider, a)
+
+    case provider.start(Map.put(p, :session, sid), at) do
+      {:pending, t, step} -> {:noreply, %{s | sub: {t, step}}}
       {:ok, ticket} -> {:noreply, %{s | sub: ticket}}
       _ -> fail(s)
     end
@@ -220,7 +225,7 @@ defmodule Snakepit.Worker.Linked do
         {pid, _},
         %{phase: :ready, active: {token, _, :publication, pid, _}} = s
       ) do
-    if now() < s.at and Process.alive?(pid) do
+    if now() < s.at and live?(s) and Process.alive?(pid) do
       {:reply, :ok, complete(s)}
     else
       {:reply, :expired, retire(s)}
@@ -237,7 +242,7 @@ defmodule Snakepit.Worker.Linked do
   def handle_call(:stop, from, %{ref: ref, stop: nil} = s) when not is_nil(ref) do
     next = %{s | phase: :closing, stop: from}
 
-    if s.active == nil and s.phase == :ready do
+    if s.active == nil and s.phase == :ready and s.packet == nil do
       {:noreply, dispatch(expire(next, now() + 8000), "close", s.session)}
     else
       {:noreply, retire(next)}
@@ -289,6 +294,16 @@ defmodule Snakepit.Worker.Linked do
     :throw, :lost -> {:stop, :normal, s}
   end
 
+  defp event({:sub_reply, t, result}, %{sub: {t, step}} = s) do
+    sent = now()
+
+    case s.profile.provider.advance(step, result, s.at) do
+      {:pending, next, step} -> %{s | sub: {next, step}}
+      {:starting, b} -> %{s | ref: b, sub: nil, sent_at: sent}
+      _ -> throw(:lost)
+    end
+  end
+
   defp event({:sub_reply, t, {:ok, h}}, %{sub: t, ref: nil} = s) when not is_nil(t) do
     {:ok, ref} = s.adapter.bind(h)
     next = %{s | ref: ref, sub: nil}
@@ -304,6 +319,9 @@ defmodule Snakepit.Worker.Linked do
     end
   end
 
+  defp event({:sub_ind, ref, sid, seq, event}, %{profile: %{custody: _}} = s),
+    do: event({:sub, ref, sid, seq, event}, s)
+
   # Subscription and credit replies can both follow their event. Consume
   # the single outstanding notice only once the ticket has retired.
   defp event({:sub, ref, sid, _, _} = msg, %{sid: sid, monitor: m, notice: nil} = s)
@@ -313,7 +331,7 @@ defmodule Snakepit.Worker.Linked do
          {:sub, ref, sid, seq, %{snapshot: snap}},
          %{sid: sid, monitor: ref, notice: :ready} = s
        ) do
-    true = snap.containment_actual == :group and snap.freshness == :authoritative
+    true = snap.containment_actual == s.profile.containment and snap.freshness == :authoritative
 
     available =
       Map.new([:stdout, :stderr], fn ch ->
@@ -335,10 +353,10 @@ defmodule Snakepit.Worker.Linked do
           "deployment_sha256" => s.profile.digest,
           "authority_epoch" => id(),
           "domain_epoch" => id(),
-          "session_ttl_ms" => nil,
+          "session_ttl_ms" => s.profile.ttl,
           "max_frame_bytes" => 8_388_608,
           "required_capabilities" => @required,
-          "session_lifetime" => "linked"
+          "session_lifetime" => if(s.profile.ttl, do: "lease", else: "linked")
         })
 
       snap.final != nil and s.phase != :closing ->
@@ -349,6 +367,15 @@ defmodule Snakepit.Worker.Linked do
     end
   end
 
+  defp event({:renew, seq}, %{phase: :ready, lease: %{seq: seq} = lease} = s) do
+    if now() >= lease.until, do: throw(:lost)
+    # One conservative clock bound starts before the native grant. Never
+    # extend admission from a PG receipt without the corresponding Sub receipt.
+    issue(%{s | sent_at: now()}, {:renew, seq})
+  end
+
+  defp event({:lease_expired, seq}, %{phase: :ready, lease: %{seq: seq}}), do: throw(:lost)
+
   defp event({:claim, token}, s) do
     case :ets.select_replace(s.table, [
            {{:call, token, :"$1", :"$2", :reserved, :"$3"}, [],
@@ -357,7 +384,8 @@ defmodule Snakepit.Worker.Linked do
       1 ->
         [{:call, ^token, pid, at, :claimed, r}] = :ets.lookup(s.table, :call)
 
-        with true <- s.phase == :ready and Process.alive?(pid) and at > now(),
+        with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
+             true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
              {:ok, prepared} <- prepare(s, r, pid),
              budget when budget > 0 <- at - now() do
           req = GuestMessage.invocation(r, prepared.operation, budget)
@@ -417,6 +445,29 @@ defmodule Snakepit.Worker.Linked do
     do: issue(s, :status)
 
   defp event(_, s), do: s
+
+  defp live?(%{lease: nil}), do: true
+  defp live?(s), do: now() < s.lease.until
+
+  defp arm(%{profile: %{ttl: nil}} = s), do: s
+
+  defp arm(%{profile: %{ttl: ttl}} = s) do
+    if s.lease, do: Process.cancel_timer(s.lease.expiry)
+    seq = if s.lease, do: s.lease.seq + 1, else: 1
+    left = s.sent_at + ttl - now()
+    if left <= 0, do: throw(:lost)
+    Process.send_after(self(), {:renew, seq}, div(left, 3))
+    expiry = Process.send_after(self(), {:lease_expired, seq}, left)
+    %{s | lease: %{seq: seq, until: s.sent_at + ttl, expiry: expiry, due: false}}
+  end
+
+  defp renew(s) do
+    dispatch(
+      %{s | at: s.lease.until},
+      "renew",
+      Map.put(s.session, "renewal_seq", Integer.to_string(s.lease.seq))
+    )
+  end
 
   defp retire(s) do
     issue(
@@ -502,13 +553,35 @@ defmodule Snakepit.Worker.Linked do
   defp receive_result(op, _, %{phase: :closing, monitor: :retiring} = s)
        when elem(op, 0) in [:read, :write, :await_write], do: s
 
+  defp receive_result(:start, {:error, _}, s), do: issue(s, :reconcile_start)
+
+  defp receive_result(
+         op,
+         {:ok, %{phase: :running, containment_actual: scope, freshness: :authoritative}},
+         %{profile: %{containment: scope}} = s
+       )
+       when op in [:start, :reconcile_start] do
+    if s.stop, do: retire(s), else: issue(s, :monitor)
+  end
+
+  defp receive_result({:renew, _}, _, %{phase: :closing} = s), do: s
+
+  defp receive_result(
+         {:renew, seq},
+         {:ok, %{"remaining_ms" => ttl}},
+         %{lease: %{seq: seq} = lease, profile: %{ttl: ttl}} = s
+       ) do
+    if not live?(s), do: throw(:lost)
+    if s.active, do: %{s | lease: %{lease | due: true}}, else: renew(s)
+  end
+
   defp receive_result(:monitor, {:ok, ref}, s), do: consume_notice(s, ref)
   defp receive_result({:ack_monitor, ref, _}, :ok, s), do: consume_notice(s, ref)
 
   defp receive_result(
          :status,
-         {:ok, %{freshness: :authoritative, containment_actual: :group}},
-         s
+         {:ok, %{freshness: :authoritative, containment_actual: scope}},
+         %{profile: %{containment: scope}} = s
        ),
        do: s
 
@@ -547,7 +620,7 @@ defmodule Snakepit.Worker.Linked do
 
     accepted =
       if ch == :stdout do
-        case PG2.feed(s.input, bytes, linked: true, request: s.packet) do
+        case PG2.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: s.packet) do
           {:ok, [], rest} -> %{s | input: rest}
           {:ok, [reply], ""} -> terminal(%{s | input: ""}, GuestMessage.reply(reply, s.packet))
         end
@@ -567,12 +640,16 @@ defmodule Snakepit.Worker.Linked do
 
   defp receive_result(
          {:wait, :final},
-         {:ok, %{cleanup: {:confirmed, :group}, containment_actual: :group} = result},
-         s
+         {:ok, %{cleanup: {:confirmed, scope}, containment_actual: scope} = result},
+         %{profile: %{containment: scope}} = s
        ),
        do: issue(%{s | final: result}, :forget)
 
-  defp receive_result(:forget, :ok, s), do: {:done, s.final}
+  defp receive_result(:forget, :ok, s) do
+    if s.profile.ttl, do: :ok = s.profile.provider.retire(s.profile, s.sid)
+    {:done, s.final}
+  end
+
   defp receive_result({:demonitor, _}, :ok, s), do: issue(s, :close_stdin)
   defp receive_result(_, _, _), do: throw(:lost)
 
@@ -580,7 +657,8 @@ defmodule Snakepit.Worker.Linked do
     keys = ~w(worker_id authority_epoch domain_epoch incarnation_id session_id)
 
     true =
-      map_size(body) == 11 and body["lease_ms"] == nil and body["session_lifetime"] == "linked"
+      map_size(body) == 11 and body["lease_ms"] == s.profile.ttl and
+        body["session_lifetime"] == s.packet["body"]["session_lifetime"]
 
     true = body["capabilities"] == GuestMessage.value(Map.new(@required, &{&1, true}))
     session = Map.take(body, keys)
@@ -592,8 +670,14 @@ defmodule Snakepit.Worker.Linked do
       end)
 
     Process.cancel_timer(s.timer)
+    s = arm(s)
     for waiter <- s.waiting, do: GenServer.reply(waiter, :ok)
     %{s | phase: :ready, session: session, waiting: [], timer: nil, at: nil, packet: nil}
+  end
+
+  defp terminal(%{packet: %{"method" => "renew", "body" => request}} = s, body) do
+    true = live?(s) and body == Map.put(request, "lease_ms", s.profile.ttl)
+    arm(%{s | packet: nil, at: nil})
   end
 
   defp terminal(%{phase: :closing, packet: %{"method" => "close"}} = s, body) do
@@ -605,9 +689,9 @@ defmodule Snakepit.Worker.Linked do
     true = Map.delete(body, "outcome") == s.session
     outcome = GuestMessage.settle(r, d, s.packet["body"]["request"], body["outcome"])
 
-    if s.phase != :ready or now() >= s.at do
+    if s.phase != :ready or now() >= s.at or not live?(s) do
       require Logger
-      Logger.info("Late linked terminal attempt=#{r.attempt_id} status=#{outcome.status}")
+      Logger.info("Late stdio terminal attempt=#{r.attempt_id} status=#{outcome.status}")
       throw(:lost)
     end
 
@@ -628,7 +712,8 @@ defmodule Snakepit.Worker.Linked do
   defp complete(s) do
     Process.cancel_timer(s.timer)
     :ets.delete(s.table, :call)
-    %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
+    next = %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
+    if s.lease && s.lease.due, do: renew(next), else: next
   end
 
   defp prepare(

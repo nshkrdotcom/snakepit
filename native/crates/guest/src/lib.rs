@@ -54,7 +54,7 @@ pub fn read_frame(input: &mut impl Read) -> Result<(Value, Vec<u8>)> {
 }
 
 use serde_json::json;
-use snakepit_wire::{encode, Handler};
+use snakepit_wire::{encode, Handler, Lease};
 use std::io::Write;
 fn id() -> Result<String> {
     let mut bytes = [0u8; 16];
@@ -77,7 +77,7 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
         || !h["worker_id"].as_str().is_some_and(|s| (1..=128).contains(&s.len()))
         || p["method"] != "hello"
         || p["kind"] != "request"
-        || h["session_lifetime"] != "linked"
+        || !matches!(h["session_lifetime"].as_str(), Some("linked" | "lease"))
         || h["max_frame_bytes"] != CAP
         || h["release_id"] != digest
         || h["deployment_sha256"] != deployment
@@ -96,7 +96,17 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
     ] {
         body[k] = h[k].clone()
     }
-    body["lease_ms"] = Value::Null;
+    let clock = std::time::Instant::now();
+    let now = || clock.elapsed().as_millis() as u64;
+    let mut lease = h["session_ttl_ms"].as_u64().map(|ttl| Lease {
+        session: u128::from_str_radix(session["session_id"].as_str().unwrap(), 16)
+            .unwrap()
+            .to_be_bytes(),
+        ttl_ms: ttl as u32,
+        until_ms: ttl,
+        last: None,
+    });
+    body["lease_ms"] = h["session_ttl_ms"].clone();
     let capabilities =
         ["copied", "scoped_buffer", "serial"].map(|k| json!([k,{"type":"boolean","value":true}]));
     body["capabilities"] = json!({"type":"map","value":capabilities});
@@ -110,6 +120,28 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
         let (p, raw) = read_frame(&mut input)?;
         let mut body = p["body"].clone();
         let r = body.as_object_mut().ok_or("body")?.remove("request");
+        if p["method"] == "renew" && p["kind"] == "request" && r.is_none() {
+            let seq = body
+                .as_object_mut()
+                .unwrap()
+                .remove("renewal_seq")
+                .ok_or("sequence")?;
+            let n: u64 = seq
+                .as_str()
+                .ok_or("sequence")?
+                .parse()
+                .map_err(|_| "sequence")?;
+            if seq != n.to_string() || body != session {
+                return Err("renew");
+            }
+            let call = u128::from_str_radix(p["call_id"].as_str().ok_or("call")?, 16)
+                .map_err(|_| "call")?;
+            let l = lease.as_mut().ok_or("linked")?;
+            body["lease_ms"] = l.renew(l.session, n, call.to_be_bytes(), now())?.into();
+            body["renewal_seq"] = seq;
+            send(&reply(&p, body, &[])?)?;
+            continue;
+        }
         if body != session || p["kind"] != "request" {
             return Err("session");
         }
@@ -120,6 +152,9 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
                 return send(&reply(&p, body, &[])?);
             }
             Some("invoke") => {
+                if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
+                    return Err("expired");
+                }
                 let req = r.ok_or("request")?;
                 if !valid_request(&req) {
                     return Err("invalid request");
@@ -140,6 +175,10 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
                 body["outcome"] = json!({"request_id":req["request_id"],"attempt_id":req["attempt_id"],"trace":req["trace"],"status":"completed","error":error,"worker":null,"value":value,"result_validity":"unchecked","resource_safety":"unassessed"});
                 match reply(&p, body, &tail) {
                     Ok(data) => {
+                        if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
+                            handler.abort();
+                            return Err("expired");
+                        }
                         handler.commit();
                         send(&data)?
                     }

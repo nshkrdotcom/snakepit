@@ -1,5 +1,7 @@
 # Snakepit Pool
 
+Scheduling is optional. Start with the [Direct consumer](../../guides/direct.md) when developing guest integrations. It provides the baseline for measuring any added scheduling cost.
+
 An optional scheduler over explicit Core targets and an injected executor. Copied calls need only invoke/3. The pool rejects unavailable resource controls before queueing and subscribes only when the complete eligibility group is present. This source project depends only on Core. Worker, gRPC and Python are absent from its dependency graph.
 
 `Snakepit.Pool.Model` owns deterministic admission, reservations, physical queue removal and first-admissible draining. `Pool.Policy` is a pure selection contract; the default is round robin among members available to this coordinator. `Snakepit.Pool` owns the local mailbox, timers, caller monitors and bounded dispatch tasks. It implements `Core.Service`.

@@ -1,5 +1,7 @@
 # Snakepit Core
 
+Development contract for both linked and Independent clients. Separate a completed foreign error from a rejected call, an uncertain attempt and custody cleanup. See [consumer acceptance](../../guides/contract_development.md).
+
 This project contains portable execution data, value validation and encoding,
 and deterministic attempt settlement. It has no dependencies or application
 callback and starts no processes. It does not read clocks, generate identity,

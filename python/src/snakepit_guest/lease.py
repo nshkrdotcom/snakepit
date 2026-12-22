@@ -75,10 +75,12 @@ class Lease:
                 raise LeaseError("worker_busy")
             session["active"] = True
 
-    def finish(self, session_id):
+    def finish(self, session_id, now=None):
         with self._lock:
             if self._session and self._session["session_id"] == session_id:
                 self._session["active"] = False
+                if now is not None:
+                    self._live(session_id, now)
 
     def close(self, session_id, *, unsafe=False, now=None):
         with self._lock:

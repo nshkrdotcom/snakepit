@@ -2,7 +2,13 @@
 
 ## Linked local clients
 
-Snakepit.Direct.start_link/1 accepts a trusted launch map with id, exe, argv, catalog, digest and release. Use await_ready/2 and context/1 to obtain a pinned target, executor and options. See the [generated consumer](https://github.com/nshkrdotcom/snakebridge/blob/rfc/002-v2-architecture/guides/direct.md) for profile preparation. Each endpoint binds once to one asynchronous Sub session on the original VM. The serial gate rejects concurrent calls before mailbox delivery. Never retry unknown work. Stop returns separate custody evidence. Linked sessions run without lease renewal.
+Snakepit.Direct.start_link/1 accepts a trusted launch map with id, exe, argv, catalog, digest and release. An optional `env` map supplies child-only values for local execution. The binding preserves the host SystemRoot on Windows. Remote profiles bind their own environment. Use await_ready/2 and context/1 to obtain a pinned target, executor and options. See the [generated consumer](https://github.com/nshkrdotcom/snakebridge/blob/rfc/002-v2-architecture/guides/direct.md) for profile preparation. Each endpoint binds once to one asynchronous Sub session on the original VM. The serial gate rejects concurrent calls before mailbox delivery. Never retry unknown work. Stop returns separate custody evidence. Linked sessions run without lease renewal.
+
+## Independent stdio
+
+Include the optional Managed and SubInd source applications. `Snakepit.Direct.start_link(profile, custody)` uses the same Worker.Stdio endpoint as the linked client. The trusted custody map contains a SubInd client, a 16-byte namespace, the target containment and an exclusive absolute record path in private persistent storage. For agent execution provide the approved profile name and TLS client configuration. See the [deployment example](https://github.com/nshkrdotcom/snakebridge/blob/rfc/002-v2-architecture/guides/direct.md#independent-custody).
+
+Managed stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Separate custody and guest renewals use the configured lease (30 seconds by default). A blocked lane can expire. Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
 
 ## Other profiles and outcomes
 
@@ -52,7 +58,7 @@ Repeat connect for independent clients. No client registry, pool or auto-reconne
 
 ## Custody
 
-The linked profile uses inherited stdio on the original local VM. Linux stop requires final process-group confirmation. A root exit, lost connection or expired caller alone cannot prove cleanup. Direct rejects independent custody. Managed recovery and independent execution require their own integration evidence. See the [runtime contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/direct.md).
+The linked profile uses inherited stdio on the original local VM. Stop requires final process-group confirmation on Linux and private Job confirmation on Windows. A root exit, lost connection or expired caller alone cannot prove cleanup. Direct rejects independent custody. Managed recovery and independent execution require their own integration evidence. See the [runtime contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/direct.md).
 
 ## Host installation
 
