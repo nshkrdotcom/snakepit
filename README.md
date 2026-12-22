@@ -1,108 +1,67 @@
-<div align="center">
-
-  <img src="assets/snakepit.png" alt="Snakepit Logo" width="225">
-</div>
-
 # Snakepit
 
-**Active source development.** The badges below link to published material. Build this branch with the matching Sub checkout. Try [the generated Python and Rust examples](https://github.com/nshkrdotcom/snakebridge/tree/rfc/002-v2-architecture/examples) with SnakeBridge alongside them.
-
-**[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Direct continuity.
-
-[Execution boundaries and ownership](guides/execution_boundaries.md) · RFC 002 design constraints
-
-Start with [Snakepit Direct](guides/direct.md). The Full root retains registry routing, pools, recoverable custody.
-Check the [contract consumer and onboarding guide](guides/contract_development.md).
+<div align="center">
+  <img src="assets/snakepit-logo.svg" alt="Snakepit Logo" width="200" height="200">
+</div>
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
 [![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/snakepit)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Elixir](https://img.shields.io/badge/Elixir-1.18%2B-purple.svg)](https://elixir-lang.org)
 
-Snakepit owns execution and the Python and Rust wire SDKs. The [linked client](guides/direct.md) uses local inherited stdio through Sub. SnakeBridge supplies generated bindings and language handlers. Other custody and transport profiles have separate acceptance gates.
+Snakepit is the execution layer for calling external code from Elixir. It decides whether a request can run, sends it to the selected guest and reports what is known about the outcome. [SnakeBridge](https://github.com/nshkrdotcom/snakebridge) supplies generated Python and Rust bindings. [Sub](https://github.com/nshkrdotcom/sub) manages the native processes.
 
-Storage is isolated in snakepit_jobs. Installing Full does not install a job store.
+**Development status** — We are proving the execution and recovery contracts on Linux and Windows. The current source is for development and evaluation. The badges point to published packages and documentation from earlier releases.
 
-## Direct and Full source compositions
+## Start here
 
-| Project | Source dependencies | Role |
-|---|---|---|
-| `core/snakepit_core` | None | Pure execution contracts, values, identities, attempt transitions |
-| `core/snakepit_worker` | Core | Serial endpoints and direct execution |
-| `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
-| `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `core/snakepit_direct` | Core, Worker, Sub adapter, optional Managed | Direct executors and pinned endpoints |
-| `core/snakepit_managed` | Core + Worker | Recoverable lifecycle and systemd |
-| `extensions/snakepit_sub` | Worker + Sub, optional SubInd | Linked, local Independent and native agent custody |
-| `extensions/snakepit_jobs` | Core and Exqlite | Durable store |
-| `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Direct, Sub adapter, SubInd and Telemetry | Explicit supervision, local authority resolution and instrumentation |
-
-The root `mix.exs` contains Blitz and documentation tooling only. Native projects have independent compile and test entry points. Each library app retains its own package identity.
-
-## Public shape
-
-The host chooses the gRPC driver's bounded receive policy in its own config:
-
-```elixir
-import Config
-config :grpc, max_message_length: 8_388_603
-```
-
-Define the [host admission policy](guides/direct.md) over the approved deployment and current request. The host then starts its chosen topology.
-
-```elixir
-children = [
-  {Snakepit.Runtime,
-   authority_id: "analysis",
-   workers: [
-     [id: "python-a", binding: Snakepit.GRPC.Binding, catalog: catalog, admission_policy: policy,
-      binding_options: [endpoint: "python-a.example:7443", worker_id: "python-a",
-                        token_file: "/run/secrets/worker-token",
-                        tls: [cacertfile: "/etc/worker-ca.pem"]]]
-   ],
-   pools: []}
-]
-
-target = Snakepit.worker("python-a", authority_id: "analysis")
-```
-
-This is a **direct attached network worker**; no pool is started. Add more worker entries to manage several explicit endpoints. Add a pool with `workers: ["python-a", ...]` only when admission and selection are needed. The same Core request can target `Snakepit.pool("batch", authority_id: "analysis")`.
-
-Use SnakeBridge's runtime or generated bindings for Python operations. Snakepit's operation envelope is language-neutral. For local testing, gRPC has an explicitly named loopback-only insecure mode; network configuration requires authenticated TLS.
-
-`node: :local` is the initial default for the **Elixir execution authority**, not the Python host. The same target data can be handled by a future placement-aware executor; this composition rejects other placement selectors before dispatch. It does not start BEAM distribution implicitly.
-
-## Build and inspect
-
-Put the repositories beside each other as `snakepit/` and `snakebridge/` for native development. From this root:
+The [contract consumer](guides/contract_development.md) exercises admission, settlement and ownership without starting a foreign guest. With Elixir 1.20.5 built for OTP 29, OTP 29.1.2 and Hex, run these commands from the Snakepit root.
 
 ```sh
-mix setup
-mix ci
-mix docs
+cd integration/contracts
+mix deps.get --check-locked
+mix test --warnings-as-errors --seed 41
 ```
 
-`mix docs` fetches the composition project's dependencies before invoking ExDoc. Use `scripts/check.sh` for native gates. Read [composition and packaging](guides/composition_and_packaging.md) before interpreting those results; consumer verification of unpublished products needs the actual candidate artifacts.
+For the full path, keep `snakepit`, `snakebridge` and `sub` as sibling checkouts. Follow the [example prerequisites](https://github.com/nshkrdotcom/snakebridge/tree/main/examples#prerequisites) for uv, Cargo and the native toolchain. From the Snakepit root on Linux or WSL, run
 
-## Guides
+```sh
+../snakebridge/examples/run_all.sh
+```
 
-- [Explicit configuration](guides/configuration.md)
+On Windows, run `elixir.bat examples/run.exs` from SnakeBridge in the signed development session. The examples render Markdown through real Python and Rust libraries, first with one client and then with three independent clients. Each client owns a persistent guest.
 
-- [Architecture and source closures](guides/architecture.md)
-- [Direct, pooled, and custom execution](guides/execution.md)
-- [Supervision, ownership, and reclamation](guides/ownership.md)
-- [gRPC deployment](guides/grpc.md) and [exact channel contract](guides/grpc_protocol.md)
-- [Optional node, budgets, and trace identity](guides/distribution_and_tracing.md)
-- [Composition, canonical packages](guides/composition_and_packaging.md)
-- [Build and release commands](guides/build_and_release.md)
-- [Verification and implementation status](guides/verification.md)
+## The execution model
 
-The [shared Snakepit & SnakeBridge architecture specification](https://github.com/nshkrdotcom/docs/tree/main/snake-v2-architecture) contains the cross-repository architecture, diagrams, decisions, requirements, and implementation-phase plan.
+A request identifies an approved operation, its inputs and a budget. The application selects a target. One execution authority owns admission, dispatch and settlement for that attempt. The guest protocol and [Python](python) and [Rust](native) SDKs carry requests, typed values, raw bytes and terminal responses. Language-specific handlers live in SnakeBridge.
+
+The default [Direct path](guides/direct.md) gives each client one serial endpoint, one Sub session with a Port, one native guardian and one guest. The endpoint rejects contention before it can build a queue. Sub keeps control and cleanup available while a call is blocked. Full with pooling disabled uses the same path.
+
+| Outcome | What the caller can conclude |
+|---|---|
+| `:rejected` | The attempt did not dispatch. A busy lane is one possible reason. |
+| `:completed` | A matching terminal response arrived. Check for a foreign error before using the value. |
+| `:unknown` | Dispatch may have occurred. Repeating the operation could repeat an effect. |
+
+An outcome alone cannot prove process cleanup. Linked clients depend on their original VM. With **Independent custody**, Managed records the exact launch intent before process creation. A new controller can inspect and reclaim the original domain after loss. Recovery does not replay a call or revive a handle. An authenticated native agent can host the guest remotely while the controller keeps execution authority.
+
+## Scope and roadmap
+
+The [integration consumer](https://github.com/nshkrdotcom/snakebridge/tree/main/integration/contracts) exercises generated Python and typed Rust calls on native Windows and WSL Linux. Development checks cover linked and local Independent execution, remote custody in both directions, multiple clients, bounded I/O, controller loss and confirmed process-group or Windows Job cleanup.
+
+The [architecture](guides/architecture.md) separates capabilities so an application starts only the services it selects.
+
+| Component | Responsibility |
+|---|---|
+| Core and Worker | Define request and outcome contracts, enforce admission and own the live execution state. |
+| Direct and the Sub adapter | Bind a client to one endpoint and its selected process custody. |
+| Managed, Pool and Full | Compose lifecycle management, capacity, selection and host supervision. |
+| Transport extensions and Jobs | Provide separate boundaries for network execution and durable work. |
+
+The next goal is to extend the verified Direct behavior to pooled execution and remote execution authorities. Additional transports and durable jobs need separate evidence for authorization, overload, interruption and recovery. Remote native custody already works with the authority on the controller. Moving that authority is a separate design problem.
+
+See [execution boundaries](guides/execution_boundaries.md), [verification](guides/verification.md) and the [shared architecture](https://github.com/nshkrdotcom/docs/tree/main/snake-v2-architecture) for the guarantees and remaining work.
 
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.
-
-## Foundation refinement
-
-See [foundation boundaries](guides/foundations.md) for the coordinated architecture revision and explicit deferred profile boundaries. This revision is not a release or runtime qualification.
