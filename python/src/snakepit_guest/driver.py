@@ -1,0 +1,161 @@
+"""Serial inherited-stdio runner for a host-registered handler."""
+
+import secrets
+import struct
+import sys
+from . import decode, encode, require, FRAME
+
+
+def check_id(value, length=32):
+    require(
+        type(value) is str
+        and len(value) == length
+        and value != "0" * length
+        and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def validate_request(request):
+    require(
+        set(request)
+        == set(
+            "request_id attempt_id budget_ms scope requirements trace operation".split()
+        )
+    )
+    require(
+        request["requirements"] is None
+        and type(request["budget_ms"]) is int
+        and 0 < request["budget_ms"] <= 86400000
+    )
+    for key in ("request_id", "attempt_id"):
+        check_id(request[key])
+    trace = request["trace"]
+    require(
+        set(trace)
+        == set(
+            "trace_id span_id parent_span_id trace_flags tracestate metadata".split()
+        )
+    )
+    check_id(trace["trace_id"])
+    check_id(trace["span_id"], 16)
+    if trace["parent_span_id"] is not None:
+        check_id(trace["parent_span_id"], 16)
+    require(
+        trace["trace_flags"] == "00"
+        and trace["tracestate"] is None
+        and trace["metadata"]["type"] == "map"
+    )
+    require(set(request["operation"]) == {"name", "namespace", "ref", "payload"})
+
+
+def receive(source):
+    header = source.read(4)
+    require(len(header) == 4)
+    (size,) = struct.unpack(">I", header)
+    require(4 < size <= FRAME)
+    packet = decode(header + source.read(size), linked=True)
+    require(
+        set(packet) == {"protocol", "kind", "method", "body", "call_id"}
+        and packet["kind"] == "request"
+    )
+    check_id(packet["call_id"])
+    return packet
+
+
+def response(packet, body):
+    return encode(
+        dict(
+            protocol=2,
+            kind="reply",
+            status="ok",
+            method=packet["method"],
+            call_id=packet["call_id"],
+            body=body,
+        )
+    )
+
+
+def serve(handler):
+    source, sink = sys.stdin.buffer, sys.stdout.buffer
+    sys.stdout = sys.stderr
+    packet = receive(source)
+    hello = packet["body"]
+    require(
+        set(hello)
+        == set(
+            "client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities".split()
+        )
+    )
+    for k in ("authority_epoch", "domain_epoch", "client_id"):
+        check_id(hello[k])
+    require(
+        type(hello["worker_id"]) is str and 0 < len(hello["worker_id"].encode()) <= 128
+    )
+    release, digest = handler.describe()
+    require(
+        packet["method"] == "hello"
+        and hello["session_lifetime"] == "linked"
+        and hello["release_id"] == release
+        and hello["deployment_sha256"] == digest
+        and hello["max_frame_bytes"] == FRAME
+        and hello["required_capabilities"] == ["copied", "scoped_buffer", "serial"]
+    )
+    session = {k: hello[k] for k in ("worker_id", "authority_epoch", "domain_epoch")}
+    session.update(
+        session_id=secrets.token_hex(16), incarnation_id=secrets.token_hex(16)
+    )
+    sink.write(
+        response(
+            packet,
+            dict(
+                session,
+                session_lifetime="linked",
+                lease_ms=None,
+                release_id=release,
+                deployment_sha256=digest,
+                max_frame_bytes=FRAME,
+                capabilities=dict(
+                    type="map",
+                    value=[
+                        [k, dict(type="boolean", value=True)]
+                        for k in hello["required_capabilities"]
+                    ],
+                ),
+            ),
+        )
+    )
+    sink.flush()
+    try:
+        while True:
+            packet = receive(source)
+            body = packet["body"]
+            if packet["method"] == "close":
+                require(body == session)
+                sink.write(response(packet, dict(session, closing=True)))
+                sink.flush()
+                return
+            require(packet["method"] == "invoke")
+            request = body.pop("request")
+            require(body == session)
+            validate_request(request)
+            prepared = handler.prepare(request["operation"], request["scope"])
+            staged = handler.invoke(prepared, request["budget_ms"])
+            try:
+                result = {k: request[k] for k in ("trace", "request_id", "attempt_id")}
+                result.update(
+                    status="completed",
+                    worker=None,
+                    value=staged[0],
+                    error=staged[1],
+                    resource_safety="unassessed",
+                    result_validity="unchecked",
+                )
+                frame = response(packet, dict(session, outcome=result))
+                handler.commit(staged)
+            except BaseException:
+                handler.abort(staged)
+                raise
+            sink.write(frame)
+            sink.flush()
+    finally:
+        handler.close_all()

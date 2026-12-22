@@ -63,8 +63,11 @@ defmodule Snakepit.Worker.Direct do
   defp route(target, requirements, opts) do
     case Keyword.fetch(opts, :route) do
       {:ok, {^target, pid, fence}} when is_pid(pid) and node(pid) == node() ->
-        with {:ok, pinned} <- Requirements.with_approved_fences(requirements, [fence]) do
+        with true <- Process.alive?(pid), {:ok, pinned} <- Requirements.with_approved_fences(requirements, [fence]) do
           {:ok, pid, pinned}
+        else
+          false -> {:error, Error.new(:stale_target)}
+          error -> error
         end
 
       _ -> {:error, Error.new(:invalid_target)}

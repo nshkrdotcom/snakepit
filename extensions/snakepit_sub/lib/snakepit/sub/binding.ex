@@ -8,11 +8,29 @@ defmodule Snakepit.Sub.Binding do
   @enforce_keys [:owner, :ref]
   defstruct [:owner, :ref, pending: %{}]
 
+  def start(%{exe: exe, argv: argv, session: id}, at) do
+    Sub.spawn_async(exe, argv,
+      session_id: id,
+      owner: self(),
+      owner_death: :terminate,
+      containment: :group,
+      env_mode: :replace,
+      env: %{},
+      stdin: :pipe,
+      stdout: :capture,
+      stderr: :capture,
+      output: %{bytes: 524_288, overflow: :block, retention_ms: 10_000},
+      deadline: at
+    )
+  end
+
   def bind(handle) do
     with {:ok, ref} <- Sub.bind(handle), do: {:ok, %__MODULE__{owner: self(), ref: ref}}
   end
 
-  def submit(%__MODULE__{owner: owner, ref: ref, pending: pending} = state, command, at)
+  def submit(binding, command, at, trace \\ nil)
+
+  def submit(%__MODULE__{owner: owner, ref: ref, pending: pending} = state, command, at, trace)
       when owner == self() and not is_nil(ref) do
     lane = lane(command)
 
@@ -24,7 +42,7 @@ defmodule Snakepit.Sub.Binding do
         {:error, :busy}
 
       true ->
-        case Sub.submit(ref, command, deadline: at) do
+        case Sub.submit(ref, command, deadline: at, trace: trace) do
           {:ok, ticket} ->
             {:ok, %{state | pending: Map.put(pending, lane, {ticket, tag(command)})}}
 
@@ -38,7 +56,7 @@ defmodule Snakepit.Sub.Binding do
     end
   end
 
-  def submit(%__MODULE__{}, _, _), do: {:error, :unavailable}
+  def submit(%__MODULE__{}, _, _, _), do: {:error, :unavailable}
 
   def receive_reply(
         %__MODULE__{owner: owner, pending: pending} = state,

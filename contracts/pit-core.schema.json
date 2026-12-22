@@ -1,0 +1,1027 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pit Core portable wire types",
+  "description": "Serialized neutral execution metadata projection. Raw byte sections and semantic laws in 03d and contracts README. Not a qualified implementation.",
+  "$defs": {
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "null"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "integer"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "float"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 1048576
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "bytes"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 8388608
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1048576
+                }
+              },
+              "required": [
+                "offset",
+                "length"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "Raw byte section descriptor in serialized metadata only; codec validates contiguous canonical offset coverage and actual byte lengths. Runtime value is raw bytes."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "list"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Value"
+              },
+              "minItems": 0,
+              "maxItems": 10000
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/MapValue"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "handle"
+            },
+            "value": {
+              "$ref": "#/$defs/Handle"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "extension"
+            },
+            "namespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "value": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "type",
+            "namespace",
+            "name",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MapValue": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "map"
+        },
+        "value": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 1048576
+              },
+              {
+                "$ref": "#/$defs/Value"
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 0,
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "domain_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "domain_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "pool": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/MapValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "authority_id",
+        "authority_epoch",
+        "domain_id",
+        "domain_epoch",
+        "id",
+        "owner_id",
+        "generation",
+        "pool"
+      ],
+      "additionalProperties": false
+    },
+    "Handle": {
+      "type": "object",
+      "properties": {
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "domain_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "domain_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "scope_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "scope_generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "authority_id",
+        "authority_epoch",
+        "domain_id",
+        "domain_epoch",
+        "scope_id",
+        "scope_generation",
+        "owner_id",
+        "id",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "Trace": {
+      "type": "object",
+      "properties": {
+        "trace_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "span_id": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+        },
+        "parent_span_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 16,
+              "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace_flags": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^[0-9a-f]{2}$"
+        },
+        "tracestate": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "$ref": "#/$defs/MapValue"
+        }
+      },
+      "required": [
+        "trace_id",
+        "span_id",
+        "parent_span_id",
+        "trace_flags",
+        "tracestate",
+        "metadata"
+      ],
+      "additionalProperties": false
+    },
+    "OperationRef": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "interface_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "operation_id",
+        "interface_id"
+      ],
+      "additionalProperties": false
+    },
+    "Invocation": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/OperationRef"
+        },
+        "input": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "required": [
+        "ref",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    "Operation": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "ref": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/OperationRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "required": [
+        "namespace",
+        "name",
+        "ref",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "Requirements": {
+      "type": "object",
+      "properties": {
+        "isolation": {
+          "enum": [
+            null,
+            "external"
+          ]
+        },
+        "capabilities": {
+          "$ref": "#/$defs/MapValue"
+        },
+        "labels": {
+          "$ref": "#/$defs/MapValue"
+        },
+        "profile": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environment_claims": {
+          "$ref": "#/$defs/MapValue"
+        },
+        "approved_fences": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "authority_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "authority_epoch": {
+                        "type": "string",
+                        "minLength": 32,
+                        "maxLength": 32,
+                        "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+                      }
+                    },
+                    "required": [
+                      "authority_id",
+                      "authority_epoch"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "authority_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "authority_epoch": {
+                        "type": "string",
+                        "minLength": 32,
+                        "maxLength": 32,
+                        "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+                      },
+                      "worker_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "incarnation_id": {
+                        "type": "string",
+                        "minLength": 32,
+                        "maxLength": 32,
+                        "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+                      },
+                      "session_id": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "minLength": 32,
+                            "maxLength": 32,
+                            "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "authority_id",
+                      "authority_epoch",
+                      "worker_id",
+                      "incarnation_id",
+                      "session_id"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "minItems": 0,
+              "maxItems": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "isolation",
+        "capabilities",
+        "labels",
+        "profile",
+        "environment_claims",
+        "approved_fences"
+      ],
+      "additionalProperties": false
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "budget_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "operation": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Invocation"
+            },
+            {
+              "$ref": "#/$defs/Operation"
+            }
+          ]
+        },
+        "trace": {
+          "$ref": "#/$defs/Trace"
+        },
+        "scope": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Scope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requirements": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Requirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "request_id",
+        "attempt_id",
+        "budget_ms",
+        "operation",
+        "trace",
+        "scope",
+        "requirements"
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4096
+        },
+        "details": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "details"
+      ],
+      "additionalProperties": false
+    },
+    "Worker": {
+      "type": "object",
+      "properties": {
+        "worker_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "incarnation_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "worker_id",
+        "incarnation_id"
+      ],
+      "additionalProperties": false
+    },
+    "Outcome": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "rejected",
+            "completed",
+            "unknown"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "trace": {
+          "$ref": "#/$defs/Trace"
+        },
+        "value": {
+          "$ref": "#/$defs/Value"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worker": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Worker"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_validity": {
+          "enum": [
+            "unchecked",
+            "valid",
+            "invalid"
+          ]
+        },
+        "resource_safety": {
+          "enum": [
+            "unassessed",
+            "quarantine"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "request_id",
+        "attempt_id",
+        "trace",
+        "value",
+        "error",
+        "worker",
+        "result_validity",
+        "resource_safety"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "rejected",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/Error"
+              },
+              "value": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "null"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": false
+              },
+              "result_validity": {
+                "const": "unchecked"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "result_validity": {
+                "const": "invalid"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              },
+              "error": {
+                "$ref": "#/$defs/Error"
+              },
+              "value": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "null"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": false
+              },
+              "resource_safety": {
+                "const": "quarantine"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "result_validity": {
+                "const": "valid"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Target": {
+      "type": "object",
+      "properties": {
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "selector": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "authority_id",
+        "selector",
+        "node"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerSession": {
+      "type": "object",
+      "properties": {
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "fence": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "lease_ms": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 300000
+        }
+      },
+      "required": [
+        "authority_id",
+        "authority_epoch",
+        "owner_id",
+        "session_id",
+        "generation",
+        "fence",
+        "lease_ms"
+      ],
+      "additionalProperties": false
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_epoch": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "gap": {
+          "type": "boolean"
+        },
+        "eligibility": {
+          "$ref": "#/$defs/MapValue"
+        },
+        "stale_after_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300000
+        }
+      },
+      "required": [
+        "authority_id",
+        "authority_epoch",
+        "revision",
+        "gap",
+        "eligibility",
+        "stale_after_ms"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$ref": "#/$defs/Request"
+}

@@ -16,7 +16,7 @@ defmodule Snakepit.Worker.Instance do
   end
 
   def start_link({%Deployment{shape: :endpoint, driver: :owner} = plan, opts}) do
-    adapter = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
+    adapter = Keyword.get(opts, :owner)
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
       do: apply(adapter, :start_link, [plan, opts]),
       else: Error.deferred("sub_owner")
@@ -30,7 +30,7 @@ defmodule Snakepit.Worker.Instance do
 
   def pin(plan, pid, opts \\ [])
   def pin(%Deployment{shape: :endpoint, driver: :owner} = plan, pid, opts) do
-    owner = Keyword.get(opts, :owner, Snakepit.Sub.Owner)
+    owner = Keyword.get(opts, :owner)
     pin_endpoint(plan, owner.endpoint(pid))
   catch
     :exit, _ -> {:error, Error.new(:target_unavailable)}

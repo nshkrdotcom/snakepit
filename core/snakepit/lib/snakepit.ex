@@ -19,7 +19,7 @@ defmodule Snakepit do
     end
   end
 
-  @doc "Build a worker entry for Runtime using the same transport selection as Lite."
+  @doc "Build a worker entry for Runtime using the same transport selection as Direct."
   def transport(id, route, opts), do: Snakepit.Worker.Transport.endpoint(id, route, opts)
 
   def trace(opts \\ []) do

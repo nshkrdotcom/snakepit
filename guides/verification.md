@@ -1,30 +1,7 @@
-# Skeleton verification and evidence
+# Verification and evidence
 
-The delivered source trees establish the selected component boundaries and initial contract mechanisms. They are not production-release artifacts. The original RFC source was revised; Git history and generated build caches are not in the source ZIPs.
+Use the [contract consumer](contract_development.md) and the [shared qualification guide](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/initial-build.md). Keep evidence with source revisions, platform, executable and dependency digests, seed, actual configuration and observed limits.
 
-## Original RFC verification snapshot
+The neutral consumer covers execution laws without a guest. The Sub adapter consumer exercises real asynchronous custody. The shared PG2 corpus checks three codecs. The Bridge consumer runs generated Python and Rust against persistent external guests, including contention, failures, resource publication and process-group shutdown. Compare the pinned path with Full using pooling disabled. Never infer physical cleanup from a logical result.
 
-| Check | Result |
-|---|---|
-| Python semantic guest | 18 passed, including awaitable refusal, strict/ref/materialization, cursor value/frame failures and constrained service authorization |
-| Python wire, lease and live TCP gRPC | 11 passed, including two live TCP cases |
-| Python observer | 7 passed, including native method descriptor binding |
-| Python suite total | **36 passed, no skips** |
-
-| Shell syntax, ZIP integrity and source inspection | Checked separately |
-
-
-
-## Commands
-
-
-
-## Scope
-
-The implementation-phase plan contains feature migration, additional ergonomics and conditional profiles. In particular, no initial profile promises streaming push, callbacks, concurrent/free-threaded execution, embedded runtimes, zero-copy or distributed BEAM ownership. No best-effort process group is an owned lifecycle provider. Portable execution uses attachment.
-
-The local durable-job prototype was exercised separately with BEAM and guest termination, result-write failure, and restart from a persistent VM disk. These observations inform the storage decision.
-
-## Foundation revision status
-
-The [D-17–D-26 refinement](foundations.md) is architecture and skeleton work only. No builds, tests, native toolchains, real transport, recovery or consumer qualification were run. The new profile/recipe/transfer shapes are not implemented capabilities. Generated Python export-table deployment and referenced receiver calls are blocked; contract-bound durable work is refused. Future gates require actual evidence; no positive claim is inferred from static checks.
+These source checks cover local linked execution on Linux. Native Windows, independently recoverable custody, authenticated remote profiles, durable job execution and installed release packages each require separate evidence.

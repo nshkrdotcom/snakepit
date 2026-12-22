@@ -28,6 +28,7 @@ defmodule Snakepit.Core.Value do
           | Bytes.t()
           | Extension.t()
           | Handle.t()
+  @integer_limit Integer.pow(10, 4096)
   @defaults [max_depth: 32, max_items: 10_000, max_bytes: 1_048_576]
 
   def validate(value, opts \\ []) do
@@ -68,7 +69,7 @@ defmodule Snakepit.Core.Value do
 
   defp walk(value, depth, state, limits) when is_integer(value) do
     # Bound the work before conversion; sign is part of the 4096 byte limit.
-    if abs(value) < Integer.pow(10, 4096) do
+    if abs(value) < @integer_limit do
       digits = byte_size(Integer.to_string(value))
 
       if digits <= 4096,

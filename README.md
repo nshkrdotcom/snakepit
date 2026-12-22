@@ -5,11 +5,11 @@
 
 # Snakepit
 
-**[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Lite continuity.
+**[Foundation freeze and contract targets](guides/foundations.md)** · Concurrent sessions, local approval, custody isolation and Direct continuity.
 
 [Execution boundaries and ownership](guides/execution_boundaries.md) · RFC 002 design constraints
 
-Start with [Snakepit Lite](guides/direct.md). The Full root retains registry routing, pools, recoverable custody and durable jobs.
+Start with [Snakepit Direct](guides/direct.md). The Full root retains registry routing, pools, recoverable custody.
 Start with the [contract consumer and onboarding guide](guides/contract_development.md).
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
@@ -17,19 +17,11 @@ Start with the [contract consumer and onboarding guide](guides/contract_developm
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Elixir](https://img.shields.io/badge/Elixir-1.18%2B-purple.svg)](https://elixir-lang.org)
 
-Snakepit executes portable operations in Elixir. Supply an invoke-only backend, attach a service, manage workers or select a pool. The initial communication binding is gRPC and supports local and networked guests. Python's calling conventions and guest implementation live in SnakeBridge.
+Snakepit owns execution and the Python and Rust wire SDKs. The [linked client](guides/direct.md) uses local inherited stdio through Sub. SnakeBridge supplies generated bindings and language handlers. Other custody and transport profiles have separate acceptance gates.
 
-This repository is an architectural skeleton. It contains real types, reducers, endpoint/pool orchestration, gRPC code, and executable contract tests. It is not a claim of production qualification. See [verification](guides/verification.md) for the exact implementation and execution status.
+Storage is isolated in snakepit_jobs. Installing Full does not install a job store.
 
-## Single-host durable jobs (prototype)
-
-SQLite and direct guest writes are under architecture review. The release requirement is durable acceptance and recovery without silent replay.
-
-`Snakepit.Jobs.open/1` selects a private directory on persistent storage. Use `Snakepit.submit/5` with a stable submission key, a host-approved workload release ID, a copied-value operation and a finite budget. If the acceptance reply is lost, recover the retained ID with `Snakepit.Jobs.lookup(store, submission_key)`. Save the returned ID for `Snakepit.status/2`, `Snakepit.result/2` and `Snakepit.cancel/2`. The serial worker commits its own result while the submitting application is offline. Seven-day-old terminal rows become eligible for explicit pruning. SnakeBridge provides the shipped Python worker and its launch instructions.
-
-See [direct execution](guides/direct.md) for the pool-free executor and optional Sub source extension.
-
-## Lite and Full source compositions
+## Direct and Full source compositions
 
 | Project | Source dependencies | Role |
 |---|---|---|
@@ -37,10 +29,11 @@ See [direct execution](guides/direct.md) for the pool-free executor and optional
 | `core/snakepit_worker` | Core | Serial endpoints and direct execution |
 | `extensions/snakepit_grpc` | Core; gRPC libraries | Authenticated transport and leased session protocol |
 | `core/snakepit_pool` | Core | Optional bounded admission, selection, and scope routing |
-| `core/snakepit_lite` | Core, optional Worker | Direct executors and pinned endpoints |
+| `core/snakepit_direct` | Core, Worker, Sub adapter, optional Managed | Direct executors and pinned endpoints |
 | `core/snakepit_managed` | Core + Worker | Recoverable lifecycle and systemd |
-| `extensions/snakepit_sub` | Worker + Sub | Optional local custody |
-| `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Telemetry, SQLite | Explicit supervision, local authority resolution and instrumentation |
+| `extensions/snakepit_sub` | Worker + Sub | Local custody |
+| `extensions/snakepit_jobs` | Core and Exqlite | Durable store |
+| `core/snakepit` | Core, Worker, Managed, Pool, gRPC, Direct, Sub adapter, SubInd and Telemetry | Explicit supervision, local authority resolution and instrumentation |
 
 The root `mix.exs` contains Blitz and documentation tooling only. Native projects have independent compile and test entry points. Each library app retains its own package identity.
 
@@ -110,4 +103,4 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ## Foundation refinement
 
-See [D-17–D-26 skeleton boundaries](guides/foundations.md) for the coordinated architecture revision and explicit deferred profile boundaries. This revision is not a release or runtime qualification.
+See [foundation boundaries](guides/foundations.md) for the coordinated architecture revision and explicit deferred profile boundaries. This revision is not a release or runtime qualification.

@@ -2,7 +2,7 @@
 
 See the coordinated [architecture docset](https://github.com/nshkrdotcom/docs/tree/main/snake-v2-architecture), `20261219/foundations.md`. The code here remains a greenfield skeleton; no release qualification follows from these shapes.
 
-| Area | Current skeleton | Deferred |
+| Area | Source contract | Deferred |
 |---|---|---|
 | Operation identity | `Core.OperationRef`, `Invocation.ref`; no second contract in Requirements; exact pair membership | Backend-specific dispatch proof for additional profiles |
 | Admission | `Admission.check(request, authority, access, evidence, grant)` compares exact request; Endpoint `admission_mode` and actual-request policy | Authenticated new backend qualification |
@@ -35,9 +35,10 @@ The [cross-repository contracts](https://github.com/nshkrdotcom/docs/blob/main/s
 | Boundary | Owner and contract |
 |---|---|
 | Direct operations | `Executor.invoke/3` stays minimal. One-shot, embedded and external backends can keep native mechanisms. |
-| Serial | `Core.Service`, `Core.Binding`, `Worker.Endpoint`, the task-based Pool shell and `snakepit_channel.proto` model bounded serial operation. |
+| Linked | Worker.Linked owns the admission and publication lane. The endpoint keeps its bound Sub state and passes PG2 through stdio. |
+| Attached serial | `Core.Service`, `Core.Binding`, `Worker.Endpoint`, the task-based Pool shell and `snakepit_channel.proto` model bounded serial operation. |
 | Concurrent | `Core.Session.Service` and `Core.Session.Binding` carry asynchronous commands. `Worker.SessionEndpoint` and `Pool.Session` track independent exchanges. `snakepit_session.proto` defines the gRPC mapping. Driver, reducer and generated stubs are pending. |
-| Admission | After verified installation a dedicated VM-bound Sub Direct Lite guest can use `Admission.local/4` for unscoped generated copied calls. No caller-supplied approval. Recheck fence, exact definition, constraints and settlement. Shared, attached, delegated and scoped work needs host authorization. |
+| Admission | After verified installation a dedicated VM-bound Sub Direct guest can use `Admission.local/4` for unscoped generated copied calls. No caller-supplied approval. Recheck fence, exact definition, constraints and settlement. Shared, attached, delegated and scoped work needs host authorization. |
 | Policy | Serial snapshot callbacks are bounded pure functions. Dynamic lookups use `Admission.Policy` outside serialized control, rechecking the pending decision, owner, fence, deadline and reservation before dispatch. |
 | Continuity | `session_profile: :serial` and `continuity: :pinned` are defaults. `:multiplex` and `:stateless` select independent deferred worker capabilities. Resolve and pin only fresh attempts after authenticated readiness. No replay or resource migration. |
 | Custody | Quarantine unresolved slots or the entire ambiguous store. Preserve markers and the independent inventory. Unrelated workers remain available. |

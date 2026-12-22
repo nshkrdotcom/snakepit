@@ -1,0 +1,539 @@
+{
+  "description": "Architecture fixtures, exact encoded bytes. Each is a single frame with EOF after its bytes; stream carriers may contain multiple complete frames. Context cases require binding-state validation in addition to successful decode. Structural validation is not runtime conformance.",
+  "frame_cap": 8388608,
+  "metadata_cap": 1048576,
+  "vectors": [
+    {
+      "name": "null",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000130000000f7b2274797065223a226e756c6c227d",
+      "expected": "accept",
+      "metadata": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "raw_binary",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000037000000307b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a332c226f6666736574223a307d7d00ff80",
+      "expected": "accept",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 0,
+          "length": 3
+        }
+      },
+      "raw_tail_hex": "00ff80"
+    },
+    {
+      "name": "empty_binary",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000034000000307b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a302c226f6666736574223a307d7d",
+      "expected": "accept",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 0,
+          "length": 0
+        }
+      }
+    },
+    {
+      "name": "multiple_slices_and_empty",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000b5000000ac7b2274797065223a226c697374222c2276616c7565223a5b7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a322c226f6666736574223a307d7d2c7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a302c226f6666736574223a327d7d2c7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a332c226f6666736574223a327d7d5d7d616200ff7a",
+      "expected": "accept",
+      "metadata": {
+        "type": "list",
+        "value": [
+          {
+            "type": "bytes",
+            "value": {
+              "offset": 0,
+              "length": 2
+            }
+          },
+          {
+            "type": "bytes",
+            "value": {
+              "offset": 2,
+              "length": 0
+            }
+          },
+          {
+            "type": "bytes",
+            "value": {
+              "offset": 2,
+              "length": 3
+            }
+          }
+        ]
+      },
+      "raw_tail_hex": "616200ff7a"
+    },
+    {
+      "name": "utf8_string",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000025000000217b2274797065223a22737472696e67222c2276616c7565223a22636166c3a9227d",
+      "expected": "accept",
+      "metadata": {
+        "type": "string",
+        "value": "café"
+      }
+    },
+    {
+      "name": "ordered_map",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "0000008d000000867b2274797065223a226d6170222c2276616c7565223a5b5b2261222c7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a312c226f6666736574223a307d7d5d2c5b227a222c7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a322c226f6666736574223a317d7d5d5d7d616263",
+      "expected": "accept",
+      "metadata": {
+        "type": "map",
+        "value": [
+          [
+            "a",
+            {
+              "type": "bytes",
+              "value": {
+                "offset": 0,
+                "length": 1
+              }
+            }
+          ],
+          [
+            "z",
+            {
+              "type": "bytes",
+              "value": {
+                "offset": 1,
+                "length": 2
+              }
+            }
+          ]
+        ]
+      },
+      "raw_tail_hex": "616263"
+    },
+    {
+      "name": "gap",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000037000000307b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a322c226f6666736574223a317d7d616263",
+      "expected": "reject",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 1,
+          "length": 2
+        }
+      },
+      "raw_tail_hex": "616263",
+      "reason": "non-contiguous start offset"
+    },
+    {
+      "name": "overlap",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000820000007b7b2274797065223a226c697374222c2276616c7565223a5b7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a322c226f6666736574223a307d7d2c7b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a322c226f6666736574223a317d7d5d7d616263",
+      "expected": "reject",
+      "metadata": {
+        "type": "list",
+        "value": [
+          {
+            "type": "bytes",
+            "value": {
+              "offset": 0,
+              "length": 2
+            }
+          },
+          {
+            "type": "bytes",
+            "value": {
+              "offset": 1,
+              "length": 2
+            }
+          }
+        ]
+      },
+      "raw_tail_hex": "616263",
+      "reason": "second region overlaps first"
+    },
+    {
+      "name": "missing_raw_bytes",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000037000000307b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a342c226f6666736574223a307d7d616263",
+      "expected": "reject",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 0,
+          "length": 4
+        }
+      },
+      "raw_tail_hex": "616263",
+      "reason": "descriptor exceeds actual tail"
+    },
+    {
+      "name": "unreferenced_tail",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000036000000307b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a312c226f6666736574223a307d7d6162",
+      "expected": "reject",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 0,
+          "length": 1
+        }
+      },
+      "raw_tail_hex": "6162",
+      "reason": "trailing bytes not covered"
+    },
+    {
+      "name": "no_descriptor_tail",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000140000000f7b2274797065223a226e756c6c227d78",
+      "expected": "reject",
+      "metadata": {
+        "type": "null"
+      },
+      "raw_tail_hex": "78",
+      "reason": "tail not covered"
+    },
+    {
+      "name": "negative_offset",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000036000000317b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a312c226f6666736574223a2d317d7d78",
+      "expected": "reject",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": -1,
+          "length": 1
+        }
+      },
+      "raw_tail_hex": "78",
+      "reason": "descriptor shape invalid"
+    },
+    {
+      "name": "scalar_exceeds_cap",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "0000003a000000367b2274797065223a226279746573222c2276616c7565223a7b226c656e677468223a313034383537372c226f6666736574223a307d7d",
+      "expected": "reject",
+      "metadata": {
+        "type": "bytes",
+        "value": {
+          "offset": 0,
+          "length": 1048577
+        }
+      },
+      "reason": "byte scalar cap exceeded"
+    },
+    {
+      "name": "truncated_prefix",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000",
+      "expected": "reject",
+      "reason": "EOF before complete length prefix"
+    },
+    {
+      "name": "truncated_metadata",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000009000000057b7d",
+      "expected": "reject",
+      "reason": "EOF before complete frame"
+    },
+    {
+      "name": "metadata_larger_than_body",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "00000006000000037b7d",
+      "expected": "reject",
+      "reason": "invalid length relationship"
+    },
+    {
+      "name": "invalid_utf8",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "0000000d000000097b2278223a22ff227d",
+      "expected": "reject",
+      "reason": "invalid UTF-8"
+    },
+    {
+      "name": "duplicate_key",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "000000210000001d7b2274797065223a226e756c6c222c2274797065223a226e756c6c227d",
+      "expected": "reject",
+      "reason": "duplicate JSON object key"
+    },
+    {
+      "name": "oversized_length",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "0080000000000002",
+      "expected": "reject",
+      "reason": "frame exceeds cap, reject before allocation"
+    },
+    {
+      "name": "oversized_metadata_length",
+      "schema": "pit-core.schema.json#/$defs/Value",
+      "frame_hex": "0010000500100001",
+      "expected": "reject",
+      "reason": "metadata cap exceeded, reject before allocation"
+    },
+    {
+      "name": "linked_hello_request",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001fa000001f67b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c2273657373696f6e5f74746c5f6d73223a6e756c6c2c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a327d",
+      "expected": "accept",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": null,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "linked"
+        }
+      },
+      "context": {
+        "qualified_linked_custody": true,
+        "authenticated": true
+      }
+    },
+    {
+      "name": "linked_hello_success",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000002430000023f7b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c226361706162696c6974696573223a7b2274797065223a226d6170222c2276616c7565223a5b5d7d2c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c22696e6361726e6174696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303035222c226c656173655f6d73223a6e756c6c2c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2273657373696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303036222c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a227265706c79222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a322c22737461747573223a226f6b227d",
+      "expected": "accept",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "reply",
+        "status": "ok",
+        "body": {
+          "worker_id": "fixture-worker",
+          "incarnation_id": "00000000000000000000000000000005",
+          "session_id": "00000000000000000000000000000006",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "lease_ms": null,
+          "max_frame_bytes": 8388608,
+          "capabilities": {
+            "type": "map",
+            "value": []
+          },
+          "session_lifetime": "linked"
+        }
+      },
+      "context": {
+        "matching_request": "linked_hello_request",
+        "authenticated": true
+      }
+    },
+    {
+      "name": "lease_hello_request",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001fa000001f67b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c65617365222c2273657373696f6e5f74746c5f6d73223a33303030302c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a327d",
+      "expected": "accept",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": 30000,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "lease"
+        }
+      },
+      "context": {
+        "qualified_linked_custody": false,
+        "authenticated": true
+      }
+    },
+    {
+      "name": "lease_hello_success",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000002430000023f7b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c226361706162696c6974696573223a7b2274797065223a226d6170222c2276616c7565223a5b5d7d2c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c22696e6361726e6174696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303035222c226c656173655f6d73223a33303030302c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2273657373696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303036222c2273657373696f6e5f6c69666574696d65223a226c65617365222c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a227265706c79222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a322c22737461747573223a226f6b227d",
+      "expected": "accept",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "reply",
+        "status": "ok",
+        "body": {
+          "worker_id": "fixture-worker",
+          "incarnation_id": "00000000000000000000000000000005",
+          "session_id": "00000000000000000000000000000006",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "lease_ms": 30000,
+          "max_frame_bytes": 8388608,
+          "capabilities": {
+            "type": "map",
+            "value": []
+          },
+          "session_lifetime": "lease"
+        }
+      },
+      "context": {
+        "matching_request": "lease_hello_request",
+        "authenticated": true
+      }
+    },
+    {
+      "name": "linked_with_ttl",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001fb000001f77b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c2273657373696f6e5f74746c5f6d73223a33303030302c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a327d",
+      "expected": "reject",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": 30000,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "linked"
+        }
+      },
+      "reason": "linked requires null TTL"
+    },
+    {
+      "name": "lease_with_null_ttl",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001f9000001f57b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c65617365222c2273657373696f6e5f74746c5f6d73223a6e756c6c2c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a327d",
+      "expected": "reject",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": null,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "lease"
+        }
+      },
+      "reason": "lease requires positive bounded TTL"
+    },
+    {
+      "name": "wrong_protocol",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001fa000001f67b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c2273657373696f6e5f74746c5f6d73223a6e756c6c2c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a317d",
+      "expected": "reject",
+      "metadata": {
+        "protocol": 1,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": null,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "linked"
+        }
+      },
+      "reason": "unsupported protocol"
+    },
+    {
+      "name": "linked_without_local_witness",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000001fa000001f67b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303033222c22636c69656e745f6964223a223030303030303030303030303030303030303030303030303030303030303032222c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2272657175697265645f6361706162696c6974696573223a5b5d2c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c2273657373696f6e5f74746c5f6d73223a6e756c6c2c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a2272657175657374222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a327d",
+      "expected": "reject_context",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "request",
+        "body": {
+          "client_id": "00000000000000000000000000000002",
+          "worker_id": "fixture-worker",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "authority_epoch": "00000000000000000000000000000003",
+          "domain_epoch": "00000000000000000000000000000004",
+          "session_ttl_ms": null,
+          "max_frame_bytes": 8388608,
+          "required_capabilities": [],
+          "session_lifetime": "linked"
+        }
+      },
+      "reason": "linked is valid structure but no qualified local inherited stdio and VM-linked witness",
+      "context": {
+        "qualified_linked_custody": false,
+        "authenticated": true
+      }
+    },
+    {
+      "name": "stale_or_mismatched_epoch",
+      "schema": "pit-guest.schema.json",
+      "frame_hex": "000002430000023f7b22626f6479223a7b22617574686f726974795f65706f6368223a223030303030303030303030303030303030303030303030303030303030303037222c226361706162696c6974696573223a7b2274797065223a226d6170222c2276616c7565223a5b5d7d2c226465706c6f796d656e745f736861323536223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c22646f6d61696e5f65706f6368223a223030303030303030303030303030303030303030303030303030303030303034222c22696e6361726e6174696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303035222c226c656173655f6d73223a6e756c6c2c226d61785f6672616d655f6279746573223a383338383630382c2272656c656173655f6964223a22666978747572652d72656c65617365222c2273657373696f6e5f6964223a223030303030303030303030303030303030303030303030303030303030303036222c2273657373696f6e5f6c69666574696d65223a226c696e6b6564222c22776f726b65725f6964223a22666978747572652d776f726b6572227d2c2263616c6c5f6964223a223030303030303030303030303030303030303030303030303030303030303031222c226b696e64223a227265706c79222c226d6574686f64223a2268656c6c6f222c2270726f746f636f6c223a322c22737461747573223a226f6b227d",
+      "expected": "reject_context",
+      "metadata": {
+        "protocol": 2,
+        "call_id": "00000000000000000000000000000001",
+        "method": "hello",
+        "kind": "reply",
+        "status": "ok",
+        "body": {
+          "worker_id": "fixture-worker",
+          "incarnation_id": "00000000000000000000000000000005",
+          "session_id": "00000000000000000000000000000006",
+          "authority_epoch": "00000000000000000000000000000007",
+          "domain_epoch": "00000000000000000000000000000004",
+          "release_id": "fixture-release",
+          "deployment_sha256": "abababababababababababababababababababababababababababababababab",
+          "lease_ms": null,
+          "max_frame_bytes": 8388608,
+          "capabilities": {
+            "type": "map",
+            "value": []
+          },
+          "session_lifetime": "linked"
+        }
+      },
+      "reason": "structurally valid reply disagrees with bound request authority epoch",
+      "context": {
+        "matching_request": "linked_hello_request",
+        "authenticated": true
+      }
+    }
+  ]
+}

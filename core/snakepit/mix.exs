@@ -9,6 +9,9 @@ defmodule Snakepit.MixProject do
        {:snakepit_worker, path: "../snakepit_worker"},
        {:snakepit_grpc, path: "../../extensions/snakepit_grpc"},
        {:snakepit_pool, path: "../snakepit_pool"},
+       {:snakepit_direct, path: "../snakepit_direct"},
+       {:snakepit_sub, path: "../../extensions/snakepit_sub"},
+       {:sub_ind, path: "../../../sub/apps/sub_ind"},
        {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
      ],
      docs: [

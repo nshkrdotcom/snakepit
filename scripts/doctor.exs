@@ -42,7 +42,7 @@ defmodule ContractDoctor do
     path
   end
   defp executable(name), do: System.find_executable(name) || fail("missing #{name}")
-  defp command(tool, args, cwd, env \\ []) do
+  defp command(tool, args, cwd, env) do
     path = if Path.type(tool) == :absolute, do: file(tool), else: executable(tool)
     case System.cmd(path, args, cd: cwd, env: env, stderr_to_stdout: true) do
       {output, 0} -> output

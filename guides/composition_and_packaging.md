@@ -1,6 +1,6 @@
 # Composition and canonical ownership
 
-Lite selects Core with Worker optional. Full selects Core, Worker, Managed, Pool and gRPC. Sub is an independent extension selected by the host.
+Direct selects Core, Worker and the Sub adapter. Managed is optional. Full adds Managed, Pool, gRPC, SubInd and telemetry. Jobs owns storage separately.
 
 | Library apps and future package names |
 |---|
@@ -10,13 +10,14 @@ Lite selects Core with Worker optional. Full selects Core, Worker, Managed, Pool
 | `snakepit_managed` |
 | `snakepit_grpc` |
 | `snakepit_sub` |
-| `snakepit_lite` |
+| `snakepit_direct` |
 | `snakepit` |
+| `snakepit_jobs` |
 
 Keep one package per library app in this graph. Sibling path dependencies
 remain source-only. Publication must preserve each edge, optional flag and
 private asset owner when resolving versioned packages. Never flatten Full
-or redirect a Lite or Core edge to Full. Blitz remains workspace tooling.
+or redirect a Direct or Core edge to Full. Blitz remains workspace tooling.
 The four-root consumer is in SnakeBridge. Release assembly is deferred.
 
 ## Host topology is explicit

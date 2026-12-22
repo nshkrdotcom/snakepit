@@ -4,7 +4,7 @@ defmodule Snakepit.Contracts.MixProject do
     [app: :snakepit_contracts, version: "0.1.0", elixir: "~> 1.20",
      deps: [
        {:snakepit_worker, path: "../../core/snakepit_worker"},
-       {:snakepit_lite, path: "../../core/snakepit_lite"},
+       {:snakepit_core, path: "../../core/snakepit_core"},
        {:stream_data, "1.4.0", only: :test}
      ]]
   end

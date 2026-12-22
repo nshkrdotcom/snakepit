@@ -7,3 +7,9 @@ __pycache__/
 *.pyc
 .venv/
 verification-runs/
+
+/native/target/
+
+/python/build/
+*.egg-info/
+/integration/contracts/tmp/

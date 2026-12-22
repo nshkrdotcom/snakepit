@@ -10,7 +10,7 @@ defmodule Snakepit.Core.ExecutionProfile do
     @enforce_keys [:owner, :domain, :affinity, :scheduler, :max_in_flight,
                    :max_pending_bytes, :native_threads, :reentrancy, :on_cancel]
     defstruct @enforce_keys
-    # Defaults for an external Lite worker are one active call, no waiting
+    # Defaults for an external Direct worker are one active call, no waiting
     # callers and no nested entry. Blocking work needs a separate owning lane.
   end
   defmodule Reservation do

@@ -32,6 +32,6 @@ Use SnakeBridge's `scripts/check_consumer.sh` for the mixed sibling graph.
 Before publishing, resolve the same four roots from a signed isolated registry
 with `scripts/check_hex_consumer.sh URL PUBLIC_KEY ARCHIVE_DIRECTORY`. Require
 one owner per module and asset, matching archive bytes and a detached consumer
-without source paths. Check Lite alone separately for accidental Full edges.
+without source paths. Check Direct alone separately for accidental Full edges.
 These are pending gates. No Hex producer or publication is enabled here.
 

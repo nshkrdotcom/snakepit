@@ -1,10 +1,12 @@
 # Architecture and dependency boundaries
 
-## Four architectures
+## Execution and composition
 
 **Logical architecture.** Core expresses the meaning of requests, outcomes, values and live references. An executor resolves a caller's target. An invoke-only backend needs no resident state. A persistent worker endpoint owns its execution state. A pool adds optional admission and selection. A binding communicates with the guest. Lifecycle authority creates and reclaims an external workload. These are separate responsibilities even when one package ships all of them.
 
-**Source architecture.** `snakepit_core` has no dependencies. Worker and Pool depend only on Core. gRPC depends on Core and transport libraries. The composition app depends on all four. There is no Worker→gRPC, Pool→Worker, Pit→Bridge, or Core→effect-shell edge. Tests exercise those seams through Core behaviours. No `Code.ensure_loaded?` probe selects a hidden alternate architecture.
+**Source architecture.** `snakepit_core` has no dependencies. Worker and Pool depend only on Core. gRPC depends on Core and transport libraries. Direct selects Worker and the Sub adapter. Full adds Managed, Pool, gRPC and independent custody. Jobs owns storage separately. There is no Worker→gRPC, Pool→Worker, Pit→Bridge, or Core→effect-shell edge. Tests exercise those seams through Core behaviours. No `Code.ensure_loaded?` probe selects a hidden alternate architecture.
+
+**Linked runtime.** Direct and Full with pooling disabled use one Worker.Linked per client. It owns the invocation, publication and binding state. One Sub Session owns the Port. The guardian and guest are external. No dispatch task or private supervisor is necessary.
 
 **Full service runtime.** The host explicitly adds `Snakepit.Runtime`. It owns the local Registry and a supervisor of independently configured endpoints/pools. An endpoint has a private dispatch task supervisor. The gRPC session owns transport renewal and the channel. Each pool has a coordinator and a private task supervisor. An owned endpoint additionally has a custodian/restart pair. Pure modules and Mix projects do not imply processes.
 
@@ -30,7 +32,7 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 |---|---|---|
 | Copied calls | Core and a host executor | `snakepit_core` |
 | Persistent endpoints | Worker with an explicit binding | `snakepit_worker` plus the binding |
-| Lite | Direct acquisition | `snakepit_lite` and selected extensions |
+| Direct | Direct acquisition | `snakepit_direct` and selected extensions |
 | Full | Supervision and optional pools | `snakepit` and its declared dependencies |
 
 

@@ -173,7 +173,7 @@ defmodule Snakepit.Config do
       do: raise(ArgumentError, "owned intent identities must be unique across the topology")
     Enum.each(workers, fn worker ->
       if worker[:admission_policy] == :local_catalog,
-        do: raise(ArgumentError, "local approval is reserved for dedicated Sub Direct Lite")
+        do: raise(ArgumentError, "local approval is reserved for dedicated Sub Direct Direct")
       endpoint = worker |> Keyword.delete(:lifecycle) |> Keyword.put(:authority_id, authority)
       unless Snakepit.Worker.Endpoint.validate_options(endpoint) == :ok,
         do: raise(ArgumentError, "invalid worker configuration")
