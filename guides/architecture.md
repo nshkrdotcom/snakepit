@@ -4,11 +4,11 @@
 
 **Logical architecture.** Core expresses the meaning of requests, outcomes, values and live references. An executor resolves a caller's target. An invoke-only backend needs no resident state. A persistent worker endpoint owns its execution state. A pool adds optional admission and selection. A binding communicates with the guest. Lifecycle authority creates and reclaims an external workload. These are separate responsibilities even when one package ships all of them.
 
-**Source architecture.** `snakepit_core` has no dependencies. Worker and Pool depend only on Core. gRPC depends on Core and transport libraries. Direct selects Worker and the Sub adapter. Full adds Managed, Pool, gRPC and independent custody. Jobs owns storage separately. There is no Worker→gRPC, Pool→Worker, Pit→Bridge, or Core→effect-shell edge. Tests exercise those seams through Core behaviours. No `Code.ensure_loaded?` probe selects a hidden alternate architecture.
+The [package graph](composition_and_packaging.md) has two independent choices. Select custody with one or both Sub adapters. Select scheduling by using a pinned worker or supplying members to Pool. The worker and pool depend only on Core. Each adapter depends on the worker, Core, SubCore and its selected product. gRPC declares the worker transport contract and its own external libraries. Jobs owns optional storage. Pit never depends on Bridge.
 
-**Linked runtime.** Direct and Full with pooling disabled use one Worker.Stdio per client. It owns the invocation, publication and binding state. One Sub Session owns the Port. The guardian and guest are external. No dispatch task or private supervisor is necessary.
+**Serial guest execution.** The host supplies a provider and an approved profile. Worker.Stdio owns dispatch, publication, grants and cleanup. Under VM-bound custody each client has one worker and one Sub session with one Port. Under Independent custody the session isolates blocking I/O and supports a local or authenticated agent route. Both routes use the same PG2 guest. The scheduler obtains a one-shot reservation on the same gate as a pinned call. It adds one coordinator and no per-call task.
 
-**Full service runtime.** The host explicitly adds `Snakepit.Runtime`. It owns the local Registry and a supervisor of independently configured endpoints/pools. An endpoint has a private dispatch task supervisor. The gRPC session owns transport renewal and the channel. Each pool has a coordinator and a private task supervisor. An owned endpoint additionally has a custodian/restart pair. Pure modules and Mix projects do not imply processes.
+**Attached services.** Add snakepit_runtime for named local authority resolution and managed endpoints. The host supervises the Runtime. An attached endpoint has its own dispatch supervisor. Its binding owns communication. A gRPC session owns its channel and transport renewal. The attached profile does not grant process ownership. The host must supply lifecycle authority explicitly.
 
 **Deployment architecture.** The first product places the Elixir authority on one BEAM node. Guests can be local or remote. They may be launched through a qualified lifecycle provider or attached under another operator's authority. Future caller-only, worker-host, or multi-owner deployments choose another composition from the same source contracts; this repository does not implement membership, consensus, or a cluster scheduler.
 
@@ -28,12 +28,12 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 
 ## Source and product closures
 
-| Role | Native source closure | Initial published closure |
+| Role | Native source closure | Selected packages |
 |---|---|---|
 | Copied calls | Core and a host executor | `snakepit_core` |
 | Persistent endpoints | Worker with an explicit binding | `snakepit` plus the binding |
 | Direct | Direct acquisition | `snakepit` and selected extensions |
-| Full | Supervision and optional pools | `snakepit` and its declared dependencies |
+| Full | Supervision and optional pools | `snakepit_runtime`, the selected binding and optional `snakepit_pool` |
 
 
 ## Pure core means deterministic ownership-free code
