@@ -39,11 +39,11 @@ defmodule Snakepit.Jobs do
   BEGIN SELECT RAISE(ABORT,'illegal job transition'); END;
   """
 
-  @doc "Initialize or reopen a trusted, existing, mode-0700 directory on a local filesystem."
+  @doc "Initialize or reopen a trusted, existing, owner-private directory on a local filesystem."
   def open(directory) when is_binary(directory) do
     with true <- Path.type(directory) == :absolute,
          {:ok, %{type: :directory, mode: mode}} <- File.lstat(directory),
-         true <- Bitwise.band(mode, 0o077) == 0 do
+         true <- private?(directory, mode) do
       store = %__MODULE__{directory: directory}
 
       with :ok <- connection(store, [:readwrite, :create], &initialize/1),
@@ -51,6 +51,33 @@ defmodule Snakepit.Jobs do
     else
       _ -> {:error, :private_directory_required}
     end
+  end
+
+  if match?({:win32, _}, :os.type()) do
+    # Reject inherited access and junctions. The caller supplies a trusted local
+    # parent. Query ACLs only at open, without embedding a path in source text.
+    defp private?(directory, _) do
+      script = """
+      $ErrorActionPreference = 'Stop'
+      $dir = Get-Item -Force -LiteralPath $env:SNAKEPIT_STORE
+      if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 1}
+      $acl = Get-Acl -LiteralPath $dir.FullName
+      $sid = [Security.Principal.SecurityIdentifier]
+      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $rules = $acl.GetAccessRules($true, $true, $sid)
+      if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $me -or
+          $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $me -or
+          $rules[0].AccessControlType -ne 'Allow' -or
+          $rules[0].InheritanceFlags -ne 3 -or $rules[0].PropagationFlags -ne 0) {exit 1}
+      """
+      exe = Path.join(System.fetch_env!("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe")
+      match?({_, 0}, System.cmd(exe, ["-NoProfile", "-NonInteractive", "-Command", script],
+        env: [{"SNAKEPIT_STORE", directory}], stderr_to_stdout: true))
+    rescue
+      _ -> false
+    end
+  else
+    defp private?(_, mode), do: Bitwise.band(mode, 0o077) == 0
   end
 
   defp initialize(db) do

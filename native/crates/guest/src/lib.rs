@@ -162,12 +162,12 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
                 .unwrap()
                 .remove("renewal_seq")
                 .ok_or("sequence")?;
-            let n: u64 = seq
-                .as_str()
-                .ok_or("sequence")?
-                .parse()
-                .map_err(|_| "sequence")?;
-            if seq != n.to_string() || body != session {
+            let digits = seq.as_str().ok_or("sequence")?;
+            let n: u64 = digits.parse().map_err(|_| "sequence")?;
+            if digits.starts_with('+')
+                || (digits.len() > 1 && digits.starts_with('0'))
+                || body != session
+            {
                 return Err("renew");
             }
             let call = u128::from_str_radix(p["call_id"].as_str().ok_or("call")?, 16)

@@ -5,7 +5,21 @@ defmodule Snakepit.JobsTest do
 
   setup %{tmp_dir: directory} do
     on_exit(fn -> File.rm_rf!(directory) end)
-    File.chmod!(directory, 0o700)
+    if match?({:win32, _}, :os.type()) do
+      script = """
+      $ErrorActionPreference = 'Stop'
+      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl = [Security.AccessControl.DirectorySecurity]::new()
+      $acl.SetOwner($me)
+      $acl.SetAccessRuleProtection($true, $false)
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+      Set-Acl -LiteralPath $env:SNAKEPIT_STORE -AclObject $acl
+      """
+      {_, 0} = System.cmd("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        env: [{"SNAKEPIT_STORE", directory}])
+    else
+      File.chmod!(directory, 0o700)
+    end
     {:ok, store} = Jobs.open(directory)
     %{store: store, operation: %Operation{namespace: "app.example/1", name: "work", payload: %{}}}
   end
