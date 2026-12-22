@@ -2,8 +2,18 @@ defmodule Snakepit.Core.Outcome do
   @moduledoc "Observed invocation result, independent of worker eligibility and physical reclamation."
   alias Snakepit.Core.{Contract, Error, Request, Trace, Value}
   @enforce_keys [:status, :request_id, :attempt_id, :trace]
-  defstruct [:status, :request_id, :attempt_id, :trace, value: nil, error: nil, worker: nil,
-             result_validity: :unchecked, resource_safety: :unassessed]
+  defstruct [
+    :status,
+    :request_id,
+    :attempt_id,
+    :trace,
+    value: nil,
+    error: nil,
+    worker: nil,
+    result_validity: :unchecked,
+    resource_safety: :unassessed
+  ]
+
   @type worker :: %{worker_id: binary(), incarnation_id: binary()}
   @type t :: %__MODULE__{
           status: :rejected | :completed | :unknown,
@@ -50,7 +60,8 @@ defmodule Snakepit.Core.Outcome do
           false
       end
 
-    if valid_shape and valid_assessment?(outcome) and Contract.fields(outcome, [:request_id, :attempt_id]) do
+    if valid_shape and valid_assessment?(outcome) and
+         Contract.fields(outcome, [:request_id, :attempt_id]) do
       with :ok <- Trace.validate(outcome.trace),
            :ok <- Value.validate(outcome.value),
            :ok <- validate_worker(outcome.worker),
@@ -62,12 +73,25 @@ defmodule Snakepit.Core.Outcome do
 
   def validate(_), do: Contract.error(:invalid_outcome, "Expected an Outcome")
 
-  defp valid_assessment?(%{result_validity: :invalid, status: :completed,
-      error: %Error{code: code}, resource_safety: :quarantine}), do: code in [:invalid_foreign_result, :missing_assessment]
-  defp valid_assessment?(%{result_validity: :valid, status: :completed,
-      error: nil, resource_safety: safety}), do: safety in [:unassessed, :quarantine]
+  defp valid_assessment?(%{
+         result_validity: :invalid,
+         status: :completed,
+         error: %Error{code: code},
+         resource_safety: :quarantine
+       }),
+       do: code in [:invalid_foreign_result, :missing_assessment]
+
+  defp valid_assessment?(%{
+         result_validity: :valid,
+         status: :completed,
+         error: nil,
+         resource_safety: safety
+       }),
+       do: safety in [:unassessed, :quarantine]
+
   defp valid_assessment?(%{result_validity: :unchecked, resource_safety: s}),
     do: s in [:unassessed, :quarantine]
+
   defp valid_assessment?(_), do: false
 
   defp validate_worker(nil), do: :ok

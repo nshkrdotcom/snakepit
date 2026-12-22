@@ -34,7 +34,10 @@ defmodule Snakepit.Core.Handle do
          handle.scope_generation in 0..4_294_967_295,
        do: :ok,
        else:
-         Contract.error(:invalid_handle, "Handle requires complete scope and resource-domain fences")
+         Contract.error(
+           :invalid_handle,
+           "Handle requires complete scope and resource-domain fences"
+         )
   end
 
   def validate(_), do: Contract.error(:invalid_handle, "Expected a Handle")

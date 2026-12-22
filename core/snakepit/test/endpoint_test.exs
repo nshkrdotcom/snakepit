@@ -6,7 +6,17 @@ defmodule Snakepit.Worker.EndpointTest do
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
     def connect(opts) do
-      {:ok, opts, %{worker_id: opts[:id], incarnation_id: opts[:incarnation], capabilities: %{"serial" => true, "resources" => true, "capability_schema" => "snakepit.capabilities/1", "operations" => %{"example" => true, "snakepit.resource" => true}}}}
+      {:ok, opts,
+       %{
+         worker_id: opts[:id],
+         incarnation_id: opts[:incarnation],
+         capabilities: %{
+           "serial" => true,
+           "resources" => true,
+           "capability_schema" => "snakepit.capabilities/1",
+           "operations" => %{"example" => true, "snakepit.resource" => true}
+         }
+       }}
     end
 
     def execute(connection, request) do
@@ -39,7 +49,8 @@ defmodule Snakepit.Worker.EndpointTest do
       {Endpoint,
        authority_id: "test-host",
        id: id,
-       admission_mode: :trusted_dynamic, binding: Binding,
+       admission_mode: :trusted_dynamic,
+       binding: Binding,
        binding_options: [id: id, incarnation: id <> "-inc", test: self()]},
       id: id
     )
@@ -100,11 +111,13 @@ defmodule Snakepit.Worker.EndpointTest do
     endpoint = endpoint("owner")
 
     test_process = self()
+
     owner =
       spawn(fn ->
         receive do
           {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
         end
+
         receive do
           :stop -> :ok
         end
@@ -187,11 +200,13 @@ defmodule Snakepit.Worker.EndpointTest do
     endpoint = endpoint("scope-owner")
 
     test_process = self()
+
     owner =
       spawn(fn ->
         receive do
           {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
         end
+
         receive do
           :stop -> :ok
         end
@@ -264,7 +279,8 @@ defmodule Snakepit.Worker.EndpointTest do
              Endpoint.start_link(
                authority_id: "test",
                id: "invalid-limits",
-               admission_mode: :trusted_dynamic, binding: Binding,
+               admission_mode: :trusted_dynamic,
+               binding: Binding,
                binding_options: [id: "invalid-limits", incarnation: "inc", test: self()],
                max_scopes: 0
              )
@@ -308,6 +324,7 @@ defmodule Snakepit.Worker.EndpointTest do
              "trace_id" => "scope-origin"
            }
   end
+
   defp confirm(%Snakepit.Core.Publication{owner: owner, result: result, confirm: confirm})
        when owner == self(), do: confirm.(result)
 end

@@ -6,7 +6,10 @@ defmodule Snakepit.Core.Invocation do
   @type t :: %__MODULE__{ref: OperationRef.t(), input: Value.t()}
 
   def validate(%__MODULE__{ref: ref, input: input} = call) when map_size(call) == 3 do
-    if OperationRef.valid?(ref), do: Value.validate(input), else: {:error, Error.new(:invalid_contract)}
+    if OperationRef.valid?(ref),
+      do: Value.validate(input),
+      else: {:error, Error.new(:invalid_contract)}
   end
+
   def validate(_), do: {:error, Error.new(:invalid_invocation)}
 end

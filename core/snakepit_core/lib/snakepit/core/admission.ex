@@ -11,7 +11,8 @@ defmodule Snakepit.Core.Admission do
   defmodule Evidence do
     @enforce_keys [:authority, :deployment_id, :bindings, :isolation]
     # Independently established host facts. No peer-supplied claims by default.
-    defstruct @enforce_keys ++ [capabilities: %{}, labels: %{}, profile: nil, environment_claims: %{}]
+    defstruct @enforce_keys ++
+                [capabilities: %{}, labels: %{}, profile: nil, environment_claims: %{}]
   end
 
   defmodule Access do
@@ -33,7 +34,7 @@ defmodule Snakepit.Core.Admission do
     current policy revision, definition and fence before committing a dispatch.
     """
     @callback submit(pid(), %Snakepit.Core.Admission.Pending{}, pid()) ::
-      :accepted | {:error, Snakepit.Core.Error.t()}
+                :accepted | {:error, Snakepit.Core.Error.t()}
   end
 
   defmodule Grant do
@@ -43,15 +44,24 @@ defmodule Snakepit.Core.Admission do
   end
 
   def access(%Principal{} = principal, %Catalog.Prepared{} = prepared) do
-    %Access{principal: principal, dispatch: prepared.operation,
+    %Access{
+      principal: principal,
+      dispatch: prepared.operation,
       binding_id: prepared.definition && prepared.definition.binding_id,
-      deployment_id: prepared.deployment_id, catalog_id: prepared.catalog_id}
+      deployment_id: prepared.deployment_id,
+      catalog_id: prepared.catalog_id
+    }
   end
 
   @doc "Dedicated VM-bound external guest only. Called after live fence and ownership checks."
-  def local(%Request{scope: nil, operation: %Snakepit.Core.Invocation{ref: ref}} = request,
-            authority, %Access{} = access, %Catalog{} = catalog) do
+  def local(
+        %Request{scope: nil, operation: %Snakepit.Core.Invocation{ref: ref}} = request,
+        authority,
+        %Access{} = access,
+        %Catalog{} = catalog
+      ) do
     req = request.requirements || %Requirements{}
+
     with true <- access.principal == Principal.local() and valid_authority?(authority),
          true <- map_size(authority) == 5 and is_binary(authority["session_id"]),
          true <- access.catalog_id == catalog.id and access.deployment_id == catalog.deployment_id,
@@ -65,14 +75,23 @@ defmodule Snakepit.Core.Admission do
       _ -> {:error, Error.new(:admission_denied)}
     end
   end
+
   def local(_, _, _, _), do: {:error, Error.new(:admission_denied)}
 
-  def check(%Request{} = request, authority, %Access{} = access, %Evidence{} = evidence, %Grant{} = grant) do
+  def check(
+        %Request{} = request,
+        authority,
+        %Access{} = access,
+        %Evidence{} = evidence,
+        %Grant{} = grant
+      ) do
     req = request.requirements || %Requirements{}
+
     with :ok <- Request.validate(request),
          true <- valid_authority?(authority),
          true <- authority == evidence.authority and authority == grant.authority,
-         true <- Contract.id?(evidence.deployment_id) and evidence.deployment_id == grant.deployment_id,
+         true <-
+           Contract.id?(evidence.deployment_id) and evidence.deployment_id == grant.deployment_id,
          true <- grant.request === request and grant.access === access,
          true <- Principal.valid?(access.principal),
          true <- matches?(request.operation, access, evidence.deployment_id),
@@ -86,25 +105,43 @@ defmodule Snakepit.Core.Admission do
       _ -> {:error, Error.new(:admission_denied)}
     end
   end
+
   def check(_, _, _, _, _), do: {:error, Error.new(:admission_denied)}
 
-  defp matches?(%Snakepit.Core.Invocation{ref: ref},
-      %Access{dispatch: %Snakepit.Core.Operation{ref: ref}, deployment_id: id, catalog_id: pin}, id),
-    do: Contract.id?(pin)
-  defp matches?(%Snakepit.Core.Operation{ref: nil} = op,
-      %Access{dispatch: op, binding_id: nil, deployment_id: nil, catalog_id: nil}, _), do: true
+  defp matches?(
+         %Snakepit.Core.Invocation{ref: ref},
+         %Access{
+           dispatch: %Snakepit.Core.Operation{ref: ref},
+           deployment_id: id,
+           catalog_id: pin
+         },
+         id
+       ),
+       do: Contract.id?(pin)
+
+  defp matches?(
+         %Snakepit.Core.Operation{ref: nil} = op,
+         %Access{dispatch: op, binding_id: nil, deployment_id: nil, catalog_id: nil},
+         _
+       ),
+       do: true
+
   defp matches?(_, _, _), do: false
 
-  defp valid_authority?(%{"authority_id" => id, "authority_epoch" => epoch} = a) when map_size(a) == 2,
-    do: Contract.id?(id) and Contract.id?(epoch)
+  defp valid_authority?(%{"authority_id" => id, "authority_epoch" => epoch} = a)
+       when map_size(a) == 2,
+       do: Contract.id?(id) and Contract.id?(epoch)
+
   defp valid_authority?(fence) when is_map(fence), do: Requirements.valid_fences?([fence])
   defp valid_authority?(_), do: false
 
   # The deployment supplies a single concrete implementation for each pair.
   # Nil is reserved for separately authorized dynamic and control requests.
   defp approved?(bindings, nil, nil) when is_map(bindings), do: true
+
   defp approved?(bindings, ref, id) when is_map(bindings) and map_size(bindings) <= 4096 do
     OperationRef.valid?(ref) and Contract.id?(id) and Map.fetch(bindings, ref) == {:ok, id}
   end
+
   defp approved?(_, _, _), do: false
 end

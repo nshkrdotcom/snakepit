@@ -14,15 +14,17 @@ defmodule Snakepit.Worker.Custody do
 
   # Recovery actions are independent capabilities. Reclaiming an orphan does
   # not authorize resuming a lease or adopting prior foreign object handles.
-  def check(%{lifetime: life, containment: scope, recovery: recovery} = policy,
-            %{lifetime: life, containment: actual, recovery_actions: actions})
+  def check(
+        %{lifetime: life, containment: scope, recovery: recovery} = policy,
+        %{lifetime: life, containment: actual, recovery_actions: actions}
+      )
       when map_size(policy) == 3 and life in [:vm_bound, :independent] and
-           scope in [:root, :tree] and actual in [:root, :tree] and
-           recovery in [:none, :reclaim, :reattach] and is_list(actions) do
+             scope in [:root, :tree] and actual in [:root, :tree] and
+             recovery in [:none, :reclaim, :reattach] and is_list(actions) do
     if (scope == actual or actual == :tree) and recovery in actions and
          (recovery != :reattach or life == :independent),
-      do: :ok,
-      else: {:error, Error.new(:custody_unsatisfied)}
+       do: :ok,
+       else: {:error, Error.new(:custody_unsatisfied)}
   end
 
   def check(_, _), do: {:error, Error.new(:invalid_custody)}

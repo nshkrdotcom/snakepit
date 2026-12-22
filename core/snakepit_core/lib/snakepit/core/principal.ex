@@ -10,8 +10,11 @@ defmodule Snakepit.Core.Principal do
 
   def local, do: %__MODULE__{kind: :local_host, subject: "application"}
   def valid?(%__MODULE__{kind: :local_host} = p), do: p == local()
+
   def valid?(%__MODULE__{kind: :authenticated} = p) when map_size(p) == 5 do
-    Contract.id?(p.subject) and Enum.all?([p.tenant, p.delegation_id], &(is_nil(&1) or Contract.id?(&1)))
+    Contract.id?(p.subject) and
+      Enum.all?([p.tenant, p.delegation_id], &(is_nil(&1) or Contract.id?(&1)))
   end
+
   def valid?(_), do: false
 end

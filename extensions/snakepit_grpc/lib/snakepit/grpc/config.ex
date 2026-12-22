@@ -54,7 +54,8 @@ defmodule Snakepit.GRPC.Config do
 
   def validate(_, _), do: invalid()
 
-  def transport_limit(maximum), do: transport_limit(maximum, Application.fetch_env(:grpc, :max_message_length))
+  def transport_limit(maximum),
+    do: transport_limit(maximum, Application.fetch_env(:grpc, :max_message_length))
 
   defp transport_limit(maximum, host_limit) do
     # grpc 1.1's prefix check is host-wide, not a channel option. A larger

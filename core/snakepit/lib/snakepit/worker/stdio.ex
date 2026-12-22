@@ -96,7 +96,7 @@ defmodule Snakepit.Worker.Stdio do
 
           receive do
             {^alias_ref, :publication, result} ->
-              case observe(pid, {:confirm, alias_ref}, max(0, at - now())) do
+              case observe(pid, {:confirm, alias_ref}, :infinity) do
                 :ok -> result
                 _ -> Outcome.unknown(r, :resource_delivery_unknown)
               end
@@ -128,11 +128,14 @@ defmodule Snakepit.Worker.Stdio do
   defp claim(
          _,
          table,
-         {:call, _, who, _, _, %{attempt_id: attempt}} = row,
-         {:call, _, who, deadline, :checkout, pool, attempt} = ticket
+         {:call, _, who, _, _, request} = row,
+         {:call, ref, who, deadline, :checkout, pool, key}
        ) do
-    Process.alive?(pool) and now() < deadline and
-      :ets.select_replace(table, [{ticket, [], [{:const, row}]}]) == 1
+    prior = {:call, ref, who, deadline, :checkout, pool, :"$1"}
+
+    key == Request.checkout_key(request) and Process.alive?(pool) and now() < deadline and
+      :ets.select_replace(table, [{prior, [{:"=:=", :"$1", {:const, key}}], [{:const, row}]}]) ==
+        1
   end
 
   defp claim(_, _, _, _), do: false
@@ -140,17 +143,19 @@ defmodule Snakepit.Worker.Stdio do
   defp acquire(pid, table, row) do
     :ets.insert_new(table, row) or
       case :ets.lookup(table, :call) do
-        [{:call, _, owner, deadline, :checkout, pool, _} = old] ->
+        [{:call, ref, owner, deadline, :checkout, pool, _}] ->
           (deadline <= now() or not Process.alive?(owner) or not Process.alive?(pool)) and
-            :ets.select_replace(table, [{old, [], [{:const, row}]}]) == 1
+            :ets.select_replace(table, [
+              {{:call, ref, owner, deadline, :checkout, pool, :_}, [], [{:const, row}]}
+            ]) == 1
 
         _ ->
           reclaim(pid, table, row)
       end
   end
 
-  defp reserve({pid, table, _} = gate, owner, attempt, deadline) do
-    ticket = {:call, make_ref(), owner, deadline, :checkout, self(), attempt}
+  defp reserve({pid, table, _} = gate, owner, key, deadline) do
+    ticket = {:call, make_ref(), owner, deadline, :checkout, self(), key}
 
     if now() < deadline and Process.alive?(owner) and acquire(pid, table, ticket),
       do: {:ok, [gate: gate, reservation: ticket], fn -> cancel(table, ticket) end},

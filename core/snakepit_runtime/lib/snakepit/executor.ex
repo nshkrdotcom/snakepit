@@ -7,6 +7,7 @@ defmodule Snakepit.Executor do
   @behaviour Snakepit.Core.Executor
   alias Snakepit.Core.{Error, Outcome, Request, Target}
 
+  @doc "Submit one attempt to the registered authority."
   @impl true
   def invoke(target, request, opts \\ []) do
     with :ok <- Request.validate(request), {:ok, pid, adapter} <- resolve(target, opts) do
@@ -21,6 +22,7 @@ defmodule Snakepit.Executor do
     end
   end
 
+  @doc "Open a resource scope for the original owner."
   @impl true
   def open_scope(target, owner_id, opts) do
     request = control_request(:open_scope, nil, opts)
@@ -36,8 +38,10 @@ defmodule Snakepit.Executor do
     end
   end
 
+  @doc "Close the scope at its owning endpoint."
   @impl true
   def close_scope(target, scope, opts), do: resource(target, :close_scope, [scope], scope, opts)
+  @doc "Release handles through the scope authority."
   @impl true
   def release(target, scope, handles, opts), do: resource(target, :release, [scope, handles], scope, opts)
 

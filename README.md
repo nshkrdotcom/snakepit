@@ -33,7 +33,7 @@ On Windows, run `elixir.bat examples/run.exs` from SnakeBridge in the signed dev
 
 ## The execution model
 
-A request identifies an approved operation, its inputs and a budget. The application selects a target. One execution authority owns admission, dispatch and settlement for that attempt. The guest protocol and [Python](python) and [Rust](native) SDKs carry requests, typed values, raw bytes and terminal responses. Language-specific handlers live in SnakeBridge.
+A request identifies an approved operation, its inputs and a budget. The application selects a target. One execution authority owns admission, dispatch and settlement for that attempt. The guest protocol and [Python](https://github.com/nshkrdotcom/snakepit/tree/main/python) and [Rust](https://github.com/nshkrdotcom/snakepit/tree/main/native) SDKs carry requests, typed values, raw bytes and terminal responses. Language-specific handlers live in SnakeBridge.
 
 The default [Direct path](guides/direct.md) gives each client one serial endpoint, one Sub session with a Port, one native guardian and one guest. The endpoint rejects contention before it can build a queue. Sub keeps control and cleanup available while a call is blocked. Full with pooling disabled uses the same path.
 
@@ -64,4 +64,4 @@ See [execution boundaries](guides/execution_boundaries.md), [verification](guide
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License - see [LICENSE](https://github.com/nshkrdotcom/snakepit/blob/main/LICENSE) for details.

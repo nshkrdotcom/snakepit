@@ -42,14 +42,11 @@ defmodule Snakepit.Pool do
     with :ok <- Request.ingress(r),
          true <- Keyword.get(opts, :caller, self()) == self() do
       deadline = start + r.budget_ms
-      route = {r.requirements, Request.route(r.operation)}
       id = make_ref()
 
-      case GenServer.call(
-             server,
-             {:checkout, target, id, r.request_id, r.attempt_id, r.scope, route, deadline},
-             :infinity
-           ) do
+      offer = {target, Request.checkout_key(r), deadline}
+
+      case admit(server, id, offer) do
         {:ok, pool, executor, member, local} ->
           try do
             run(command, r, executor, member, Keyword.merge(opts, local), deadline)
@@ -66,6 +63,51 @@ defmodule Snakepit.Pool do
     end
   catch
     :exit, _ -> rejection(command, request(command, opts), Error.new(:target_unavailable))
+  end
+
+  # A local locator lives exactly as long as this coordinator. No registry
+  # process or application-wide table, even when the pool has no name.
+  defp admit(server, id, {_, _, deadline} = offer) do
+    with pid when is_pid(pid) and node(pid) == node() <- GenServer.whereis(server),
+         {_, {table, count}} <- :erlang.process_info(pid, {:dictionary, __MODULE__}),
+         true <- :erlang.external_size(offer) <= 32_768,
+         {:slot, slot} <- reserve_offer(pid, table, count, id) do
+      GenServer.call(
+        pid,
+        {:checkout, slot, id, offer},
+        max(0, deadline - System.monotonic_time(:millisecond))
+      )
+    else
+      false -> {:error, :invalid_request}
+      :full -> {:error, :queue_full}
+      _ -> {:error, :target_unavailable}
+    end
+  rescue
+    ArgumentError -> {:error, :target_unavailable}
+  catch
+    :exit, {:timeout, _} -> {:error, :deadline}
+  end
+
+  defp reserve_offer(pid, table, count, id) do
+    first = :erlang.phash2(id, count)
+
+    Enum.find_value(0..(count - 1), :full, fn i ->
+      slot = rem(first + i, count)
+      row = {slot, id, self()}
+      if :ets.insert_new(table, row) or reclaim(pid, table, row), do: {:slot, slot}
+    end)
+  end
+
+  defp reclaim(pid, table, {slot, _, _} = row) do
+    with [{_, token, owner} = old] <- :ets.lookup(table, slot),
+         false <- Process.alive?(owner),
+         {:messages, messages} <- Process.info(pid, :messages),
+         false <-
+           Enum.any?(messages, &match?({:"$gen_call", _, {:checkout, ^slot, ^token, _}}, &1)) do
+      :ets.select_replace(table, [{old, [], [{:const, row}]}]) == 1
+    else
+      _ -> false
+    end
   end
 
   defp run(command, request, executor, target, opts, deadline) do
@@ -160,7 +202,11 @@ defmodule Snakepit.Pool do
     model = Enum.reduce(members, model, &Model.update_eligibility(&2, &1.target, &1.eligibility))
     target = %Snakepit.Core.Target{authority_id: id(), selector: {:pool, id()}}
 
+    offers = :ets.new(:offers, [:public, :set])
+    Process.put(__MODULE__, {offers, model.max_queue + model.max_active})
+
     state = %{
+      offers: offers,
       model: model,
       fixed: fixed,
       monitors: monitors,
@@ -247,13 +293,18 @@ defmodule Snakepit.Pool do
     do: {:reply, {:ok, state.target, __MODULE__, [pool: self()]}, state}
 
   def handle_call(
-        {:checkout, target, id, request, attempt, scope, route, deadline},
+        {:checkout, slot, id,
+         {target, {request, _, scope, operation, requirements} = key, deadline}},
         {owner, _} = from,
         state
       ) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     cond do
+      :ets.select_delete(state.offers, [{{slot, id, owner}, [], [true]}]) != 1 or
+          not Process.alive?(owner) ->
+        {:reply, {:error, :invalid_owner}, state}
+
       target != nil and target != state.target ->
         {:reply, {:error, :invalid_target}, state}
 
@@ -261,6 +312,13 @@ defmodule Snakepit.Pool do
         {:reply, {:error, :deadline}, state}
 
       true ->
+        route =
+          {requirements,
+           case operation do
+             {:contract, _} -> operation
+             {namespace, _} -> namespace
+           end}
+
         case Model.offer(state.model, id, scope, route) do
           {:error, code, _} ->
             {:reply, {:error, code}, state}
@@ -272,7 +330,7 @@ defmodule Snakepit.Pool do
               monitor: Process.monitor(owner),
               scope: scope,
               request: request,
-              attempt: attempt,
+              key: key,
               deadline: deadline,
               route: route,
               timer: Process.send_after(self(), {:deadline, id}, remaining),
@@ -295,7 +353,7 @@ defmodule Snakepit.Pool do
     reservation =
       case state.fixed[target] do
         nil -> {:ok, state.executor_options, fn -> :ok end}
-        member -> member.reserve.(job.owner, job.attempt, job.deadline)
+        member -> member.reserve.(job.owner, job.key, job.deadline)
       end
 
     case reservation do

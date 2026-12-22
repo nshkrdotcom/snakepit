@@ -138,13 +138,17 @@ defmodule Snakepit.Worker.Endpoint do
   defp now, do: System.monotonic_time(:millisecond)
   defp id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
-  defp installed?(%Catalog{entries: entries}) when is_map(entries) and map_size(entries) in 1..4096 do
+  defp installed?(%Catalog{entries: entries})
+       when is_map(entries) and map_size(entries) in 1..4096 do
     Enum.all?(entries, fn {ref, definition} ->
       adapter = definition.adapter
+
       definition.ref == ref and Code.ensure_loaded?(adapter) and
-        function_exported?(adapter, :lower, 3) and function_exported?(adapter, :validate_result, 2)
+        function_exported?(adapter, :lower, 3) and
+        function_exported?(adapter, :validate_result, 2)
     end)
   end
+
   defp installed?(_), do: false
 
   @doc "Resolve the endpoint's immutable startup controls before external effects."
@@ -187,13 +191,19 @@ defmodule Snakepit.Worker.Endpoint do
          valid_limit?(Keyword.get(opts, :start_timeout, 60_000), 1, 3_600_000) and
          ((Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound and
              installed?(opts[:catalog])) or
-           (opts[:admission_mode] in [:trusted_dynamic, :named_service] and is_nil(opts[:catalog]))) and
+            (opts[:admission_mode] in [:trusted_dynamic, :named_service] and
+               is_nil(opts[:catalog]))) and
          (is_nil(opts[:principal_resolver]) or is_function(opts[:principal_resolver], 1)) and
-         (opts[:admission_policy] in [nil, :local_catalog] or is_function(opts[:admission_policy], 3)) and
-         Keyword.get(opts, :admission_mode, :contract_bound) in [:trusted_dynamic, :contract_bound, :named_service] and
+         (opts[:admission_policy] in [nil, :local_catalog] or
+            is_function(opts[:admission_policy], 3)) and
+         Keyword.get(opts, :admission_mode, :contract_bound) in [
+           :trusted_dynamic,
+           :contract_bound,
+           :named_service
+         ] and
          (Keyword.get(opts, :admission_mode, :contract_bound) == :trusted_dynamic or
             (opts[:admission_policy] == :local_catalog and is_nil(opts[:principal_resolver]) and
-             Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound) or
+               Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound) or
             is_function(opts[:admission_policy], 3)) and
          is_map(Keyword.get(opts, :labels, %{})) and
          is_map(Keyword.get(opts, :resource_facts, %{})) and
@@ -372,13 +382,17 @@ defmodule Snakepit.Worker.Endpoint do
     request = %Request{
       request_id: id(),
       attempt_id: id(),
-      trace: %Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)},
+      trace: %Trace{
+        trace_id: id(),
+        span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      },
       operation: Keyword.fetch!(warmup, :operation),
       requirements: Keyword.get(warmup, :requirements),
       budget_ms: Keyword.get(warmup, :budget_ms, 30_000)
     }
 
     deadline = now() + request.budget_ms
+
     with :ok <- Request.ingress(request),
          true <- request.budget_ms <= state.max_budget_ms,
          false <- match?(%Operation{namespace: "snakepit.resource"}, request.operation),
@@ -564,7 +578,11 @@ defmodule Snakepit.Worker.Endpoint do
         scope =
           struct!(
             Scope,
-            Map.merge(Snakepit.Worker.ResourceDomain.identity(state.identity), %{id: id(), owner_id: owner_id, generation: 0})
+            Map.merge(Snakepit.Worker.ResourceDomain.identity(state.identity), %{
+              id: id(),
+              owner_id: owner_id,
+              generation: 0
+            })
           )
 
         request = resource_request("open_scope", nil, %{"scope" => Scope.to_map(scope)}, opts)
@@ -713,6 +731,7 @@ defmodule Snakepit.Worker.Endpoint do
   # Installation, identity lookup and policy are trusted host inputs. Never
   # recover the principal from request data, caller options or a trace ID.
   defp principal(%{principal_resolver: nil}, _), do: {:ok, Principal.local()}
+
   defp principal(state, ingress) do
     with {:ok, subject} <- state.principal_resolver.(ingress),
          true <- Principal.valid?(subject) do
@@ -724,9 +743,14 @@ defmodule Snakepit.Worker.Endpoint do
 
   defp decide(request, action, owner, sender, deadline, state) do
     cleanup = action in [:close_scope, :release]
+
     with :ok <- authorize_scope(request.scope, owner, state),
          :ok <- validate_handles(Request.input(request.operation), request.scope),
-         {:ok, subject} <- if(cleanup, do: cleanup_subject(request.scope, state), else: principal(state, %{sender: sender, owner: owner})),
+         {:ok, subject} <-
+           if(cleanup,
+             do: cleanup_subject(request.scope, state),
+             else: principal(state, %{sender: sender, owner: owner})
+           ),
          :ok <- same_principal(request.scope, subject, state),
          {:ok, prepared} <- Catalog.prepare(state.catalog, request),
          :ok <- validate_handles(prepared.operation.payload, request.scope),
@@ -748,32 +772,48 @@ defmodule Snakepit.Worker.Endpoint do
   # Only a validated owner on the dedicated cleanup path may use the original
   # principal after revocation. Opening a scope still requires current authority.
   defp same_principal(nil, _, _), do: :ok
+
   defp same_principal(%Scope{id: id}, subject, state) do
-    if state.scopes[id].principal == subject, do: :ok, else: {:error, Error.new(:admission_denied)}
+    if state.scopes[id].principal == subject,
+      do: :ok,
+      else: {:error, Error.new(:admission_denied)}
   end
 
   defp cleanup_subject(%Scope{id: id}, state), do: {:ok, state.scopes[id].principal}
 
   defp deployment_check(_, action, _, _, _) when action in [:close_scope, :release], do: :ok
+
   defp deployment_check(request, action, subject, prepared, state) do
     ordinary = action in [:invoke, :warmup]
     direct = is_nil(prepared.definition)
+
     cond do
       ordinary and direct and state.admission_mode == :contract_bound ->
         {:error, Error.new(:admission_denied)}
+
       not direct and state.admission_mode != :contract_bound ->
         {:error, Error.new(:admission_denied)}
+
       state.admission_policy == :local_catalog and ordinary and not direct ->
-        Admission.local(request, Requirements.fence(description(state)),
-          Admission.access(subject, prepared), state.catalog)
+        Admission.local(
+          request,
+          Requirements.fence(description(state)),
+          Admission.access(subject, prepared),
+          state.catalog
+        )
+
       state.admission_mode == :named_service and not ordinary ->
         {:error, Error.new(:admission_denied)}
+
       state.admission_mode == :trusted_dynamic and is_nil(state.admission_policy) and
-          subject == Principal.local() and is_nil(state.principal_resolver) and
-          (is_nil(request.requirements) or is_nil(request.requirements.isolation)) -> :ok
+        subject == Principal.local() and is_nil(state.principal_resolver) and
+          (is_nil(request.requirements) or is_nil(request.requirements.isolation)) ->
+        :ok
+
       true ->
         authority = Requirements.fence(description(state))
         access = Admission.access(subject, prepared)
+
         with policy when is_function(policy, 3) <- state.admission_policy,
              {:ok, evidence, grant} <- policy.(request, authority, access) do
           Admission.check(request, authority, access, evidence, grant)
@@ -786,8 +826,12 @@ defmodule Snakepit.Worker.Endpoint do
   defp capability_allowed?(operation, state) do
     case state.capabilities do
       %{"capability_schema" => "snakepit.capabilities/1", "operations" => ops} when is_map(ops) ->
-        if Map.get(ops, operation.namespace) == true, do: :ok, else: {:error, Error.new(:capability_unsupported)}
-      _ -> {:error, Error.new(:capability_unsupported)}
+        if Map.get(ops, operation.namespace) == true,
+          do: :ok,
+          else: {:error, Error.new(:capability_unsupported)}
+
+      _ ->
+        {:error, Error.new(:capability_unsupported)}
     end
   end
 
@@ -796,9 +840,10 @@ defmodule Snakepit.Worker.Endpoint do
   defp authorize_scope(%Scope{} = scope, owner, state) do
     case Map.get(state.scopes, scope.id) do
       %{scope: stored, owner: ^owner} ->
-        if Scope.valid_for?(scope, Snakepit.Worker.ResourceDomain.identity(state.identity)) and same_scope?(scope, stored),
-          do: :ok,
-          else: {:error, Error.new(:stale_scope)}
+        if Scope.valid_for?(scope, Snakepit.Worker.ResourceDomain.identity(state.identity)) and
+             same_scope?(scope, stored),
+           do: :ok,
+           else: {:error, Error.new(:stale_scope)}
 
       nil ->
         {:error, Error.new(:stale_scope)}
@@ -812,13 +857,30 @@ defmodule Snakepit.Worker.Endpoint do
     do: Map.delete(Map.from_struct(left), :pool) == Map.delete(Map.from_struct(right), :pool)
 
   defp admitted(request, action, deadline, state, prepared, principal) do
-    %Admitted{request: request, action: action, deadline: deadline, prepared: prepared, principal: principal,
-              fence: Requirements.fence(description(state))}
+    %Admitted{
+      request: request,
+      action: action,
+      deadline: deadline,
+      prepared: prepared,
+      principal: principal,
+      fence: Requirements.fence(description(state))
+    }
   end
 
   # No queue or intervening receive between final admission and this handoff.
-  defp dispatch(%Admitted{request: request, action: action, deadline: deadline,
-                          fence: fence, prepared: prepared, principal: principal}, owner, from, state) do
+  defp dispatch(
+         %Admitted{
+           request: request,
+           action: action,
+           deadline: deadline,
+           fence: fence,
+           prepared: prepared,
+           principal: principal
+         },
+         owner,
+         from,
+         state
+       ) do
     ^fence = Requirements.fence(description(state))
     {attempt, [:dispatch]} = Attempt.step(Attempt.new(request), :dispatch)
     monitor = if owner, do: Process.monitor(owner), else: nil
@@ -830,15 +892,25 @@ defmodule Snakepit.Worker.Endpoint do
         # A delayed task cannot restart the admitted time budget.
         case deadline - now() do
           remaining when remaining > 0 ->
-            case binding.execute(connection, %{request | operation: prepared.operation, budget_ms: min(remaining, request.budget_ms)}) do
+            case binding.execute(connection, %{
+                   request
+                   | operation: prepared.operation,
+                     budget_ms: min(remaining, request.budget_ms)
+                 }) do
               %Outcome{} = raw ->
                 # Peer data cannot attest its own validity or resource safety.
                 receipt = %{raw | result_validity: :unchecked, resource_safety: :unassessed}
+
                 if Outcome.valid_for?(receipt, request),
-                  do: Settlement.assess(receipt, prepared.definition), else: {:error, :possibly_dispatched, Error.new(:invalid_reply)}
-              other -> other
+                  do: Settlement.assess(receipt, prepared.definition),
+                  else: {:error, :possibly_dispatched, Error.new(:invalid_reply)}
+
+              other ->
+                other
             end
-          _ -> {:error, :not_dispatched, Error.new(:deadline_exceeded)}
+
+          _ ->
+            {:error, :not_dispatched, Error.new(:deadline_exceeded)}
         end
       end)
 
@@ -977,8 +1049,6 @@ defmodule Snakepit.Worker.Endpoint do
     do: contains_handle?(value)
 
   defp publishes_resource?(_, _), do: false
-
-
 
   defp publication_failure(active, outcome) do
     if match?({:open_scope, _}, active.action),
@@ -1326,8 +1396,16 @@ defmodule Snakepit.Worker.Endpoint do
       )
 
     # Only the endpoint's owner-loss queue may authorize this close.
-    close = admitted(request, :cleanup, now() + request.budget_ms, state,
-      %Catalog.Prepared{operation: request.operation}, nil)
+    close =
+      admitted(
+        request,
+        :cleanup,
+        now() + request.budget_ms,
+        state,
+        %Catalog.Prepared{operation: request.operation},
+        nil
+      )
+
     dispatch(close, nil, nil, %{state | cleanup: remaining})
   end
 
@@ -1365,6 +1443,11 @@ defmodule Snakepit.Worker.Endpoint do
     opts
     |> Keyword.put_new_lazy(:request_id, &id/0)
     |> Keyword.put_new_lazy(:attempt_id, &id/0)
-    |> Keyword.put_new_lazy(:trace, fn -> %Snakepit.Core.Trace{trace_id: id(), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)} end)
+    |> Keyword.put_new_lazy(:trace, fn ->
+      %Snakepit.Core.Trace{
+        trace_id: id(),
+        span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      }
+    end)
   end
 end

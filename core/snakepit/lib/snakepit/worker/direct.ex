@@ -13,7 +13,8 @@ defmodule Snakepit.Worker.Direct do
     with :ok <- Target.validate(target),
          {:ok, %{authority_id: ^authority, worker_id: ^id, readiness: :workload_ready} = facts} <-
            Endpoint.describe(pid) do
-      {:ok, [executor: __MODULE__, executor_options: [route: {target, pid, Requirements.fence(facts)}]]}
+      {:ok,
+       [executor: __MODULE__, executor_options: [route: {target, pid, Requirements.fence(facts)}]]}
     else
       _ -> {:error, Error.new(:target_unavailable)}
     end
@@ -53,7 +54,9 @@ defmodule Snakepit.Worker.Direct do
 
   defp cleanup(target, action, scope, opts, run) do
     case route(target, nil, opts) do
-      {:ok, pid, _} -> run.(pid)
+      {:ok, pid, _} ->
+        run.(pid)
+
       {:error, error} ->
         request = Request.resource(Atom.to_string(action), scope, %{}, opts)
         Outcome.rejected(request, error)
@@ -63,14 +66,16 @@ defmodule Snakepit.Worker.Direct do
   defp route(target, requirements, opts) do
     case Keyword.fetch(opts, :route) do
       {:ok, {^target, pid, fence}} when is_pid(pid) and node(pid) == node() ->
-        with true <- Process.alive?(pid), {:ok, pinned} <- Requirements.with_approved_fences(requirements, [fence]) do
+        with true <- Process.alive?(pid),
+             {:ok, pinned} <- Requirements.with_approved_fences(requirements, [fence]) do
           {:ok, pid, pinned}
         else
           false -> {:error, Error.new(:stale_target)}
           error -> error
         end
 
-      _ -> {:error, Error.new(:invalid_target)}
+      _ ->
+        {:error, Error.new(:invalid_target)}
     end
   end
 end

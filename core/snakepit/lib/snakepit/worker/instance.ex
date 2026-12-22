@@ -7,8 +7,11 @@ defmodule Snakepit.Worker.Instance do
   alias Snakepit.Worker.{Direct, Endpoint}
 
   def child_spec({%Deployment{} = plan, opts}) do
-    %{id: {__MODULE__, plan.authority, plan.id},
-      start: {__MODULE__, :start_link, [{plan, opts}]}, restart: :temporary}
+    %{
+      id: {__MODULE__, plan.authority, plan.id},
+      start: {__MODULE__, :start_link, [{plan, opts}]},
+      restart: :temporary
+    }
   end
 
   def start_link({%Deployment{shape: :endpoint, driver: :binding} = plan, opts}) do
@@ -17,6 +20,7 @@ defmodule Snakepit.Worker.Instance do
 
   def start_link({%Deployment{shape: :endpoint, driver: :owner} = plan, opts}) do
     adapter = Keyword.get(opts, :owner)
+
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
       do: apply(adapter, :start_link, [plan, opts]),
       else: Error.deferred("sub_owner")
@@ -29,13 +33,16 @@ defmodule Snakepit.Worker.Instance do
   end
 
   def pin(plan, pid, opts \\ [])
+
   def pin(%Deployment{shape: :endpoint, driver: :owner} = plan, pid, opts) do
     owner = Keyword.get(opts, :owner)
     pin_endpoint(plan, owner.endpoint(pid))
   catch
     :exit, _ -> {:error, Error.new(:target_unavailable)}
   end
+
   def pin(%Deployment{shape: :endpoint} = plan, endpoint, _), do: pin_endpoint(plan, endpoint)
+
   defp pin_endpoint(plan, endpoint) do
     target = %Target{authority_id: plan.authority, selector: {:worker, plan.id}}
     with {:ok, options} <- Direct.pin(target, endpoint), do: {:ok, target, options}

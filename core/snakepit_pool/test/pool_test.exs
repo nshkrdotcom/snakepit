@@ -78,13 +78,14 @@ defmodule Snakepit.PoolTest do
   end
 
   test "mailbox residence consumes the caller budget before dispatch" do
-    pool = start_pool()
+    pool = start_pool(max_queue: 0)
     :ok = :sys.suspend(pool)
-    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("expired", 20)) end)
+    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("expired", 50)) end)
     await_mailbox(pool, 100)
-    receive do after 50 -> :ok end
+    assert %Outcome{error: %{code: :queue_full}} = Snakepit.Pool.invoke(pool, request("extra"))
+    assert %Outcome{status: :rejected, error: %{code: :deadline}} = Task.await(task)
     :ok = :sys.resume(pool)
-    assert %Outcome{status: :rejected} = Task.await(task)
+    assert %{active: 0, queued: 0} = Snakepit.Pool.status(pool)
     refute_receive {:executing, _, _, %{request_id: "expired"}}, 0
   end
 

@@ -32,7 +32,10 @@ defmodule Snakepit.Core.Scope do
          (is_nil(scope.pool) or is_map(scope.pool)) do
       Value.validate(scope.pool, max_depth: 4, max_items: 64, max_bytes: 4096)
     else
-      Contract.error(:invalid_scope, "Scope requires complete authority and resource-domain fences")
+      Contract.error(
+        :invalid_scope,
+        "Scope requires complete authority and resource-domain fences"
+      )
     end
   end
 

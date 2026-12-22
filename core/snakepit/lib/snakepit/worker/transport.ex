@@ -9,10 +9,14 @@ defmodule Snakepit.Worker.Transport do
   def session(id, route, opts) do
     default = if route == :grpc, do: Snakepit.GRPC.SessionBinding
     binding = Keyword.get(opts, :binding, default)
+
     with true <- Contract.id?(id) and is_atom(binding) and not is_nil(binding),
          true <- Code.ensure_loaded?(binding),
-         true <- Enum.all?([connect: 3, enqueue: 2, disconnect: 2],
-           fn {name, arity} -> function_exported?(binding, name, arity) end) do
+         true <-
+           Enum.all?(
+             [connect: 3, enqueue: 2, disconnect: 2],
+             fn {name, arity} -> function_exported?(binding, name, arity) end
+           ) do
       {:ok, Keyword.merge(opts, id: id, binding: binding, session_profile: :multiplex)}
     else
       _ -> Error.deferred("binding.session")
@@ -21,18 +25,34 @@ defmodule Snakepit.Worker.Transport do
 
   def endpoint(id, route, opts) when is_atom(route) and not is_nil(route) do
     binding = Keyword.get(opts, :binding, default(route))
+
     cond do
-      not Contract.id?(id) -> {:error, Error.new(:invalid_worker)}
+      not Contract.id?(id) ->
+        {:error, Error.new(:invalid_worker)}
+
       not is_atom(binding) or is_nil(binding) or not Code.ensure_loaded?(binding) ->
         Error.deferred("binding.#{route}")
-      not Enum.all?([connect: 1, execute: 2, disconnect: 1],
-            fn {name, arity} -> function_exported?(binding, name, arity) end) ->
+
+      not Enum.all?(
+        [connect: 1, execute: 2, disconnect: 1],
+        fn {name, arity} -> function_exported?(binding, name, arity) end
+      ) ->
         {:error, Error.new(:invalid_binding)}
+
       true ->
-        {:ok, [id: id, binding: binding, catalog: opts[:catalog],
-               principal_resolver: opts[:principal_resolver], admission_policy: opts[:admission_policy], admission_mode: Keyword.get(opts, :admission_mode, :contract_bound), binding_options: Keyword.get(opts, :binding_options, [])]}
+        {:ok,
+         [
+           id: id,
+           binding: binding,
+           catalog: opts[:catalog],
+           principal_resolver: opts[:principal_resolver],
+           admission_policy: opts[:admission_policy],
+           admission_mode: Keyword.get(opts, :admission_mode, :contract_bound),
+           binding_options: Keyword.get(opts, :binding_options, [])
+         ]}
     end
   end
+
   def endpoint(_, _, _), do: {:error, Error.new(:not_an_endpoint)}
 
   defp default(:grpc), do: Snakepit.GRPC.Binding

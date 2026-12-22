@@ -8,21 +8,29 @@ defmodule Snakepit.Core.Placement do
   @enforce_keys [:target, :authority_epoch, :request]
   defstruct [:target, :authority_epoch, :request, :delegation_ref, hops_left: 4]
 
-  def forward(%__MODULE__{request: %Request{} = request, hops_left: hops} = envelope,
-              member, elapsed_ms)
+  def forward(
+        %__MODULE__{request: %Request{} = request, hops_left: hops} = envelope,
+        member,
+        elapsed_ms
+      )
       when is_integer(hops) and hops in 1..4 and is_integer(elapsed_ms) and elapsed_ms >= 0 do
     with :ok <- Target.validate(envelope.target),
          true <- is_nil(envelope.delegation_ref) or Contract.id?(envelope.delegation_ref),
          :ok <- Request.ingress(request),
          true <- authorized?(envelope, member),
          true <- elapsed_ms < request.budget_ms do
-      {:ok, %{envelope | hops_left: hops - 1,
-                        request: %{request | budget_ms: request.budget_ms - elapsed_ms}}}
+      {:ok,
+       %{
+         envelope
+         | hops_left: hops - 1,
+           request: %{request | budget_ms: request.budget_ms - elapsed_ms}
+       }}
     else
       false -> {:error, Error.new(:placement_rejected)}
       error -> error
     end
   end
+
   def forward(_, _, _), do: {:error, Error.new(:invalid_placement)}
 
   @doc "After possible dispatch, invalid or lost evidence cannot prove rejection."
@@ -32,9 +40,12 @@ defmodule Snakepit.Core.Placement do
       else: Outcome.unknown(envelope.request, :authority_settlement_unknown)
   end
 
-  defp authorized?(%{target: %Target{node: node, authority_id: id}, authority_epoch: epoch},
-                   %{node: node, authority_id: id, authority_epoch: epoch}),
-    do: Contract.id?(node) and Contract.id?(id) and Contract.id?(epoch)
+  defp authorized?(
+         %{target: %Target{node: node, authority_id: id}, authority_epoch: epoch},
+         %{node: node, authority_id: id, authority_epoch: epoch}
+       ),
+       do: Contract.id?(node) and Contract.id?(id) and Contract.id?(epoch)
+
   defp authorized?(_, _), do: false
 
   # Destination ingress authenticates the session and reattests any delegation.

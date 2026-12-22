@@ -10,6 +10,7 @@ expected = [
   snakepit_sub: [:snakepit_core, :snakepit, :sub_core, :sub],
   snakepit_sub_ind: [:snakepit_core, :snakepit, :sub_core, :sub_ind]
 ]
+
 optional = %{snakepit_runtime: [:snakepit_pool]}
 
 root = Path.expand("..", __DIR__)

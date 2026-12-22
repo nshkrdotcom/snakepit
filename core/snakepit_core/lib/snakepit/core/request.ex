@@ -44,9 +44,21 @@ defmodule Snakepit.Core.Request do
   def route(%Invocation{ref: ref}), do: {:contract, ref}
   def route(%Operation{namespace: namespace}), do: namespace
 
+  @doc "Identity bound to a single local reservation. Excludes user input and remaining budget."
+  def checkout_key(%__MODULE__{} = r) do
+    operation =
+      case r.operation do
+        %Invocation{ref: ref} -> {:contract, ref}
+        %Operation{namespace: ns, name: name} -> {ns, name}
+      end
+
+    {r.request_id, r.attempt_id, r.scope, operation, r.requirements}
+  end
+
   # A referenced native dispatch is legal only between the authority and Binding.
   def ingress(%__MODULE__{operation: %Operation{ref: ref}}) when not is_nil(ref),
     do: Contract.error(:unapproved_dispatch, "Expected semantic input")
+
   def ingress(request), do: validate(request)
 
   defp validate_operation(%Invocation{} = invocation), do: Invocation.validate(invocation)

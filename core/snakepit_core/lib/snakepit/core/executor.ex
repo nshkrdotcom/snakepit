@@ -31,28 +31,45 @@ defmodule Snakepit.Core.Executor do
   @callback subscribe(Target.t(), pid(), keyword()) ::
               {:ok, reference(), pid(), Snakepit.Core.Eligibility.t()} | {:error, Error.t()}
   @callback unsubscribe(Target.t(), reference(), keyword()) :: :ok
-  @optional_callbacks open_scope: 3, close_scope: 3, release: 4,
-                      describe: 2, subscribe: 3, unsubscribe: 3
+  @optional_callbacks open_scope: 3,
+                      close_scope: 3,
+                      release: 4,
+                      describe: 2,
+                      subscribe: 3,
+                      unsubscribe: 3
 
   @doc "Check structural support after validating the bounded request. The backend still owns admission."
   def admit_shape(exports, %Request{scope: nil, operation: op}) do
     cond do
-      match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) -> check(exports, :resources)
-      Snakepit.Core.Authority.contains_handle?(Request.input(op)) -> {:error, Error.new(:scope_required)}
-      true -> :ok
+      match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) ->
+        check(exports, :resources)
+
+      Snakepit.Core.Authority.contains_handle?(Request.input(op)) ->
+        {:error, Error.new(:scope_required)}
+
+      true ->
+        :ok
     end
   end
+
   def admit_shape(exports, %Request{}), do: check(exports, :resources)
 
   def check(exports, group) do
-    callbacks = case group do
-      :invoke -> [invoke: 3]
-      :resources -> [open_scope: 3, close_scope: 3, release: 4]
-      :eligibility -> [describe: 2, subscribe: 3, unsubscribe: 3]
-    end
+    callbacks =
+      case group do
+        :invoke -> [invoke: 3]
+        :resources -> [open_scope: 3, close_scope: 3, release: 4]
+        :eligibility -> [describe: 2, subscribe: 3, unsubscribe: 3]
+      end
 
     if is_list(exports) and Enum.all?(callbacks, &(&1 in exports)),
-      do: :ok, else: {:error, Error.new(if(group == :invoke, do: :invalid_executor, else: :unsupported_capability),
-                                        "", %{"group" => Atom.to_string(group)})}
+      do: :ok,
+      else:
+        {:error,
+         Error.new(
+           if(group == :invoke, do: :invalid_executor, else: :unsupported_capability),
+           "",
+           %{"group" => Atom.to_string(group)}
+         )}
   end
 end

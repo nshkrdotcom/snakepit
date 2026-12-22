@@ -3,13 +3,20 @@ defmodule Snakepit.Core.Operation do
   alias Snakepit.Core.{Contract, OperationRef, Value}
   @enforce_keys [:namespace, :name, :payload]
   defstruct [:namespace, :name, :payload, :ref]
-  @type t :: %__MODULE__{namespace: binary(), name: binary(), payload: Value.t(), ref: OperationRef.t() | nil}
+
+  @type t :: %__MODULE__{
+          namespace: binary(),
+          name: binary(),
+          payload: Value.t(),
+          ref: OperationRef.t() | nil
+        }
 
   def validate(%__MODULE__{namespace: namespace, name: name, payload: payload, ref: ref}) do
     if Contract.id?(namespace) and Contract.id?(name) and
          (is_nil(ref) or OperationRef.valid?(ref)),
-      do: Value.validate(payload),
-      else: Contract.error(:invalid_operation, "Operation names must be nonempty bounded strings")
+       do: Value.validate(payload),
+       else:
+         Contract.error(:invalid_operation, "Operation names must be nonempty bounded strings")
   end
 
   def validate(_), do: Contract.error(:invalid_operation, "Expected an Operation")
