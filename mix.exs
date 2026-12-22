@@ -43,7 +43,7 @@ defmodule Snakepit.Workspace.MixProject do
               id: "snakepit-docs",
               command: "mix",
               args: argv,
-              cd: Path.join(__DIR__, "core/snakepit"),
+              cd: Path.join(__DIR__, "core/snakepit_runtime"),
               env: %{"MIX_ENV" => "dev"}
             )
           ]
