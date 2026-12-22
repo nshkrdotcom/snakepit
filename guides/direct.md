@@ -1,0 +1,88 @@
+# Snakepit Direct
+
+## Linked local clients
+
+Snakepit.Direct.start_link/1 accepts a trusted launch map with id, exe, argv, catalog, digest and release. An optional `env` map supplies child-only values for local execution. The binding preserves the host SystemRoot on Windows. Remote profiles bind their own environment. Use await_ready/2 and context/1 to obtain a pinned target, executor and options. See the [generated consumer](https://github.com/nshkrdotcom/snakebridge/blob/rfc/002-v2-architecture/guides/direct.md) for profile preparation. Each endpoint binds once to one asynchronous Sub session on the original VM. The serial gate rejects concurrent calls before mailbox delivery. Never retry unknown work. Stop returns separate custody evidence. Linked sessions run without lease renewal.
+
+## Independent stdio
+
+Include the optional Managed and SubInd source applications. `Snakepit.Direct.start_link(profile, custody)` uses the same Worker.Stdio endpoint as the linked client. The trusted custody map contains a SubInd client, a 16-byte namespace, the target containment and an exclusive absolute record path in private persistent storage. For agent execution provide the approved profile name and TLS client configuration. See the [deployment example](https://github.com/nshkrdotcom/snakebridge/blob/rfc/002-v2-architecture/guides/direct.md#independent-custody).
+
+Managed stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Separate custody and guest renewals use the configured lease (30 seconds by default). A blocked lane can expire. Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
+
+## Other profiles and outcomes
+
+The default managed deployment requires an explicit `admission_policy`.
+Supply `Evidence.bindings` as a trusted map from each exact operation/interface
+pair to the one approved binding ID. Match `Grant.access.binding_id` to that entry,
+the release, authority and actual request. Dynamic calls require an explicit
+`admission_mode: :trusted_dynamic`. Scope controls keep their owner checks.
+
+Direct resolves familiar presets or accepts host-supplied `Deployment.Transport`
+and `Deployment.Custody` declarations. Core checks shape, required facilities,
+isolation, resources and representations against `needs`. Select an explicit
+binding and owner for custom mechanisms. Declarations never certify a live
+deployment. A managed driver still verifies containment and authentication.
+
+The authority uses the installed definition to assess the result. No caller validator is accepted.
+Pit settles before worker publication. A correlated completed result with a
+bad value remains completed with `:invalid_foreign_result`, no value and a
+quarantine decision. A lost reply remains unknown. No outcome proves OS cleanup.
+See the [decision record](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/contract-ownership.md).
+
+
+Select the source Mix dependency from a sibling project.
+
+    {:snakepit_direct, path: "../snakepit/core/snakepit_direct"}
+
+Worker and the Sub adapter are included. A trusted backend implementing invoke/3 can execute an operation directly.
+
+    target = %Snakepit.Core.Target{authority_id: "app", selector: {:backend, "local"}}
+    {:ok, client} = Snakepit.Direct.bind(target, MyExecutor)
+    outcome = Snakepit.Direct.invoke(client, request)
+    :ok = Snakepit.Direct.stop(client)
+
+This borrows a backend. Stop releases no external resources. The backend checks all requirements before dispatch and returns a correlated outcome. Missing evidence must reject. A CLI deployment prepares a command spec once and acquires custody per attempt. Embedded Rust requires a separate opt-in adapter. Both deployment adapters are deferred. Neither creates a resident endpoint.
+
+## Persistent endpoints
+
+For an explicitly attached gRPC endpoint add snakepit_grpc. The caller owns a DynamicSupervisor and each successful endpoint connection returns one pinned client.
+
+    {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
+    {:ok, client} = Snakepit.Direct.connect(host,
+      id: "reader", transport: :grpc, custody: :attached, catalog: catalog, admission_policy: policy, binding_options: grpc_options)
+    outcome = Snakepit.Direct.invoke(client, request)
+    :ok = Snakepit.Direct.stop(client)
+
+Repeat connect for independent clients. No client registry, pool or auto-reconnect. A replacement needs a fresh pin. Use the same binding and options in Full via Snakepit.transport("reader", :grpc, catalog: catalog, admission_policy: policy, binding_options: grpc_options) and pass the returned worker entry to Snakepit.Runtime. Full supplies names, lifecycle and scheduling. Both call the same serial Endpoint. Guest language stays outside the transport.
+
+## Custody
+
+The linked profile uses inherited stdio on the original local VM. Stop requires final process-group confirmation on Linux and private Job confirmation on Windows. A root exit, lost connection or expired caller alone cannot prove cleanup. Direct rejects independent custody. Managed recovery and independent execution require their own integration evidence. See the [runtime contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/direct.md).
+
+## Host installation
+
+Install `catalog: catalog` on each contract-bound authority. Dedicated
+VM-bound Sub Direct copied calls use the installed approval by default.
+Use `admission_policy: policy` for explicit restrictions, attached services,
+scopes, delegation or shared hosts. `Core.Catalog.new(id, deployment_id, definitions)`
+rejects duplicate pairs or binding IDs. Use a verified immutable release pin.
+A host adapter implements `Core.Definition.lower/3` and `validate_result/2`.
+Only the selected definition may construct the concrete dispatch. The adapter
+must be deterministic, bounded and free of foreign effects.
+
+For dynamic authorization the host calls `policy.(request, authority, access)` after resolution. Check
+`access.principal`, the semantic input and the concrete `access.dispatch`,
+binding, release and scope. Return independently established Evidence and an
+exact Grant including that access. No caller field selects the principal.
+A dedicated local application defaults to `Principal.local/0`. For shared
+hosts install `principal_resolver: resolver` at startup. It receives `%{sender: sender, owner: owner}`. Validate the actual sender against the owner or an approved forwarder using host session state. Warmup uses the endpoint sender and `:warmup` owner. Return `{:ok, principal}` only for a current attested principal.
+Reject absent or revoked sessions. Never derive identity from a user-provided PID.
+Only trusted local forwarders preserve owner metadata. Untrusted clients must
+enter through an authenticating host boundary.
+
+Pool indexes contain pair membership by catalog ID, separate from eligibility
+snapshots. The endpoint repeats selection and authorization on every attempt.
+An invoke-only executor uses the same pure prepare, admission and assessment
+steps without starting an endpoint. Named services and explicit trusted dynamic
+endpoints take direct operations. Keep reserved cleanup on the resource API.

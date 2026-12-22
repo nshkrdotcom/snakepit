@@ -1,0 +1,32 @@
+syntax = "proto3";
+package snakepit.session.v1;
+
+// Concurrent profile only. Hello/Accept use this envelope before payload codec selection.
+service Session { rpc Exchange(stream Frame) returns (stream Frame); }
+enum Kind {
+  INVALID = 0; HELLO = 1; ACCEPT = 2; OPEN = 3; DATA = 4; ATTACHMENT = 5;
+  GAP = 6; CREDIT = 7; CANCEL = 8; CANCEL_ACK = 9; TERMINAL = 10;
+  QUIESCENT = 11; RELEASE = 12; LEASE = 13; REVOKE = 14; CLOSE = 15;
+}
+enum Initiator { UNSPECIFIED = 0; HOST = 1; GUEST = 2; }
+message Lane {
+  string id = 1; uint32 max_in_flight = 2; uint64 max_pending_bytes = 3;
+  string affinity = 4; string on_cancel = 5;
+}
+message Negotiation {
+  string release_id = 1; repeated Lane lanes = 2;
+  repeated string codecs = 3; // Exactly one in ACCEPT.
+  repeated string representations = 4; repeated string attachments = 5;
+  uint64 max_frame_bytes = 6; uint64 max_pending_bytes = 7;
+  uint64 max_items = 8; uint64 control_bytes = 9; repeated Initiator initiators = 10;
+}
+message Chunk {
+  string id = 1; string representation = 2; uint64 total_bytes = 3;
+  uint64 offset = 4; bool final_chunk = 5; bytes raw = 6;
+}
+message Frame {
+  bytes epoch = 1; Initiator initiator = 2; uint64 stream_id = 3;
+  uint64 sequence = 4; Kind kind = 5; string lane = 6; string attempt_id = 7;
+  uint64 items = 8; uint64 byte_credit = 9;
+  oneof body { Negotiation negotiation = 10; bytes payload = 11; Chunk chunk = 12; }
+}

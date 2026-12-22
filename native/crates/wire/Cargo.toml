@@ -1,0 +1,9 @@
+[package]
+name = "snakepit-wire"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"
+serde = "1"
