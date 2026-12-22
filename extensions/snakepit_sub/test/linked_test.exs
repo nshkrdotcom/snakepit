@@ -1,7 +1,7 @@
 defmodule Snakepit.Sub.LinkedTest do
   use ExUnit.Case, async: true
 
-  alias Snakepit.Sub.Binding
+  alias SubCore.Channel, as: Binding
   @scope Binding.containment()
   @exit if @scope == :strong, do: {:windows_code, 0}, else: {:code, 0}
 
@@ -36,7 +36,7 @@ defmodule Snakepit.Sub.LinkedTest do
     assert_receive {:sub_reply, ^start, {:ok, handle}}, 5500
     # Identify the monitored process only for fault injection.
     {:monitors, before_bind} = Process.info(self(), :monitors)
-    assert {:ok, binding} = Binding.bind(handle)
+    assert {:ok, binding} = Binding.bind(handle, Sub)
     {:monitors, after_bind} = Process.info(self(), :monitors)
     assert [{:process, session}] = after_bind -- before_bind
 
@@ -68,7 +68,7 @@ defmodule Snakepit.Sub.LinkedTest do
   test "asynchronous byte transfer, event credit and final containment cleanup" do
     assert {:ok, start} = launch(sort())
     assert_receive {:sub_reply, ^start, {:ok, handle}}, 5500
-    assert {:ok, state} = Binding.bind(handle)
+    assert {:ok, state} = Binding.bind(handle, Sub)
     assert {:ok, ref} = command(state, :monitor)
     assert_receive {:sub, ^ref, _, seq, _}, 5000
     assert :ok = command(state, {:ack_monitor, ref, seq})

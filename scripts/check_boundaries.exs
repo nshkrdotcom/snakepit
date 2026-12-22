@@ -2,30 +2,15 @@ Mix.start()
 
 expected = [
   snakepit_core: [],
-  snakepit_worker: [:snakepit_core],
+  snakepit: [:snakepit_core],
   snakepit_pool: [:snakepit_core],
-  snakepit_managed: [:snakepit_core, :snakepit_worker],
-  snakepit_grpc: [:snakepit_core],
+  snakepit_runtime: [:snakepit, :snakepit_core],
+  snakepit_grpc: [:snakepit_core, :snakepit],
   snakepit_jobs: [:snakepit_core],
-  snakepit_sub: [:snakepit_core, :snakepit_worker, :sub],
-  snakepit_direct: [:snakepit_core, :snakepit_worker, :snakepit_sub],
-  snakepit: [
-    :snakepit_core,
-    :snakepit_worker,
-    :snakepit_pool,
-    :snakepit_managed,
-    :snakepit_grpc,
-    :snakepit_direct,
-    :snakepit_sub,
-    :sub_ind
-  ]
+  snakepit_sub: [:snakepit_core, :snakepit, :sub_core, :sub],
+  snakepit_sub_ind: [:snakepit_core, :snakepit, :sub_core, :sub_ind]
 ]
-
-optional = %{
-  snakebridge_direct: [:pythonx],
-  snakepit_direct: [:snakepit_managed],
-  snakepit_sub: [:sub_ind]
-}
+optional = %{snakepit_runtime: [:snakepit_pool]}
 
 root = Path.expand("..", __DIR__)
 paths = Path.wildcard(Path.join(root, "{core,apps,extensions,tools}/*/mix.exs"))
@@ -60,7 +45,7 @@ for {app, required} <- expected do
       true =
         elem(dep, 0) in Map.get(
           %{
-            snakepit: [:telemetry, :ex_doc],
+            snakepit_runtime: [:telemetry, :ex_doc],
             snakebridge: [:ex_doc],
             snakepit_jobs: [:exqlite],
             snakepit_grpc: [:mint, :jason, :grpc, :protobuf]

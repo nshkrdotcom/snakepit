@@ -119,11 +119,13 @@ defmodule Snakepit.Core.GuestMessage do
         nil ->
           Outcome.completed(r, unwrap(v))
 
-        %{"code" => code, "message" => msg, "details" => %{"type" => "null"} = details} = error
-        when map_size(error) == 3 and map_size(details) == 1 and is_binary(code) and
+        %{"code" => code, "message" => msg, "details" => details} = error
+        when map_size(error) == 3 and is_binary(code) and
                is_binary(msg) ->
           nil = unwrap(v)
-          Outcome.failed(r, Error.new(code, msg))
+          detail = unwrap(details)
+          true = is_map(detail) and not is_struct(detail)
+          Outcome.failed(r, Error.new(code, msg, detail))
       end
 
     true = Outcome.valid_for?(receipt, r)

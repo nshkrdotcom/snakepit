@@ -5,7 +5,8 @@ defmodule Snakepit.PoolTest do
   defmodule Executor do
     @behaviour Snakepit.Core.Executor
     def invoke(target, request, opts) do
-      caller = Keyword.fetch!(opts, :caller)
+      true = self() == Keyword.fetch!(opts, :caller)
+      caller = Keyword.fetch!(opts, :observer)
       send(caller, {:executing, self(), target, request})
       receive do
         :complete -> Outcome.completed(request, request.operation.payload)
@@ -35,14 +36,14 @@ defmodule Snakepit.PoolTest do
 
   defp start_pool(opts \\ []) do
     workers = [%Target{authority_id: "host", selector: {:worker, "one"}}]
-    start_supervised!({Snakepit.Pool, Keyword.merge([workers: workers, executor: Executor], opts)})
+    start_supervised!({Snakepit.Pool, Keyword.merge([workers: workers, executor: Executor, executor_options: [observer: self()]], opts)})
   end
 
-  test "same original owner and trace pass through the coordinator task" do
+  test "same original owner and trace reach the executor directly" do
     pool = start_pool()
-    owner = self()
-    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("call"), caller: owner) end)
+    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("call")) end)
     assert_receive {:executing, runner, target, observed}
+    assert runner == task.pid
     assert target.selector == {:worker, "one"}
     assert observed.trace.trace_id == "trace"
     assert observed.budget_ms <= 5_000
@@ -53,8 +54,7 @@ defmodule Snakepit.PoolTest do
 
   test "queue bound is enforced before any extra execution" do
     pool = start_pool(max_queue: 0)
-    owner = self()
-    first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first"), caller: owner) end)
+    first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first")) end)
     assert_receive {:executing, runner, _, _}
     assert %Outcome{status: :rejected, error: %{code: :queue_full}} =
       Snakepit.Pool.invoke(pool, request("second"))
@@ -65,8 +65,7 @@ defmodule Snakepit.PoolTest do
 
   test "queued owner death removes both logical and physical queue entry" do
     pool = start_pool(max_queue: 1)
-    owner = self()
-    first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first"), caller: owner) end)
+    first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first")) end)
     assert_receive {:executing, runner, _, _}
     queued = spawn(fn -> Snakepit.Pool.invoke(pool, request("queued")) end)
     # A synchronization call after the submit is not a cross-sender ordering guarantee;
@@ -81,8 +80,7 @@ defmodule Snakepit.PoolTest do
   test "mailbox residence consumes the caller budget before dispatch" do
     pool = start_pool()
     :ok = :sys.suspend(pool)
-    owner = self()
-    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("expired", 20), caller: owner) end)
+    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("expired", 20)) end)
     await_mailbox(pool, 100)
     receive do after 50 -> :ok end
     :ok = :sys.resume(pool)
@@ -99,40 +97,6 @@ defmodule Snakepit.PoolTest do
     pool = start_pool()
     assert {:error, %{code: :scope_open_unknown}} =
       Snakepit.Pool.open_scope(pool, "outcome-instead-of-scope")
-  end
-
-  test "a live forwarder receives rejection when its queued owner dies" do
-    pool = start_pool(max_queue: 1)
-    observer = self()
-    first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first"), caller: observer) end)
-    assert_receive {:executing, runner, _, _}
-    owner = spawn(fn -> receive do :stop -> :ok end end)
-    forwarded = Task.async(fn -> Snakepit.Pool.invoke(pool, request("queued"), caller: owner) end)
-    await_queue(pool, 1, 100)
-    Process.exit(owner, :kill)
-    assert %Outcome{status: :rejected, error: %{code: :caller_down}} = Task.await(forwarded)
-    assert %{active: 1, queued: 0} = Snakepit.Pool.status(pool)
-    send(runner, :complete)
-    assert %Outcome{status: :completed} = Task.await(first)
-  end
-
-  test "a live forwarder receives uncertainty when its dispatched owner dies" do
-    pool = start_pool()
-    observer = self()
-    owner = spawn(fn ->
-      receive do
-        {:executing, _, _, _} = event ->
-          send(observer, event)
-          receive do :stop -> :ok end
-      end
-    end)
-    forwarded = Task.async(fn -> Snakepit.Pool.invoke(pool, request("active"), caller: owner) end)
-    assert_receive {:executing, runner, _, _}
-    monitor = Process.monitor(runner)
-    Process.exit(owner, :kill)
-    assert %Outcome{status: :unknown, error: %{code: :caller_down}} = Task.await(forwarded)
-    assert %{active: 0, queued: 0} = Snakepit.Pool.status(pool)
-    assert_receive {:DOWN, ^monitor, :process, ^runner, _}
   end
 
   defp await_mailbox(_, 0), do: flunk("call never reached suspended pool")

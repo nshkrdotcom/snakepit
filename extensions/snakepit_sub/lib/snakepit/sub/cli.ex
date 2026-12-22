@@ -7,7 +7,8 @@ defmodule Snakepit.Sub.CLI do
   """
   alias Snakepit.Core.{Error, Operation, Value}
   @callback argv(Operation.t()) :: {:ok, [binary()]} | {:error, Error.t()}
-  @callback decode(SubCore.Contract.Result.t(), binary()) :: {:ok, Value.t()} | {:error, Error.t()}
+  @callback decode(SubCore.Contract.Result.t(), binary()) ::
+              {:ok, Value.t()} | {:error, Error.t()}
 
   @behaviour Snakepit.Core.Executor
   def prepare(_, _), do: Error.deferred("cli.run_once")
@@ -17,5 +18,6 @@ defmodule Snakepit.Sub.CLI do
   # Cessation, output completeness and program-level success are distinct.
   def settle(%{output_complete?: true, cleanup: {:confirmed, _}} = result, stdout, codec)
       when is_binary(stdout), do: codec.decode(result, stdout)
+
   def settle(_, _, _), do: {:error, Error.new(:incomplete_command_evidence)}
 end

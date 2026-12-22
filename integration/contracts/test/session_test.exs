@@ -33,7 +33,7 @@ defmodule Reference.SessionTest do
     assert {:ok, state, _} = Session.step(state, {:opened, a, "a", "attempt-a"})
     assert {:ok, state, _} = Session.step(state, {:opened, b, "b", "attempt-b"})
     assert {:ok, state, _} = Session.step(state, {:control, {:credit, a, 1, 4}})
-    chunk = %Session.Frame{epoch: "live", initiator: :host, stream_id: 1, sequence: 1,
+    chunk = %Session.Frame{attempt_id: "attempt-a", epoch: "live", initiator: :host, stream_id: 1, sequence: 1,
       kind: :attachment, payload: "part", attachment: %{id: "x", representation: "raw",
         total_bytes: 8, offset: 0, final: false}}
     assert {:ok, state, _} = Session.step(state, {:received, chunk})
@@ -41,7 +41,7 @@ defmodule Reference.SessionTest do
     ack = %{chunk | sequence: 2, kind: :cancel_ack, payload: nil, attachment: nil}
     assert {:ok, state, actions} = Session.step(state, {:received, ack})
     refute {:release_slot, a} in actions
-    done = %{ack | stream_id: 2, sequence: 1, kind: :terminal, payload: "ok"}
+    done = %{ack | attempt_id: "attempt-b", stream_id: 2, sequence: 1, kind: :terminal, payload: "ok"}
     assert {:ok, state, _} = Session.step(state, {:received, done})
     assert {:ok, state, actions} = Session.step(state, {:received,
       %{done | kind: :quiescent, payload: nil, sequence: 2}})

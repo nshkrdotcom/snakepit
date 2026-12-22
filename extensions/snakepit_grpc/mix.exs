@@ -7,6 +7,7 @@ defmodule SnakepitGRPC.MixProject do
       version: "1.0.0",
       elixir: "~> 1.18",
       deps: [
+        {:snakepit, path: "../../core/snakepit"},
         {:snakepit_core, path: "../../core/snakepit_core"},
         {:grpc, "~> 1.1.0"},
         {:mint, "~> 1.9"},

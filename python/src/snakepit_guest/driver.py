@@ -5,6 +5,7 @@ from .lease import Lease
 import secrets
 import struct
 import sys
+import os
 from . import decode, encode, require, FRAME
 
 
@@ -47,6 +48,20 @@ def validate_request(request):
         and trace["tracestate"] is None
         and trace["metadata"]["type"] == "map"
     )
+    labels = trace["metadata"]["value"]
+    require(type(labels) is list and len(labels) <= 64)
+    seen = set()
+    size = 0
+    for key, label in labels:
+        require(type(key) is str and key not in seen and set(label) == {"type", "value"})
+        seen.add(key)
+        kind, value = label["type"], label["value"]
+        require((kind == "string" and type(value) is str)
+                or (kind == "boolean" and type(value) is bool)
+                or (kind == "integer" and type(value) is str and len(value) <= 20
+                    and str(int(value)) == value and -(2**63) <= int(value) < 2**63))
+        size += len(key.encode()) + (len(value.encode()) if kind == "string" else 0)
+    require(size <= 4096)
     require(set(request["operation"]) == {"name", "namespace", "ref", "payload"})
 
 
@@ -77,9 +92,17 @@ def response(packet, body):
     )
 
 
-def serve(handler):
-    source, sink = sys.stdin.buffer, sys.stdout.buffer
-    sys.stdout = sys.stderr
+def serve(factory):
+    # Keep protocol pipes private before importing any workload or C extension.
+    with os.fdopen(os.dup(0), "rb") as source, os.fdopen(os.dup(1), "wb") as sink:
+        with open(os.devnull, "rb") as empty:
+            os.dup2(empty.fileno(), 0)
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        run(factory(), source, sink)
+
+
+def run(handler, source, sink):
     packet = receive(source)
     hello = packet["body"]
     require(

@@ -9,6 +9,7 @@ defmodule Snakepit.Worker.Endpoint do
   Unknown results quarantine the endpoint. Killing a task is not evidence that
   guest execution stopped. OS reclamation belongs to a separate Custodian.
   """
+  import Snakepit.Core.Authority, only: [validate_handles: 2, contains_handle?: 1]
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Worker.Observation
@@ -810,28 +811,6 @@ defmodule Snakepit.Worker.Endpoint do
   defp same_scope?(left, right),
     do: Map.delete(Map.from_struct(left), :pool) == Map.delete(Map.from_struct(right), :pool)
 
-  defp validate_handles(%Handle{} = handle, scope) do
-    if Handle.valid_for?(handle, scope), do: :ok, else: {:error, Error.new(:stale_handle)}
-  end
-
-  defp validate_handles(%Value.Extension{value: value}, scope), do: validate_handles(value, scope)
-  defp validate_handles(%_{} = _value, _scope), do: :ok
-  defp validate_handles(value, scope) when is_list(value), do: validate_children(value, scope)
-
-  defp validate_handles(value, scope) when is_map(value),
-    do: validate_children(Map.values(value), scope)
-
-  defp validate_handles(_, _), do: :ok
-
-  defp validate_children(children, scope) do
-    Enum.reduce_while(children, :ok, fn value, :ok ->
-      case validate_handles(value, scope) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
   defp admitted(request, action, deadline, state, prepared, principal) do
     %Admitted{request: request, action: action, deadline: deadline, prepared: prepared, principal: principal,
               fence: Requirements.fence(description(state))}
@@ -999,15 +978,7 @@ defmodule Snakepit.Worker.Endpoint do
 
   defp publishes_resource?(_, _), do: false
 
-  defp contains_handle?(%Handle{}), do: true
-  defp contains_handle?(%Value.Extension{value: value}), do: contains_handle?(value)
-  defp contains_handle?(%_{}), do: false
-  defp contains_handle?(value) when is_list(value), do: Enum.any?(value, &contains_handle?/1)
 
-  defp contains_handle?(value) when is_map(value),
-    do: Enum.any?(Map.values(value), &contains_handle?/1)
-
-  defp contains_handle?(_), do: false
 
   defp publication_failure(active, outcome) do
     if match?({:open_scope, _}, active.action),

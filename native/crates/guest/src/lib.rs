@@ -1,4 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#[allow(unsafe_code)]
+mod streams;
 use serde_json::Value;
 use snakepit_wire::{decode, Result, CAP};
 use std::io::Read;
@@ -15,6 +17,41 @@ fn valid_id(v: &Value, n: usize) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             && s.bytes().any(|b| b != b'0')
     })
+}
+fn labels(map: &Value) -> bool {
+    let Some(rows) = map["value"].as_array() else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut size = 0;
+    fields(map, "type value")
+        && map["type"] == "map"
+        && rows.len() <= 64
+        && rows.iter().all(|row| {
+            let Some([key, label]) = row.as_array().map(Vec::as_slice) else {
+                return false;
+            };
+            let Some(key) = key.as_str() else {
+                return false;
+            };
+            size += key.len();
+            if !seen.insert(key) || !fields(label, "type value") {
+                return false;
+            }
+            let v = &label["value"];
+            let valid = match label["type"].as_str() {
+                Some("boolean") => v.is_boolean(),
+                Some("string") => v.as_str().is_some_and(|s| {
+                    size += s.len();
+                    true
+                }),
+                Some("integer") => v
+                    .as_str()
+                    .is_some_and(|s| s.parse::<i64>().is_ok_and(|i| i.to_string() == s)),
+                _ => false,
+            };
+            valid && size <= 4096
+        })
 }
 fn valid_request(r: &Value) -> bool {
     let t = &r["trace"];
@@ -33,7 +70,7 @@ fn valid_request(r: &Value) -> bool {
         && (t["parent_span_id"].is_null() || valid_id(&t["parent_span_id"], 16))
         && t["trace_flags"] == "00"
         && t["tracestate"].is_null()
-        && t["metadata"]["type"] == "map"
+        && labels(&t["metadata"])
         && fields(&r["operation"], "name namespace ref payload")
 }
 pub fn read_frame(input: &mut impl Read) -> Result<(Value, Vec<u8>)> {
@@ -68,8 +105,7 @@ fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
     )
 }
 pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Result<()> {
-    let mut input = std::io::stdin().lock();
-    let mut sink = std::io::stdout().lock();
+    let (mut input, mut sink) = streams::isolate().map_err(|_| "stdio")?;
     let (p, _) = read_frame(&mut input)?;
     let h = &p["body"];
     if !fields(h,"client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities")
@@ -163,12 +199,16 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
                     .as_u64()
                     .filter(|v| (1..=86400000).contains(v))
                     .ok_or("budget")?;
-                let (value, tail, error) = match handler.invoke(&req, &raw, budget) {
+                let (value, tail, error) = match std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| handler.invoke(&req, &raw, budget)),
+                )
+                .map_err(|_| "handler panic")?
+                {
                     Ok((v, b)) => (v, b, Value::Null),
                     Err("foreign_error") => (
                         json!({"type":"null"}),
                         vec![],
-                        json!({"code":"foreign_error","message":"Rust call failed","details":{"type":"null"}}),
+                        json!({"code":"foreign_error","message":"Rust call failed","details":{"type":"map","value":[]}}),
                     ),
                     Err(e) => return Err(e),
                 };

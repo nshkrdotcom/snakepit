@@ -38,18 +38,11 @@ defmodule Snakepit.Core.Executor do
   def admit_shape(exports, %Request{scope: nil, operation: op}) do
     cond do
       match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) -> check(exports, :resources)
-      contains_handle?(Request.input(op)) -> {:error, Error.new(:scope_required)}
+      Snakepit.Core.Authority.contains_handle?(Request.input(op)) -> {:error, Error.new(:scope_required)}
       true -> :ok
     end
   end
   def admit_shape(exports, %Request{}), do: check(exports, :resources)
-
-  defp contains_handle?(%Handle{}), do: true
-  defp contains_handle?(%Snakepit.Core.Value.Extension{value: value}), do: contains_handle?(value)
-  defp contains_handle?(list) when is_list(list), do: Enum.any?(list, &contains_handle?/1)
-  defp contains_handle?(map) when is_map(map) and not is_struct(map),
-    do: Enum.any?(map, fn {_, value} -> contains_handle?(value) end)
-  defp contains_handle?(_), do: false
 
   def check(exports, group) do
     callbacks = case group do

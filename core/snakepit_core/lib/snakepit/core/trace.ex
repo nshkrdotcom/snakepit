@@ -14,7 +14,14 @@ defmodule Snakepit.Core.Trace do
   def validate(%__MODULE__{} = trace) do
     if Contract.id?(trace.trace_id) and Contract.id?(trace.span_id) and
          (is_nil(trace.parent_span_id) or Contract.id?(trace.parent_span_id)) and
-         is_map(trace.metadata) do
+         is_map(trace.metadata) and not is_struct(trace.metadata) and
+         map_size(trace.metadata) <= 64 and
+         Enum.all?(trace.metadata, fn {key, label} ->
+           is_binary(key) and
+             (is_binary(label) or is_boolean(label) or
+                (is_integer(label) and
+                   label in -9_223_372_036_854_775_808..9_223_372_036_854_775_807))
+         end) do
       Value.validate(trace.metadata, max_depth: 4, max_items: 64, max_bytes: 4096)
     else
       Contract.error(:invalid_trace, "Trace identifiers and bounded metadata are required")
@@ -28,7 +35,12 @@ defmodule Snakepit.Core.Trace do
     do: %{parent | parent_span_id: parent.span_id, span_id: span_id}
 
   def correlation(%{trace: %__MODULE__{} = trace, request_id: request, attempt_id: attempt}) do
-    %{"trace_id" => trace.trace_id, "span_id" => trace.span_id,
-      "parent_span_id" => trace.parent_span_id, "request_id" => request, "attempt_id" => attempt}
+    %{
+      "trace_id" => trace.trace_id,
+      "span_id" => trace.span_id,
+      "parent_span_id" => trace.parent_span_id,
+      "request_id" => request,
+      "attempt_id" => attempt
+    }
   end
 end

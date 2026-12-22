@@ -1,6 +1,6 @@
 defmodule Snakepit.Direct do
   @moduledoc """
-  Use start_link/1 for linked custody or start_link/2 with explicit Independent custody.
+  Supply an explicit custody provider and its settings to start_link/2.
   A supervised connection uses the host-provided supervisor.
   """
   alias Snakepit.Core.{Deployment, Error, Executor, Outcome, Request, Target}
@@ -11,39 +11,14 @@ defmodule Snakepit.Direct do
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}
 
-  @independent Snakepit.Sub.Independent
-  @store Snakepit.Managed.Intent
-
-  def start_link(profile), do: start_link(profile, :linked)
-
-  def start_link(profile, :linked) do
-    p = Map.merge(profile, %{containment: Snakepit.Sub.Binding.containment(), ttl: nil})
-    Snakepit.Worker.Stdio.start_link(p, Snakepit.Sub.Binding)
+  def start_link(profile, %{provider: provider} = custody) when is_atom(provider) do
+    provider.launch(profile, Map.delete(custody, :provider))
   end
 
-  def start_link(profile, custody) do
-    if Code.ensure_loaded?(@store) and Code.ensure_loaded?(@independent) and
-         apply(@independent, :valid?, [custody]) do
-      p =
-        Map.merge(profile, %{
-          containment: custody.containment,
-          ttl: Map.get(custody, :lease_ms, 30000),
-          custody: custody,
-          store: @store,
-          provider: @independent
-        })
+  def start_link(_, _), do: {:error, Error.new(:invalid_custody)}
 
-      Snakepit.Worker.Stdio.start_link(p, Snakepit.Sub.Binding)
-    else
-      {:error, Error.new(:invalid_custody)}
-    end
-  end
-
-  def reclaim(custody) do
-    if Code.ensure_loaded?(@store) and Code.ensure_loaded?(@independent),
-      do: apply(@independent, :reclaim, [custody, @store]),
-      else: {:error, Error.new(:invalid_custody)}
-  end
+  def reclaim(%{provider: provider} = custody),
+    do: provider.reclaim(Map.delete(custody, :provider))
 
   def context(pid) do
     with {:ok, target, options} <- Snakepit.Worker.Stdio.context(pid),
@@ -131,8 +106,7 @@ defmodule Snakepit.Direct do
   end
 
   defp acquire(%Deployment{shape: shape} = plan, _, opts) when shape in [:local, :one_shot] do
-    default = if plan.transport == :cli, do: Snakepit.Sub.CLI
-    backend = Keyword.get(opts, :backend, default)
+    backend = opts[:backend]
     target = %Target{authority_id: plan.authority, selector: {:backend, plan.id}}
 
     if is_atom(backend) and Code.ensure_loaded?(backend) and

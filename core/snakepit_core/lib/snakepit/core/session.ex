@@ -158,7 +158,7 @@ defmodule Snakepit.Core.Session do
 
   def step(%{selection: p} = s, {:opened, %Key{} = key, lane, attempt}) do
     with true <-
-           key.epoch == p.epoch and key.initiator in p.initiators and
+           is_binary(attempt) and byte_size(attempt) in 1..128 and is_integer(key.stream_id) and key.epoch == p.epoch and key.initiator in p.initiators and
              key.stream_id > Map.get(s.high, key.initiator, 0),
          %Lane{} = l <- Enum.find(p.lanes, &(&1.id == lane)),
          true <- Enum.count(s.streams, fn {_, x} -> x.lane == lane end) < l.max_in_flight do
@@ -184,10 +184,13 @@ defmodule Snakepit.Core.Session do
     end
   end
 
-  def step(s, {:control, {:credit, key, n, b}}) when n > 0 and b > 0 do
+  def step(s, {:control, {:credit, key, n, b}}) when is_integer(n) and is_integer(b) and n > 0 and b > 0 do
     change(s, key, fn x ->
-      if x.phase == :open and x.items + n <= s.selection.max_items and
-           x.bytes + b <= min(x.limit, s.selection.max_pending_bytes),
+      {items, bytes, lane_bytes} = Enum.reduce(s.streams, {n, b, b}, fn {_, stream}, {i, total, lane} ->
+        {i + stream.items, total + stream.bytes, if(stream.lane == x.lane, do: lane + stream.bytes, else: lane)}
+      end)
+      if x.phase == :open and items <= s.selection.max_items and
+           bytes <= s.selection.max_pending_bytes and lane_bytes <= x.limit,
          do: %{x | items: x.items + n, bytes: x.bytes + b}
     end)
   end
@@ -201,7 +204,7 @@ defmodule Snakepit.Core.Session do
     key = %Key{epoch: f.epoch, initiator: f.initiator, stream_id: f.stream_id}
 
     change(s, key, fn x ->
-      if f.sequence == x.sequence + 1 do
+      if f.attempt_id == x.attempt and f.sequence == x.sequence + 1 do
         x = %{x | sequence: f.sequence}
 
         case f.kind do

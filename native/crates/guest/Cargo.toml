@@ -8,3 +8,7 @@ publish = false
 serde_json = "1"
 snakepit-wire = { path = "../wire" }
 getrandom = "0.4"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

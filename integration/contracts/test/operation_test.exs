@@ -29,7 +29,7 @@ defmodule Reference.OperationTest do
     assert Outcome.valid_for?(result, request)
 
     refute Enum.any?(Application.loaded_applications(), fn {app, _, _} ->
-             app in [:sub, :snakepit_pool, :snakepit_managed]
+             app in [:sub, :snakepit_pool, :snakepit_runtime]
            end)
   end
 

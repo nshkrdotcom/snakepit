@@ -45,12 +45,7 @@ defmodule Snakepit.Runtime do
   # Store ambiguity fences every dependent slot. No automatic retry,
   # marker deletion or speculative reuse on the same boot.
   defp reconcile(store) do
-    provider = store[:provider]
-    opts = Keyword.get(store, :provider_options, [])
-    case if(provider == Snakepit.Worker.Systemd, do: provider.acquire(opts), else: {:ok, opts}) do
-      {:ok, locked} -> reconcile_locked(Keyword.put(store, :provider_options, locked))
-      _ -> {:blocked, store, :lock_unavailable}
-    end
+    reconcile_locked(Keyword.put_new(store, :provider_options, []))
   catch
     _, _ -> {:blocked, store, :acquisition_failed}
   end
@@ -150,14 +145,6 @@ defmodule Snakepit.Config do
     unless Enum.all?(store_ids, &Contract.id?/1) and Enum.uniq(store_ids) == store_ids,
       do: raise(ArgumentError, "lifecycle store identities must be unique bounded strings")
     Enum.each(stores, &Keyword.fetch!(&1, :provider))
-    store_domains = for store <- stores, provider = Keyword.fetch!(store, :provider), provider == Snakepit.Worker.Systemd do
-      options = Keyword.get(store, :provider_options, [])
-      directory = Keyword.fetch!(options, :record_dir)
-      {Path.expand(directory), Keyword.get(options, :store_namespace, Path.expand(directory))}
-    end
-    unless length(Enum.uniq_by(store_domains, &elem(&1, 0))) == length(store_domains) and
-         length(Enum.uniq_by(store_domains, &elem(&1, 1))) == length(store_domains),
-      do: raise(ArgumentError, "Systemd stores require disjoint recovery locations and manager-domain namespaces")
     ids = Enum.map(workers, &Keyword.fetch!(&1, :id))
     pool_ids = Enum.map(pools, &Keyword.fetch!(&1, :id))
     unless Enum.all?(ids ++ pool_ids, &Contract.id?/1), do: raise(ArgumentError, "ids must be bounded strings")
@@ -187,11 +174,6 @@ defmodule Snakepit.Config do
         unless Keyword.keyword?(lifecycle) and
                  match?({:ok, _}, Keyword.validate(lifecycle, [:store, :intent, :start_timeout])),
           do: raise(ArgumentError, "provider and recovery options belong to the lifecycle store")
-        intent = Keyword.fetch!(lifecycle, :intent)
-        store = Enum.find(stores, &(&1[:id] == lifecycle[:store]))
-        if store[:provider] == Snakepit.Worker.Systemd and
-           not match?({:ok, _}, Snakepit.Worker.Systemd.plan(intent, Keyword.get(store, :provider_options, []))),
-          do: raise(ArgumentError, "invalid owned worker intent")
       end
     end)
     Enum.each(pools, fn pool ->
@@ -212,7 +194,7 @@ defmodule Snakepit.Config do
       end)
       if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
         targets = Enum.map(members, fn member -> if is_binary(member), do: Snakepit.worker(member, authority_id: authority), else: member end)
-        Snakepit.Pool.Model.new(targets, pool)
+        apply(Snakepit.Pool.Model, :new, [targets, pool])
       end
     end)
     memberships = for pool <- pools, member <- Keyword.fetch!(pool, :workers) do

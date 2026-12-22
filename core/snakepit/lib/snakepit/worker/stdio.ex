@@ -5,12 +5,14 @@ defmodule Snakepit.Worker.Stdio do
   alias Snakepit.Core.{Catalog, Error, GuestMessage, Invocation, Outcome, PG2, Request, Target}
 
   alias Snakepit.Core.{Operation, Scope, Handle}
+  alias Snakepit.Core.Authority
   @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
   def start_link(profile, adapter), do: GenServer.start_link(__MODULE__, {profile, adapter})
   def await_ready(pid, timeout), do: observe(pid, :ready, timeout)
   def context(pid), do: observe(pid, :context, 5000)
+  def member(pid), do: observe(pid, :member, 5000)
   def stop(pid), do: observe(pid, :stop, 10000)
 
   defp observe(pid, op, timeout) do
@@ -21,7 +23,7 @@ defmodule Snakepit.Worker.Stdio do
 
   @impl Snakepit.Core.Executor
   def invoke(target, %Request{operation: %Invocation{}, requirements: nil} = r, opts),
-    do: offer(target, r, opts[:gate])
+    do: offer(target, r, opts)
 
   def invoke(_, r, _), do: Outcome.rejected(r, :unsupported)
 
@@ -46,6 +48,15 @@ defmodule Snakepit.Worker.Stdio do
   def close_scope(target, scope, opts), do: control(target, scope, "close_scope", nil, opts)
 
   defp control(target, scope, name, payload, opts) do
+    opts =
+      opts
+      |> Keyword.put_new_lazy(:request_id, fn -> id() end)
+      |> Keyword.put_new_lazy(:attempt_id, fn -> id() end)
+      |> Keyword.put_new_lazy(:trace, fn ->
+        %Snakepit.Core.Trace{trace_id: id(), span_id: id(8)}
+      end)
+      |> Keyword.put_new(:budget_ms, Request.default_budget_ms())
+
     r = %Request{
       request_id: opts[:request_id],
       attempt_id: opts[:attempt_id],
@@ -55,21 +66,32 @@ defmodule Snakepit.Worker.Stdio do
       operation: %Operation{namespace: "snakepit.resource", name: name, payload: payload}
     }
 
-    offer(target, r, opts[:gate])
+    offer(target, r, opts)
   end
 
-  defp offer(target, r, {pid, table, target}) do
+  defp offer(target, r, opts) do
+    case opts[:gate] do
+      {pid, table, ^target} -> submit(pid, table, r, opts[:reservation])
+      _ -> Outcome.rejected(r, :invalid_target)
+    end
+  end
+
+  defp submit(pid, table, r, reservation) do
     entered = now()
 
     with :ok <- Request.validate(r),
          true <- valid_ids?(r) do
-      at = entered + r.budget_ms
+      at =
+        if reservation,
+          do: min(elem(reservation, 3), entered + r.budget_ms),
+          else: entered + r.budget_ms
+
       alias_ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
 
       try do
         row = {:call, alias_ref, self(), at, :reserved, r}
 
-        if :ets.insert_new(table, row) or reclaim(pid, table, row) do
+        if claim(pid, table, row, reservation) do
           send(pid, {:claim, alias_ref})
 
           receive do
@@ -101,7 +123,47 @@ defmodule Snakepit.Worker.Stdio do
     end
   end
 
-  defp offer(_, r, _), do: Outcome.rejected(r, :invalid_target)
+  defp claim(pid, table, row, nil), do: acquire(pid, table, row)
+
+  defp claim(
+         _,
+         table,
+         {:call, _, who, _, _, %{attempt_id: attempt}} = row,
+         {:call, _, who, deadline, :checkout, pool, attempt} = ticket
+       ) do
+    Process.alive?(pool) and now() < deadline and
+      :ets.select_replace(table, [{ticket, [], [{:const, row}]}]) == 1
+  end
+
+  defp claim(_, _, _, _), do: false
+
+  defp acquire(pid, table, row) do
+    :ets.insert_new(table, row) or
+      case :ets.lookup(table, :call) do
+        [{:call, _, owner, deadline, :checkout, pool, _} = old] ->
+          (deadline <= now() or not Process.alive?(owner) or not Process.alive?(pool)) and
+            :ets.select_replace(table, [{old, [], [{:const, row}]}]) == 1
+
+        _ ->
+          reclaim(pid, table, row)
+      end
+  end
+
+  defp reserve({pid, table, _} = gate, owner, attempt, deadline) do
+    ticket = {:call, make_ref(), owner, deadline, :checkout, self(), attempt}
+
+    if now() < deadline and Process.alive?(owner) and acquire(pid, table, ticket),
+      do: {:ok, [gate: gate, reservation: ticket], fn -> cancel(table, ticket) end},
+      else: :busy
+  rescue
+    ArgumentError -> :busy
+  end
+
+  defp cancel(table, ticket) do
+    :ets.delete_object(table, ticket)
+  rescue
+    ArgumentError -> :ok
+  end
 
   # A timeout can retire its own unsent reservation, never a claimed lane.
   # Keep the tombstone until the matching notification has been consumed.
@@ -127,13 +189,14 @@ defmodule Snakepit.Worker.Stdio do
   end
 
   # The sender may die between insert and send. After observing its death,
-  # an empty mailbox rules out accumulating undelivered notifications.
+  # keep its row until its own queued notification has been consumed.
   # The exact replacement races only the endpoint's conditional claim.
   defp reclaim(pid, table, row) do
     with [{token, owner}] <-
            :ets.select(table, [{{:call, :"$1", :"$2", :_, :reserved, :_}, [], [{{:"$1", :"$2"}}]}]),
          false <- Process.alive?(owner),
-         {:message_queue_len, 0} <- Process.info(pid, :message_queue_len) do
+         {:messages, messages} <- Process.info(pid, :messages),
+         false <- {:claim, token} in messages do
       :ets.select_replace(table, [{{:call, token, owner, :_, :reserved, :_}, [], [{:const, row}]}]) ==
         1
     else
@@ -169,6 +232,7 @@ defmodule Snakepit.Worker.Stdio do
       stop: nil,
       session: nil,
       active: nil,
+      caller_monitor: nil,
       trace: nil,
       packet: nil,
       sent_at: nil,
@@ -199,8 +263,8 @@ defmodule Snakepit.Worker.Stdio do
     :throw, :lost -> fail(s)
   end
 
-  def handle_continue(:acquire, %{adapter: a, profile: p, sid: sid, at: at} = s) do
-    provider = Map.get(p, :provider, a)
+  def handle_continue(:acquire, %{profile: p, sid: sid, at: at} = s) do
+    provider = p.provider
 
     case provider.start(Map.put(p, :session, sid), at) do
       {:pending, t, step} -> {:noreply, %{s | sub: {t, step}}}
@@ -214,6 +278,30 @@ defmodule Snakepit.Worker.Stdio do
 
   def handle_call(:ready, from, %{phase: :starting, waiting: w} = s) when length(w) < 16,
     do: {:noreply, %{s | waiting: [from | w]}}
+
+  def handle_call(:member, _, %{phase: :ready} = s) do
+    gate = {self(), s.table, s.target}
+    catalog = s.profile.catalog
+
+    facts = %Snakepit.Core.Eligibility{
+      authority_id: s.target.authority_id,
+      worker_id: s.profile.id,
+      readiness: :workload_ready,
+      admission: :available,
+      catalog_id: catalog.id
+    }
+
+    member = %{
+      target: s.target,
+      executor: __MODULE__,
+      pid: self(),
+      eligibility: facts,
+      refs: MapSet.new(Map.keys(catalog.entries)),
+      reserve: &reserve(gate, &1, &2, &3)
+    }
+
+    {:reply, {:ok, member}, s}
+  end
 
   def handle_call(:context, _, %{phase: :ready} = s),
     do: {:reply, {:ok, s.target, [gate: {self(), s.table, s.target}]}, s}
@@ -270,6 +358,10 @@ defmodule Snakepit.Worker.Stdio do
     :throw, :lost -> fail(s)
   end
 
+  @impl true
+  def terminate(_, %{ref: nil}), do: :ok
+  def terminate(_, s), do: s.adapter.unbind(s.ref)
+
   defp fail(s) do
     for from <- s.waiting, do: GenServer.reply(from, {:error, Error.new(:startup_failed)})
     if s.stop, do: GenServer.reply(s.stop, {:error, Error.new(:cleanup_unconfirmed)})
@@ -305,7 +397,7 @@ defmodule Snakepit.Worker.Stdio do
   end
 
   defp event({:sub_reply, t, {:ok, h}}, %{sub: t, ref: nil} = s) when not is_nil(t) do
-    {:ok, ref} = s.adapter.bind(h)
+    {:ok, ref} = s.profile.provider.bind(h)
     next = %{s | ref: ref, sub: nil}
     if s.stop, do: issue(%{next | monitor: :retiring}, :kill), else: issue(next, :monitor)
   end
@@ -318,9 +410,6 @@ defmodule Snakepit.Worker.Stdio do
       :unmatched -> s
     end
   end
-
-  defp event({:sub_ind, ref, sid, seq, event}, %{profile: %{custody: _}} = s),
-    do: event({:sub, ref, sid, seq, event}, s)
 
   # Subscription and credit replies can both follow their event. Consume
   # the single outstanding notice only once the ticket has retired.
@@ -386,14 +475,13 @@ defmodule Snakepit.Worker.Stdio do
 
         with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
              true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
+             :ok <- lease_fit(s, at),
+             :ok <- input_operand(s, r),
              {:ok, prepared} <- prepare(s, r, pid),
+             :ok <- lowered_operand(s, r, prepared.operation),
              budget when budget > 0 <- at - now() do
-          req = GuestMessage.invocation(r, prepared.operation, budget)
-
-          packet = GuestMessage.request("invoke", id(), Map.put(s.session, "request", req))
-
-          case encode(packet) do
-            {:ok, bytes} ->
+          case encode(s.session, r, prepared.operation, budget) do
+            {:ok, packet, bytes} ->
               next =
                 expire(
                   %{
@@ -407,6 +495,7 @@ defmodule Snakepit.Worker.Stdio do
                           r.trace.parent_span_id &&
                             Base.decode16!(r.trace.parent_span_id, case: :lower)
                       },
+                      caller_monitor: Process.monitor(pid),
                       active: {token, r, prepared.definition, pid, prepared.operation}
                   },
                   at
@@ -428,6 +517,9 @@ defmodule Snakepit.Worker.Stdio do
     end
   end
 
+  defp event({:DOWN, mon, :process, _, _}, %{caller_monitor: mon, phase: :ready} = s)
+       when is_reference(mon), do: retire(%{s | active: nil, caller_monitor: nil})
+
   defp event({:DOWN, mon, :process, pid, _}, %{owner: {pid, mon}, phase: :ready} = s),
     do: retire(s)
 
@@ -435,7 +527,7 @@ defmodule Snakepit.Worker.Stdio do
 
   defp event({:expiry, g}, %{generation: g, phase: :ready, active: {token, r, _, _, _}} = s) do
     send(token, {token, Outcome.unknown(r, :deadline)})
-    retire(s)
+    retire(unwatch_caller(%{s | active: nil}))
   end
 
   defp event({:expiry, g}, %{generation: g, timer: timer}) when not is_nil(timer),
@@ -445,6 +537,26 @@ defmodule Snakepit.Worker.Stdio do
     do: issue(s, :status)
 
   defp event(_, s), do: s
+
+  defp input_operand(s, %{operation: %Invocation{input: input}, scope: scope}),
+    do: Authority.operand(input, scope, s.handles)
+
+  defp input_operand(_, _), do: :ok
+
+  defp lowered_operand(s, %{operation: %Invocation{}, scope: scope}, op),
+    do: Authority.operand(op.payload, scope, s.handles)
+
+  defp lowered_operand(_, _, _), do: :ok
+
+  # The native grant is requested before the guest grant. Its send time
+  # bounds both. A serial invocation cannot receive a guest renewal.
+  defp lease_fit(%{lease: nil}, _), do: :ok
+
+  defp lease_fit(%{lease: lease, profile: profile}, at) do
+    if at + profile.reserve_ms < lease.until,
+      do: :ok,
+      else: {:error, Error.new(:insufficient_lease)}
+  end
 
   defp live?(%{lease: nil}), do: true
   defp live?(s), do: now() < s.lease.until
@@ -508,8 +620,10 @@ defmodule Snakepit.Worker.Stdio do
     end
   end
 
-  defp encode(packet) do
-    {:ok, PG2.encode(packet)}
+  defp encode(session, request, operation, budget) do
+    req = GuestMessage.invocation(request, operation, budget)
+    packet = GuestMessage.request("invoke", id(), Map.put(session, "request", req))
+    {:ok, packet, PG2.encode(packet)}
   rescue
     _ -> :error
   end
@@ -643,7 +757,7 @@ defmodule Snakepit.Worker.Stdio do
          {:ok, %{cleanup: {:confirmed, scope}, containment_actual: scope} = result},
          %{profile: %{containment: scope}} = s
        ),
-       do: issue(%{s | final: result}, :forget)
+       do: finalize(s, result)
 
   defp receive_result(:forget, :ok, s) do
     if s.profile.ttl, do: :ok = s.profile.provider.retire(s.profile, s.sid)
@@ -652,6 +766,11 @@ defmodule Snakepit.Worker.Stdio do
 
   defp receive_result({:demonitor, _}, :ok, s), do: issue(s, :close_stdin)
   defp receive_result(_, _, _), do: throw(:lost)
+
+  defp finalize(s, result) do
+    if s.profile.ttl, do: :ok = s.profile.provider.confirm(s.profile, s.sid, result)
+    issue(%{s | final: result}, :forget)
+  end
 
   defp terminal(%{phase: :starting} = s, body) do
     keys = ~w(worker_id authority_epoch domain_epoch incarnation_id session_id)
@@ -663,6 +782,9 @@ defmodule Snakepit.Worker.Stdio do
     true = body["capabilities"] == GuestMessage.value(Map.new(@required, &{&1, true}))
     session = Map.take(body, keys)
     true = map_size(session) == 5 and body["max_frame_bytes"] == 8_388_608
+
+    true =
+      Enum.all?(~w(worker_id authority_epoch domain_epoch), &(body[&1] == s.packet["body"][&1]))
 
     true =
       Enum.all?(~w(session_id incarnation_id), fn k ->
@@ -695,6 +817,7 @@ defmodule Snakepit.Worker.Stdio do
       throw(:lost)
     end
 
+    :ok = Authority.validate_handles(outcome.value, s.scope)
     next = publish(s, pid, op, outcome)
 
     if is_nil(outcome.error) and
@@ -710,6 +833,7 @@ defmodule Snakepit.Worker.Stdio do
   end
 
   defp complete(s) do
+    s = unwatch_caller(s)
     Process.cancel_timer(s.timer)
     :ets.delete(s.table, :call)
     next = %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
@@ -800,9 +924,16 @@ defmodule Snakepit.Worker.Stdio do
 
   defp publish(s, _, _, _), do: s
 
+  defp unwatch_caller(%{caller_monitor: nil} = s), do: s
+
+  defp unwatch_caller(s) do
+    Process.demonitor(s.caller_monitor, [:flush])
+    %{s | caller_monitor: nil}
+  end
+
   defp finish(s, token, result) do
     :ets.delete(s.table, :call)
     send(token, {token, result})
-    s
+    unwatch_caller(s)
   end
 end

@@ -1,11 +1,42 @@
-# Snakepit composition
+# Snakepit Worker
 
-For development, compare a single generated client with pooling disabled against [Direct](../../guides/direct.md). The controller owns admission even when the native execution host is remote.
+The generated development consumer uses `Snakepit.Worker.Stdio` for both custody modes. It owns admission, publication, deadlines and settlement. The service endpoint below is a separate composition.
 
-This project selects Core, Worker, Direct, Managed, Pool, gRPC and the Sub providers for the initial product. Application loading starts no worker topology. A host explicitly adds `Snakepit.Runtime` to its supervision tree.
+An independently supervised endpoint depends only on Core. It can be called
+directly or selected by an application's own orchestrator or an optional pool.
+No pool starts implicitly.
 
-`Snakepit.Config` validates the topology before effects. `Runtime` reconciles declared lifecycle stores and supervises a Registry plus independent endpoint/pool children. An owned endpoint and lifecycle custodian are one restart unit. `Executor` resolves portable targets to local services. `Snakepit` supplies constructors and the ordinary public façade. These modules belong to one project because they implement one host composition and share its defaults and registration contract.
+```elixir
+{:ok, endpoint} = Snakepit.Worker.Endpoint.start_link(
+  authority_id: "application", id: "worker-a",
+  binding: MyBinding, binding_options: connection_options, catalog: catalog, admission_policy: policy,
+  ownership: :attached
+)
 
-Multiple direct workers and multiple independently configured pools can coexist. A local authority can reach remote Python workers through the binding. The optional Core node selector defaults to `:local`; nonlocal Elixir authority routing is explicitly unsupported by this executor.
+outcome = Snakepit.Worker.Endpoint.invoke(endpoint, request)
+```
 
-The [repository README](../../README.md) and [guides](../../guides/architecture.md) define the public composition. `mix docs` in this project includes the repository guides. `mix test` exercises the façade through deterministic bindings; Bridge exercises the linked execution path with pooling disabled in its Full consumer. See [verification](../../guides/verification.md).
+The endpoint accepts a `Snakepit.Core.Binding` and runs one request at a time in
+supervised tasks. A busy direct endpoint rejects; it has no hidden scheduling
+queue. It monitors the original caller, runs a deadline timer, checks nested
+handles before dispatch, and quarantines after possible execution with no known
+result. Killing an Elixir task or closing a channel does not prove guest code
+stopped. Late replies cannot reopen the endpoint or replace a returned outcome.
+
+An executor forwarding through tasks passes `caller: original_pid` separately
+from the portable Request. Scope records associate that local monitor with an
+opaque owner ID. Passing a handle does not transfer ownership. Owner loss
+revokes its scopes and runs serial guest cleanup; failed cleanup quarantines.
+Pool selection metadata adds no resource authority, and a pool restart does not
+invalidate scopes whose owner, endpoint and incarnation remain alive.
+
+`open_scope/3`, `close_scope/3` and `release/4` use the same binding with operation
+namespace `snakepit.resource`. A failed scope open can have an unknown outcome;
+the API reports `scope_open_unknown` and never publishes an unconfirmed scope.
+
+Reconnect is explicit and never replays a request. Following uncertainty, a
+connection reporting the same incarnation remains quarantined because a socket
+alone cannot prove quiescence. A replacement incarnation establishes a new epoch.
+Previously issued handles remain stale.
+
+Bindings advertise snakepit.capabilities/1 and a map of allowed operation namespaces. Missing permission fails closed. For recoverable ownership see [Managed](../snakepit_managed/README.md).
