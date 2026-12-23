@@ -40,14 +40,18 @@ fn labels(map: &Value) -> bool {
             }
             let v = &label["value"];
             let valid = match label["type"].as_str() {
-                Some("boolean") => v.is_boolean(),
+                Some("boolean") => {
+                    size += 1;
+                    v.is_boolean()
+                }
                 Some("string") => v.as_str().is_some_and(|s| {
                     size += s.len();
                     true
                 }),
-                Some("integer") => v
-                    .as_str()
-                    .is_some_and(|s| s.parse::<i64>().is_ok_and(|i| i.to_string() == s)),
+                Some("integer") => v.as_str().is_some_and(|s| {
+                    size += s.len();
+                    s.parse::<i64>().is_ok_and(|i| i.to_string() == s)
+                }),
                 _ => false,
             };
             valid && size <= 4096
@@ -105,8 +109,8 @@ fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
     )
 }
 pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Result<()> {
-    let (mut input, mut sink) = streams::isolate().map_err(|_| "stdio")?;
-    let (p, _) = read_frame(&mut input)?;
+    let (mut input, mut sink, prefix) = streams::open().map_err(|_| "guest channel")?;
+    let (p, _) = read_frame(&mut prefix.as_slice().chain(&mut input))?;
     let h = &p["body"];
     if !fields(h,"client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities")
         || !["authority_epoch","domain_epoch","client_id"].iter().all(|k|valid_id(&h[*k],32))

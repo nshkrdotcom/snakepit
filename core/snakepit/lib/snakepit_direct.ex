@@ -12,7 +12,20 @@ defmodule Snakepit.Direct do
   @type t :: %__MODULE__{}
 
   def start_link(profile, %{provider: provider} = custody) when is_atom(provider) do
-    provider.launch(profile, Map.delete(custody, :provider))
+    case Map.get(profile, :channel, :stdio) do
+      :stdio ->
+        provider.launch(profile, Map.delete(custody, :provider))
+
+      {:local, path} when is_binary(path) ->
+        if Path.type(path) == :absolute and File.regular?(path) do
+          provider.launch(profile, Map.delete(custody, :provider))
+        else
+          {:error, Error.new(:invalid_channel)}
+        end
+
+      _ ->
+        {:error, Error.new(:invalid_channel)}
+    end
   end
 
   def start_link(_, _), do: {:error, Error.new(:invalid_custody)}
@@ -20,9 +33,11 @@ defmodule Snakepit.Direct do
   def reclaim(%{provider: provider} = custody),
     do: provider.reclaim(Map.delete(custody, :provider))
 
+  defdelegate member(pid), to: Snakepit.Worker.Guest
+
   def context(pid) do
-    with {:ok, target, options} <- Snakepit.Worker.Stdio.context(pid),
-         do: {:ok, target, Snakepit.Worker.Stdio, options}
+    with {:ok, target, options} <- Snakepit.Worker.Guest.context(pid),
+         do: {:ok, target, Snakepit.Worker.Guest, options}
   end
 
   def plan(opts) when is_list(opts) do
@@ -162,9 +177,9 @@ defmodule Snakepit.Direct do
       do: apply(Snakepit.Worker.ClientRoute, :await_ready, [route, timeout_ms])
 
   def await_ready(pid, timeout) when is_pid(pid),
-    do: Snakepit.Worker.Stdio.await_ready(pid, timeout)
+    do: Snakepit.Worker.Guest.await_ready(pid, timeout)
 
-  def stop(pid) when is_pid(pid), do: Snakepit.Worker.Stdio.stop(pid)
+  def stop(pid) when is_pid(pid), do: Snakepit.Worker.Guest.stop(pid)
   def stop(%__MODULE__{instance: nil}), do: :ok
 
   def stop(%__MODULE__{} = client),

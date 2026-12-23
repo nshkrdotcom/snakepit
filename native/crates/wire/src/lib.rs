@@ -84,6 +84,15 @@ fn check(v: &Value, pos: &mut usize, depth: usize) -> Result<()> {
     }
     Ok(())
 }
+/// The unary bytes contract consumes exactly one full tail.
+pub fn unary_bytes<'a>(v: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
+    if v["type"] != "bytes" {
+        return Err("bytes");
+    }
+    slices(v, raw)?;
+    Ok(raw)
+}
+
 fn slices(v: &Value, raw: &[u8]) -> Result<()> {
     let mut pos = 0;
     check(v, &mut pos, 0)?;

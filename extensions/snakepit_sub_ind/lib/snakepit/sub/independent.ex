@@ -8,7 +8,8 @@ defmodule Snakepit.Sub.Independent do
   alias Snakepit.Managed.Intent
 
   def launch(profile, custody) do
-    if valid?(custody) do
+    if valid?(custody) and
+         (custody.client.route == :local or Map.get(profile, :channel, :stdio) == :stdio) do
       p =
         Map.merge(profile, %{
           containment: custody.containment,
@@ -19,7 +20,7 @@ defmodule Snakepit.Sub.Independent do
           provider: __MODULE__
         })
 
-      Snakepit.Worker.Stdio.start_link(p, Binding)
+      Snakepit.Worker.Guest.start_link(p, Binding)
     else
       {:error, Snakepit.Core.Error.new(:invalid_custody)}
     end

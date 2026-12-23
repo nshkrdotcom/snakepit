@@ -17,6 +17,6 @@ The host installs either provider or both. Supply the provider in the custody ma
 
 ## Scheduling
 
-Collect one descriptor per ready endpoint using `Snakepit.Worker.Stdio.member/1`. Start a supervised pool with those `members:` and pass the result of `Snakepit.Pool.context/1` to the application. Fixed members are pinned for the pool lifetime. Replace a lost deployment with fresh descriptors. An old scope cannot transfer to a replacement.
+Collect one descriptor per ready endpoint using `Snakepit.Worker.Guest.member/1`. Start a supervised pool with those `members:` and pass the result of `Snakepit.Pool.context/1` to the application. Fixed members are pinned for the pool lifetime. Replace a lost deployment with fresh descriptors. An old scope cannot transfer to a replacement.
 
 The coordinator receives the route and deadline. A selected member reserves its own single slot for that owner and attempt. The owner submits directly. A competing pool cannot claim that slot. A queued deadline refuses work. A deadline after dispatch cannot imply termination. Confirmation stays in the original process. Require actual terminal or containment evidence before reusing resources. The host owns stopping every endpoint independently of scheduler lifetime.

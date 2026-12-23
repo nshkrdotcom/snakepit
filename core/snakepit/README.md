@@ -1,6 +1,6 @@
 # Snakepit Worker
 
-The generated development consumer uses `Snakepit.Worker.Stdio` for both custody modes. It owns admission, publication, deadlines and settlement. The service endpoint below is a separate composition.
+The generated development consumer uses `Snakepit.Worker.Guest` for both custody modes. It owns admission, publication, deadlines and settlement. The service endpoint below is a separate composition.
 
 An independently supervised endpoint depends only on Core. It can be called
 directly or selected by an application's own orchestrator or an optional pool.

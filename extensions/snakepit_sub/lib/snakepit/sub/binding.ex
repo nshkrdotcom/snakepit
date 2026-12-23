@@ -6,7 +6,7 @@ defmodule Snakepit.Sub.Binding do
     profile =
       Map.merge(profile, %{provider: __MODULE__, containment: Channel.containment(), ttl: nil})
 
-    Snakepit.Worker.Stdio.start_link(profile, Channel)
+    Snakepit.Worker.Guest.start_link(profile, Channel)
   end
 
   def launch(_, _), do: {:error, Snakepit.Core.Error.new(:invalid_custody)}

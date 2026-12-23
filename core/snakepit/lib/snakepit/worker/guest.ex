@@ -1,5 +1,5 @@
-defmodule Snakepit.Worker.Stdio do
-  @moduledoc "One serial endpoint for linked and leased stdio."
+defmodule Snakepit.Worker.Guest do
+  @moduledoc "One serial endpoint for linked and leased guests over inherited streams or local IPC."
   use GenServer
   @behaviour Snakepit.Core.Executor
   alias Snakepit.Core.{Catalog, Error, GuestMessage, Invocation, Outcome, PG2, Request, Target}
@@ -149,6 +149,7 @@ defmodule Snakepit.Worker.Stdio do
     s = %{
       profile: p,
       adapter: a,
+      local: nil,
       table: Inbox.new(1),
       reservation: nil,
       target: target,
@@ -384,18 +385,11 @@ defmodule Snakepit.Worker.Stdio do
 
     cond do
       s.phase == :starting and s.packet == nil ->
-        dispatch(s, "hello", %{
-          "client_id" => id(),
-          "worker_id" => s.profile.id,
-          "release_id" => s.profile.release,
-          "deployment_sha256" => s.profile.digest,
-          "authority_epoch" => id(),
-          "domain_epoch" => id(),
-          "session_ttl_ms" => s.profile.ttl,
-          "max_frame_bytes" => 8_388_608,
-          "required_capabilities" => @required,
-          "session_lifetime" => if(s.profile.ttl, do: "lease", else: "linked")
-        })
+        case {Map.get(s.profile, :channel, :stdio), s.local} do
+          {:stdio, _} -> hello(s)
+          {{:local, path}, nil} -> %{s | local: Snakepit.Worker.Local.open(path, snap.pid)}
+          _ -> s
+        end
 
       snap.final != nil and s.phase != :closing ->
         throw(:lost)
@@ -404,6 +398,21 @@ defmodule Snakepit.Worker.Stdio do
         s
     end
   end
+
+  defp event({port, {:data, "bound"}}, %{local: {port, {:binding, data}}, phase: :starting} = s) do
+    write(%{s | local: {port, :writing}, output: data})
+  end
+
+  defp event({port, {:data, "connected"}}, %{local: {port, stage}, phase: :starting} = s)
+       when stage in [:writing, :sealed], do: local_ready(s, :connected)
+
+  defp event({port, {:data, bytes}}, %{local: {port, :ready}, packet: packet} = s)
+       when not is_nil(packet) do
+    consume(s, <<byte_size(bytes)::32, bytes::binary>>)
+  end
+
+  defp event({port, _}, %{local: {port, _}, monitor: :retiring} = s), do: s
+  defp event({port, _}, %{local: {port, _}}), do: throw(:lost)
 
   defp event({:renew, seq}, %{phase: :ready, lease: %{seq: seq} = lease} = s) do
     if now() >= lease.until, do: throw(:lost)
@@ -499,6 +508,29 @@ defmodule Snakepit.Worker.Stdio do
   end
 
   defp event(_, s), do: s
+
+  defp hello(s) do
+    dispatch(s, "hello", %{
+      "client_id" => id(),
+      "worker_id" => s.profile.id,
+      "release_id" => s.profile.release,
+      "deployment_sha256" => s.profile.digest,
+      "authority_epoch" => id(),
+      "domain_epoch" => id(),
+      "session_ttl_ms" => s.profile.ttl,
+      "max_frame_bytes" => 8_388_608,
+      "required_capabilities" => @required,
+      "session_lifetime" => if(s.profile.ttl, do: "lease", else: "linked")
+    })
+  end
+
+  defp local_ready(%{local: {port, stage}} = s, event) do
+    if {stage, event} in [{:connected, :sealed}, {:sealed, :connected}] do
+      hello(%{s | local: {port, :ready}})
+    else
+      %{s | local: {port, event}}
+    end
+  end
 
   defp unwatch_grant(%{reservation: res} = s) do
     :erlang.unalias(res.grant)
@@ -650,6 +682,14 @@ defmodule Snakepit.Worker.Stdio do
     write(%{s | packet: packet, output: PG2.encode(packet)})
   end
 
+  defp write(%{local: {port, :ready}, output: <<n::32, data::binary-size(n)>>} = s) do
+    Snakepit.Worker.Local.send_frame(port, data)
+    %{s | output: ""}
+  end
+
+  defp write(%{local: {_, stage}, output: ""} = s) when stage in [:writing, :connected],
+    do: issue(s, :close_stdin)
+
   defp write(%{output: ""} = s), do: drain(s, :stdout)
 
   defp write(s) do
@@ -662,6 +702,11 @@ defmodule Snakepit.Worker.Stdio do
     )
   end
 
+  defp drain(%{local: {_, _}} = s, :stdout) do
+    if s.available.stdout > 0, do: throw(:lost)
+    s
+  end
+
   defp drain(%{output: bytes} = s, :stdout) when bytes != "", do: s
 
   defp drain(s, ch) do
@@ -671,6 +716,13 @@ defmodule Snakepit.Worker.Stdio do
       issue(%{s | reading: MapSet.put(s.reading, ch)}, {:read, ch, s[ch], 131_072})
     else
       s
+    end
+  end
+
+  defp consume(s, bytes) do
+    case PG2.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: s.packet) do
+      {:ok, [], rest} -> %{s | input: rest}
+      {:ok, [reply], ""} -> terminal(%{s | input: ""}, GuestMessage.reply(reply, s.packet))
     end
   end
 
@@ -751,10 +803,7 @@ defmodule Snakepit.Worker.Stdio do
 
     accepted =
       if ch == :stdout do
-        case PG2.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: s.packet) do
-          {:ok, [], rest} -> %{s | input: rest}
-          {:ok, [reply], ""} -> terminal(%{s | input: ""}, GuestMessage.reply(reply, s.packet))
-        end
+        consume(s, bytes)
       else
         s
       end
@@ -764,6 +813,9 @@ defmodule Snakepit.Worker.Stdio do
 
   defp receive_result({:ack, ch, _}, :ok, s),
     do: drain(%{s | reading: MapSet.delete(s.reading, ch)}, ch)
+
+  defp receive_result(:close_stdin, {:ok, _}, %{local: {_, _}, phase: :starting} = s),
+    do: local_ready(s, :sealed)
 
   defp receive_result(:close_stdin, {:ok, _}, s), do: issue(s, {:wait, :final})
   # The root may already have exited. Only the final result establishes cleanup.
@@ -781,6 +833,7 @@ defmodule Snakepit.Worker.Stdio do
     {:done, s.final}
   end
 
+  defp receive_result({:demonitor, _}, :ok, %{local: {_, _}} = s), do: issue(s, {:wait, :final})
   defp receive_result({:demonitor, _}, :ok, s), do: issue(s, :close_stdin)
   defp receive_result(_, _, _), do: throw(:lost)
 
@@ -830,7 +883,7 @@ defmodule Snakepit.Worker.Stdio do
 
     if s.phase != :ready or now() >= s.at or not live?(s) do
       require Logger
-      Logger.info("Late stdio terminal attempt=#{r.attempt_id} status=#{outcome.status}")
+      Logger.info("Late guest terminal attempt=#{r.attempt_id} status=#{outcome.status}")
       throw(:lost)
     end
 

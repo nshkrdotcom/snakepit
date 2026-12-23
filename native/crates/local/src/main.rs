@@ -158,6 +158,7 @@ async fn relay(
     loop {
         let command = match select(pin!(rx.recv()), pin!(peer.read_u8())).await {
             Either::Left((Some(command), _)) => command,
+            Either::Right((Err(e), _)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             _ => return Err(invalid()),
         };
         peer.write_u32(command.len() as u32).await?;

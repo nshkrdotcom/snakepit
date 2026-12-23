@@ -1,4 +1,4 @@
-"""Serial inherited-stdio runner for a host-registered handler."""
+"""Serial guest serving either inherited streams or one authenticated local peer."""
 
 from time import monotonic
 from .lease import Lease
@@ -49,7 +49,7 @@ def validate_request(request):
         and trace["metadata"]["type"] == "map"
     )
     labels = trace["metadata"]["value"]
-    require(type(labels) is list and len(labels) <= 64)
+    require(set(trace["metadata"]) == {"type","value"} and type(labels) is list and len(labels) <= 64)
     seen = set()
     size = 0
     for key, label in labels:
@@ -60,13 +60,14 @@ def validate_request(request):
                 or (kind == "boolean" and type(value) is bool)
                 or (kind == "integer" and type(value) is str and len(value) <= 20
                     and str(int(value)) == value and -(2**63) <= int(value) < 2**63))
-        size += len(key.encode()) + (len(value.encode()) if kind == "string" else 0)
+        size += len(key.encode()) + (1 if kind == "boolean" else len(value.encode()))
     require(size <= 4096)
     require(set(request["operation"]) == {"name", "namespace", "ref", "payload"})
 
 
-def receive(source):
-    header = source.read(4)
+def receive(source, header=None):
+    if header is None:
+        header = source.read(4)
     require(len(header) == 4)
     (size,) = struct.unpack(">I", header)
     require(4 < size <= FRAME)
@@ -99,11 +100,33 @@ def serve(factory):
             os.dup2(empty.fileno(), 0)
         os.dup2(2, 1)
         sys.stdout = sys.stderr
-        run(factory(), source, sink)
+        header = source.read(4)
+        if header != b"PITL":
+            return run(factory(), source, sink, header)
+        bootstrap = source.read(80)
+        require(len(bootstrap) == 80)
+        name = "snakepit-" + bootstrap[:16].hex()
+        if os.name == "nt":
+            with open("\\\\.\\pipe\\" + name, "r+b", buffering=0) as pipe:
+                with os.fdopen(os.dup(pipe.fileno()), "rb") as reader, os.fdopen(os.dup(pipe.fileno()), "wb") as writer:
+                    local(factory, reader, writer, bootstrap)
+        else:
+            import socket
+            with socket.socket(socket.AF_UNIX) as peer:
+                peer.connect("\0" + name)
+                with peer.makefile("rb") as reader, peer.makefile("wb") as writer:
+                    local(factory, reader, writer, bootstrap)
 
 
-def run(handler, source, sink):
-    packet = receive(source)
+def local(factory, reader, writer, bootstrap):
+    writer.write(bootstrap[16:48])
+    writer.flush()
+    require(secrets.compare_digest(reader.read(32), bootstrap[48:]))
+    run(factory(), reader, writer)
+
+
+def run(handler, source, sink, header=None):
+    packet = receive(source, header)
     hello = packet["body"]
     require(
         set(hello)

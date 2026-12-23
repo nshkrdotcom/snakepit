@@ -22,7 +22,7 @@ defmodule Snakepit.Core.Trace do
                 (is_integer(label) and
                    label in -9_223_372_036_854_775_808..9_223_372_036_854_775_807))
          end) do
-      Value.validate(trace.metadata, max_depth: 4, max_items: 64, max_bytes: 4096)
+      Value.validate(trace.metadata, max_depth: 4, max_items: 129, max_bytes: 4096)
     else
       Contract.error(:invalid_trace, "Trace identifiers and bounded metadata are required")
     end
