@@ -412,6 +412,7 @@ defmodule Snakepit.Worker.Guest do
     consume(s, <<byte_size(bytes)::32, bytes::binary>>)
   end
 
+  defp event({port, _}, %{local: {port, _}, phase: :closing, packet: nil} = s), do: s
   defp event({port, _}, %{local: {port, _}, monitor: :retiring} = s), do: s
   defp event({port, _}, %{local: {port, _}}), do: throw(:lost)
 
@@ -747,7 +748,7 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp receive_result(op, _, %{phase: :closing, monitor: :retiring} = s)
-       when elem(op, 0) in [:read, :write, :await_write], do: s
+       when elem(op, 0) in [:read, :ack, :write, :await_write], do: s
 
   defp receive_result(:start, {:error, _}, s), do: issue(s, :reconcile_start)
 
@@ -839,16 +840,21 @@ defmodule Snakepit.Worker.Guest do
          {:ok, %{cleanup: {:confirmed, scope}, containment_actual: scope} = result},
          %{profile: %{containment: scope}} = s
        ),
-       do: finalize(s, result)
+       do: retire_monitor(s, result)
 
   defp receive_result(:forget, :ok, s) do
     if s.profile.ttl, do: :ok = s.profile.provider.retire(s.profile, s.sid)
     {:done, s.final}
   end
 
-  defp receive_result({:demonitor, _}, :ok, %{local: {_, _}} = s), do: issue(s, {:wait, :final})
-  defp receive_result({:demonitor, _}, :ok, s), do: issue(s, :close_stdin)
+  defp receive_result({:demonitor, _}, :ok, s), do: finalize(s, s.final)
   defp receive_result(_, _, _), do: throw(:lost)
+
+  defp retire_monitor(%{monitor: :retiring} = s, result), do: finalize(s, result)
+
+  defp retire_monitor(s, result) do
+    issue(%{s | final: result, monitor: :retiring, notice: nil}, {:demonitor, s.monitor})
+  end
 
   defp finalize(s, result) do
     if s.profile.ttl, do: :ok = s.profile.provider.confirm(s.profile, s.sid, result)
@@ -888,7 +894,8 @@ defmodule Snakepit.Worker.Guest do
 
   defp terminal(%{phase: :closing, packet: %{"method" => "close"}} = s, body) do
     true = body == Map.put(s.session, "closing", true)
-    issue(%{s | monitor: :retiring, notice: nil}, {:demonitor, s.monitor})
+    # A full capture window can block EOF. Keep draining through final confirmation.
+    issue(%{s | packet: nil}, if(s.local, do: {:wait, :final}, else: :close_stdin))
   end
 
   defp terminal(%{active: {token, r, d, pid, op}} = s, body) do
