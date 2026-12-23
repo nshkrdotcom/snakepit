@@ -10,7 +10,11 @@ defmodule Snakepit.GRPC.CodecTest do
       attempt_id: "attempt",
       budget_ms: 1000,
       operation: %Operation{namespace: "test", name: "echo", payload: %{"type" => "handle"}},
-      trace: %Trace{trace_id: "trace", span_id: "span", metadata: %{"key" => "value"}}
+      trace: %Trace{
+        trace_id: "trace",
+        span_id: "span",
+        metadata: Map.new(1..64, &{to_string(&1), &1})
+      }
     }
   end
 

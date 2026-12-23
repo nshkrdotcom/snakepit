@@ -52,7 +52,14 @@ defmodule Snakepit.Pool do
           try do
             run(command, r, executor, member, Keyword.merge(opts, local), deadline)
           after
-            if pool, do: GenServer.cast(pool, {:checkin, id, self()})
+            # A claim consumes the endpoint alias. Only a return before
+            # claim can deliver this withdrawal.
+            if pool do
+              GenServer.cast(pool, {:checkin, id, self()})
+            else
+              {grant, _} = Keyword.fetch!(local, :reservation)
+              send(grant, {:withdraw, grant})
+            end
           end
 
         {:error, code} ->
@@ -315,6 +322,7 @@ defmodule Snakepit.Pool do
               deadline: deadline,
               route: route,
               timer: Process.send_after(self(), {:deadline, id}, remaining),
+              granted: false,
               member: nil
             }
 
@@ -390,14 +398,14 @@ defmodule Snakepit.Pool do
     case state.jobs[id] do
       %{member: ^pid, from: from} when not is_nil(from) ->
         GenServer.reply(from, {:ok, nil, state.executor, state.model.active[id], local})
-        {:noreply, put_in(state.jobs[id].from, nil)}
+        {:noreply, update_in(state.jobs[id], &%{&1 | from: nil, granted: true})}
 
       _ ->
         {:noreply, state}
     end
   end
 
-  def handle_info({:disposition, id, pid, reason}, state) do
+  def handle_info({:disposition, id, pid, reason}, state) when reason in [:deadline, :resolved, :retired] do
     case state.jobs[id] do
       %{member: ^pid} ->
         next = if reason == :retired, do: exclude(state, id), else: state
@@ -411,8 +419,9 @@ defmodule Snakepit.Pool do
 
   def handle_info({:unresponsive, id, pid}, state) do
     case state.jobs[id] do
-      %{member: ^pid} ->
-        next = put_in(state.debt[id], pid) |> exclude(id)
+      %{member: ^pid} = job ->
+        next = exclude(state, id)
+        next = if job.granted, do: put_in(next.debt[id], pid), else: next
         {:noreply, finish(next, id, :target_unavailable)}
 
       _ ->
@@ -475,9 +484,13 @@ defmodule Snakepit.Pool do
 
         next =
           Enum.reduce(state.jobs, next, fn {id, job}, acc ->
-            if job.member == state.fixed[member].pid,
-              do: finish(acc, id, :target_unavailable),
-              else: acc
+            if job.member == state.fixed[member].pid do
+              # DOWN cannot prove containment cleanup after a grant.
+              acc = if job.granted, do: put_in(acc.debt[id], job.member), else: acc
+              finish(acc, id, :target_unavailable)
+            else
+              acc
+            end
           end)
 
         {:noreply, dispatch_ready(next)}

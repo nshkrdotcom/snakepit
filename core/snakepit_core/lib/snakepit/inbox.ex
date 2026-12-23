@@ -32,7 +32,7 @@ defmodule Snakepit.Inbox do
   end
 
   def take({table, _}, i, wake) do
-    with {^wake, _} <- :ets.lookup_element(table, i, 2, nil),
+    with {^wake, owner} when is_pid(owner) <- :ets.lookup_element(table, i, 2, nil),
          [{^i, {^wake, caller}, message}] when is_pid(caller) <- :ets.take(table, i) do
       {caller, message}
     else

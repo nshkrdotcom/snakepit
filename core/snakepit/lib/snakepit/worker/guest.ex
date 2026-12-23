@@ -748,7 +748,9 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp receive_result(op, _, %{phase: :closing, monitor: :retiring} = s)
-       when elem(op, 0) in [:read, :ack, :write, :await_write], do: s
+       when op in [:start, :reconcile_start, :monitor, :close_stdin] or
+              elem(op, 0) in [:read, :ack, :ack_monitor, :write, :await_write],
+       do: s
 
   defp receive_result(:start, {:error, _}, s), do: issue(s, :reconcile_start)
 
@@ -758,7 +760,7 @@ defmodule Snakepit.Worker.Guest do
          %{profile: %{containment: scope}} = s
        )
        when op in [:start, :reconcile_start] do
-    if s.stop, do: retire(s), else: issue(s, :monitor)
+    issue(s, :monitor)
   end
 
   defp receive_result({:renew, _}, _, %{phase: :closing} = s), do: s
@@ -844,6 +846,7 @@ defmodule Snakepit.Worker.Guest do
 
   defp receive_result(:forget, :ok, s) do
     if s.profile.ttl, do: :ok = s.profile.provider.retire(s.profile, s.sid)
+    if res = s.reservation, do: send(res.pool, {:disposition, res.ticket, self(), :retired})
     {:done, s.final}
   end
 
@@ -944,9 +947,9 @@ defmodule Snakepit.Worker.Guest do
   defp complete(s) do
     s = unwatch_caller(s)
     Process.cancel_timer(s.timer)
-    s = release_lane(s)
     next = %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
-    if s.lease && s.lease.due, do: renew(next), else: next
+    next = if s.lease && s.lease.due, do: renew(next), else: next
+    release_lane(next)
   end
 
   defp prepare(

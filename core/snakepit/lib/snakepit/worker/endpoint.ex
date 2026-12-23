@@ -1042,7 +1042,8 @@ defmodule Snakepit.Worker.Endpoint do
         {:error,
          Error.new(:scope_open_unknown, "Scope delivery was not confirmed", %{
            "request_id" => outcome.request_id,
-           "attempt_id" => outcome.attempt_id
+           "attempt_id" => outcome.attempt_id,
+           "trace_id" => outcome.trace.trace_id
          })},
       else: Outcome.unknown(active.attempt.request, :resource_delivery_unknown)
   end

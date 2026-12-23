@@ -10,7 +10,7 @@ defmodule Snakepit.GRPC.Codec do
   alias Snakepit.Core.{Contract, Error, Outcome, Request, Scope, Trace, Value}
 
   @maximum 8_388_608
-  @trace_limits [max_depth: 4, max_items: 64, max_bytes: 4096]
+  @pool_limits [max_depth: 4, max_items: 64, max_bytes: 4096]
   @outcome_keys ~w(status request_id attempt_id trace value error worker)
 
   def maximum, do: @maximum
@@ -153,7 +153,7 @@ defmodule Snakepit.GRPC.Codec do
   defp status(_), do: :error
 
   defp encode_trace(trace) do
-    with {:ok, metadata} <- Value.encode(trace.metadata, @trace_limits) do
+    with {:ok, metadata} <- Value.encode(trace.metadata, Trace.metadata_limits()) do
       {:ok,
        %{
          "trace_id" => trace.trace_id,
@@ -166,7 +166,7 @@ defmodule Snakepit.GRPC.Codec do
 
   defp decode_trace(map) when is_map(map) do
     with true <- keys?(map, ~w(trace_id span_id parent_span_id metadata)),
-         {:ok, metadata} <- Value.decode(map["metadata"], @trace_limits) do
+         {:ok, metadata} <- Value.decode(map["metadata"], Trace.metadata_limits()) do
       trace = %Trace{
         trace_id: map["trace_id"],
         span_id: map["span_id"],
@@ -184,7 +184,7 @@ defmodule Snakepit.GRPC.Codec do
   defp encode_scope(nil), do: {:ok, nil}
 
   defp encode_scope(%Scope{} = scope) do
-    with {:ok, pool} <- Value.encode(scope.pool, @trace_limits),
+    with {:ok, pool} <- Value.encode(scope.pool, @pool_limits),
          do: {:ok, scope |> Scope.to_map() |> Map.put("pool", pool)}
   end
 

@@ -90,3 +90,5 @@ snapshots. The endpoint repeats selection and authorization on every attempt.
 An invoke-only executor uses the same pure prepare, admission and assessment
 steps without starting an endpoint. Named services and explicit trusted dynamic
 endpoints take direct operations. Keep reserved cleanup on the resource API.
+
+Run the local helper under the same trusted installation as its controller. A competing Linux process that finds the abstract address can consume the single connection and deny startup. Peer checks reject the wrong process. This configuration assumes a trusted local host. The controller drains replies and closes both pipes on loss. A custom parent that leaves stdout full and unread can stall delivery. A failed port send ends the session, and a lost response never authorizes replay.

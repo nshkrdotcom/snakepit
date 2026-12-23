@@ -11,6 +11,8 @@ defmodule Snakepit.Core.Trace do
           metadata: map()
         }
 
+  def metadata_limits, do: [max_depth: 4, max_items: 129, max_bytes: 4096]
+
   def validate(%__MODULE__{} = trace) do
     if Contract.id?(trace.trace_id) and Contract.id?(trace.span_id) and
          (is_nil(trace.parent_span_id) or Contract.id?(trace.parent_span_id)) and
@@ -22,7 +24,7 @@ defmodule Snakepit.Core.Trace do
                 (is_integer(label) and
                    label in -9_223_372_036_854_775_808..9_223_372_036_854_775_807))
          end) do
-      Value.validate(trace.metadata, max_depth: 4, max_items: 129, max_bytes: 4096)
+      Value.validate(trace.metadata, metadata_limits())
     else
       Contract.error(:invalid_trace, "Trace identifiers and bounded metadata are required")
     end

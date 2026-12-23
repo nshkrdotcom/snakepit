@@ -105,17 +105,21 @@ def serve(factory):
             return run(factory(), source, sink, header)
         bootstrap = source.read(80)
         require(len(bootstrap) == 80)
-        name = "snakepit-" + bootstrap[:16].hex()
-        if os.name == "nt":
-            with open("\\\\.\\pipe\\" + name, "r+b", buffering=0) as pipe:
-                with os.fdopen(os.dup(pipe.fileno()), "rb") as reader, os.fdopen(os.dup(pipe.fileno()), "wb") as writer:
-                    local(factory, reader, writer, bootstrap)
-        else:
-            import socket
-            with socket.socket(socket.AF_UNIX) as peer:
-                peer.connect("\0" + name)
-                with peer.makefile("rb") as reader, peer.makefile("wb") as writer:
-                    local(factory, reader, writer, bootstrap)
+    name = "snakepit-" + bootstrap[:16].hex()
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+        # SECURITY_SQOS_PRESENT with SECURITY_ANONYMOUS.
+        handle = _winapi.CreateFile(r"\\.\pipe" + "\\" + name, 0xC0000000, 0, 0, 3, 0x00100000, 0)
+        with os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b", buffering=0) as pipe:
+            with os.fdopen(os.dup(pipe.fileno()), "rb") as reader, os.fdopen(os.dup(pipe.fileno()), "wb") as writer:
+                local(factory, reader, writer, bootstrap)
+    else:
+        import socket
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect("\0" + name)
+            with peer.makefile("rb") as reader, peer.makefile("wb") as writer:
+                local(factory, reader, writer, bootstrap)
 
 
 def local(factory, reader, writer, bootstrap):
