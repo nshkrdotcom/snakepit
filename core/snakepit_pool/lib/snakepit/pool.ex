@@ -9,6 +9,7 @@ defmodule Snakepit.Pool do
   alias Snakepit.Pool.Observation
   alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Request, Scope}
   alias Snakepit.Pool.Model
+  alias Snakepit.Inbox
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
@@ -51,7 +52,7 @@ defmodule Snakepit.Pool do
           try do
             run(command, r, executor, member, Keyword.merge(opts, local), deadline)
           after
-            GenServer.cast(pool, {:checkin, id, self()})
+            if pool, do: GenServer.cast(pool, {:checkin, id, self()})
           end
 
         {:error, code} ->
@@ -69,44 +70,27 @@ defmodule Snakepit.Pool do
   # process or application-wide table, even when the pool has no name.
   defp admit(server, id, {_, _, deadline} = offer) do
     with pid when is_pid(pid) and node(pid) == node() <- GenServer.whereis(server),
-         {_, {table, count}} <- :erlang.process_info(pid, {:dictionary, __MODULE__}),
-         true <- :erlang.external_size(offer) <= 32_768,
-         {:slot, slot} <- reserve_offer(pid, table, count, id) do
-      GenServer.call(
-        pid,
-        {:checkout, slot, id, offer},
-        max(0, deadline - System.monotonic_time(:millisecond))
-      )
+         {_, inbox} <- :erlang.process_info(pid, {:dictionary, __MODULE__}),
+         true <- :erlang.external_size(offer) <= 32_768 do
+      ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
+
+      try do
+        if Inbox.post(inbox, {id, ref, offer}) do
+          receive do
+            {[:alias | ^ref], answer} -> answer
+            {:DOWN, ^ref, _, _, _} -> {:error, :target_unavailable}
+          after
+            max(0, deadline - System.monotonic_time(:millisecond)) -> {:error, :deadline}
+          end
+        else
+          {:error, :queue_full}
+        end
+      after
+        Process.demonitor(ref, [:flush])
+      end
     else
       false -> {:error, :invalid_request}
-      :full -> {:error, :queue_full}
       _ -> {:error, :target_unavailable}
-    end
-  rescue
-    ArgumentError -> {:error, :target_unavailable}
-  catch
-    :exit, {:timeout, _} -> {:error, :deadline}
-  end
-
-  defp reserve_offer(pid, table, count, id) do
-    first = :erlang.phash2(id, count)
-
-    Enum.find_value(0..(count - 1), :full, fn i ->
-      slot = rem(first + i, count)
-      row = {slot, id, self()}
-      if :ets.insert_new(table, row) or reclaim(pid, table, row), do: {:slot, slot}
-    end)
-  end
-
-  defp reclaim(pid, table, {slot, _, _} = row) do
-    with [{_, token, owner} = old] <- :ets.lookup(table, slot),
-         false <- Process.alive?(owner),
-         {:messages, messages} <- Process.info(pid, :messages),
-         false <-
-           Enum.any?(messages, &match?({:"$gen_call", _, {:checkout, ^slot, ^token, _}}, &1)) do
-      :ets.select_replace(table, [{old, [], [{:const, row}]}]) == 1
-    else
-      _ -> false
     end
   end
 
@@ -197,8 +181,8 @@ defmodule Snakepit.Pool do
     model = Enum.reduce(members, model, &Model.update_eligibility(&2, &1.target, &1.eligibility))
     target = %Snakepit.Core.Target{authority_id: id(), selector: {:pool, id()}}
 
-    offers = :ets.new(:offers, [:public, :set])
-    Process.put(__MODULE__, {offers, model.max_queue + model.max_active})
+    offers = Inbox.new(model.max_queue + model.max_active)
+    Process.put(__MODULE__, offers)
 
     state = %{
       offers: offers,
@@ -211,6 +195,7 @@ defmodule Snakepit.Pool do
       telemetry_sink: Keyword.get(opts, :telemetry_sink),
       subscriptions: %{},
       resubscribe_timer: nil,
+      debt: %{},
       jobs: %{}
     }
 
@@ -278,6 +263,8 @@ defmodule Snakepit.Pool do
     {:reply,
      %{
        active: map_size(state.model.active),
+       excluded: MapSet.size(state.model.excluded_members),
+       unresolved: map_size(state.debt),
        queued: length(state.model.queue),
        max_active: state.model.max_active,
        max_queue: state.model.max_queue
@@ -287,17 +274,16 @@ defmodule Snakepit.Pool do
   def handle_call(:context, _, state),
     do: {:reply, {:ok, state.target, __MODULE__, [pool: self()]}, state}
 
-  def handle_call(
-        {:checkout, slot, id,
-         {target, {request, _, scope, operation, requirements} = key, deadline}},
-        {owner, _} = from,
-        state
-      ) do
+  defp checkout_offer(
+         id,
+         {target, {request, _, scope, operation, requirements} = key, deadline},
+         {owner, _} = from,
+         state
+       ) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     cond do
-      :ets.select_delete(state.offers, [{{slot, id, owner}, [], [true]}]) != 1 or
-          not Process.alive?(owner) ->
+      not Process.alive?(owner) ->
         {:reply, {:error, :invalid_owner}, state}
 
       target != nil and target != state.target ->
@@ -329,7 +315,7 @@ defmodule Snakepit.Pool do
               deadline: deadline,
               route: route,
               timer: Process.send_after(self(), {:deadline, id}, remaining),
-              cancel: nil
+              member: nil
             }
 
             next = %{state | model: elem(selection, 1), jobs: Map.put(state.jobs, id, job)}
@@ -345,18 +331,23 @@ defmodule Snakepit.Pool do
   defp dispatch(state, id, target, tried \\ MapSet.new()) do
     job = Map.fetch!(state.jobs, id)
 
-    reservation =
-      case state.fixed[target] do
-        nil -> {:ok, state.executor_options, fn -> :ok end}
-        member -> member.reserve.(job.owner, job.key, job.deadline)
-      end
+    member = state.fixed[target]
 
-    case reservation do
-      {:ok, local, cancel} ->
-        GenServer.reply(job.from, {:ok, self(), state.executor, target, local})
-        put_in(state.jobs[id].cancel, cancel)
+    cond do
+      job.deadline <= System.monotonic_time(:millisecond) ->
+        finish(state, id, :deadline)
 
-      :busy ->
+      not Process.alive?(job.owner) ->
+        finish(state, id, :caller_down)
+
+      is_nil(member) ->
+        GenServer.reply(job.from, {:ok, self(), state.executor, target, state.executor_options})
+        put_in(state.jobs[id].from, nil)
+
+      Inbox.post(member.inbox, {:reserve, id, job.owner, job.key, job.deadline}) ->
+        put_in(state.jobs[id].member, member.pid)
+
+      true ->
         tried = MapSet.put(tried, Model.key(target))
 
         case is_nil(job.scope) && Model.reselect(state.model, id, job.route, tried) do
@@ -369,12 +360,66 @@ defmodule Snakepit.Pool do
   @impl true
   def handle_cast({:checkin, id, owner}, state) do
     case state.jobs[id] do
-      %{owner: ^owner} -> {:noreply, finish(state, id, :returned)}
+      %{owner: ^owner, member: nil, from: nil} -> {:noreply, finish(state, id, :returned)}
       _ -> {:noreply, state}
     end
   end
 
   @impl true
+  def handle_info({:inbox, slot, wake}, state) do
+    case Inbox.take(state.offers, slot, wake) do
+      {owner, {id, ref, offer}} ->
+        Inbox.release(elem(state.offers, 0), slot)
+        from = {owner, [:alias | ref]}
+
+        case checkout_offer(id, offer, from, state) do
+          {:reply, result, next} ->
+            GenServer.reply(from, result)
+            {:noreply, next}
+
+          other ->
+            other
+        end
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:grant, id, pid, local}, state) do
+    case state.jobs[id] do
+      %{member: ^pid, from: from} when not is_nil(from) ->
+        GenServer.reply(from, {:ok, nil, state.executor, state.model.active[id], local})
+        {:noreply, put_in(state.jobs[id].from, nil)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:disposition, id, pid, reason}, state) do
+    case state.jobs[id] do
+      %{member: ^pid} ->
+        next = if reason == :retired, do: exclude(state, id), else: state
+        {:noreply, finish(next, id, reason)}
+
+      _ ->
+        debt = if state.debt[id] == pid, do: Map.delete(state.debt, id), else: state.debt
+        {:noreply, %{state | debt: debt}}
+    end
+  end
+
+  def handle_info({:unresponsive, id, pid}, state) do
+    case state.jobs[id] do
+      %{member: ^pid} ->
+        next = put_in(state.debt[id], pid) |> exclude(id)
+        {:noreply, finish(next, id, :target_unavailable)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:snakepit_eligibility, token, %Eligibility{} = snapshot}, state) do
     case Enum.find_value(state.subscriptions, fn {_key, sub} ->
            if sub.token == token, do: sub.target
@@ -404,7 +449,7 @@ defmodule Snakepit.Pool do
     do: {:noreply, subscribe_missing(%{state | resubscribe_timer: nil})}
 
   def handle_info({:deadline, id}, state) do
-    {:noreply, finish(state, id, :deadline)}
+    {:noreply, abandon(state, id, :deadline)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
@@ -421,12 +466,21 @@ defmodule Snakepit.Pool do
 
           nil ->
             id = Enum.find_value(state.jobs, fn {id, job} -> job.monitor == ref && id end)
-            {:noreply, finish(state, id, :caller_down)}
+            {:noreply, abandon(state, id, :caller_down)}
         end
 
       {member, monitors} ->
         model = Model.update_eligibility(state.model, member, nil) |> Model.exclude_member(member)
-        {:noreply, dispatch_ready(%{state | monitors: monitors, model: model})}
+        next = %{state | monitors: monitors, model: model}
+
+        next =
+          Enum.reduce(state.jobs, next, fn {id, job}, acc ->
+            if job.member == state.fixed[member].pid,
+              do: finish(acc, id, :target_unavailable),
+              else: acc
+          end)
+
+        {:noreply, dispatch_ready(next)}
     end
   end
 
@@ -445,6 +499,26 @@ defmodule Snakepit.Pool do
     end)
   end
 
+  defp exclude(state, id) do
+    %{state | model: Model.exclude_member(state.model, state.model.active[id])}
+  end
+
+  # A caller deadline does not discharge a physical member. The endpoint
+  # monitors its owner itself. Only exclude on a separate supervision bound.
+  defp abandon(state, id, reason) do
+    case state.jobs[id] do
+      %{member: pid} = job when is_pid(pid) ->
+        if job.from, do: GenServer.reply(job.from, {:error, reason})
+        Process.cancel_timer(job.timer)
+        Process.demonitor(job.monitor, [:flush])
+        timer = Process.send_after(self(), {:unresponsive, id, pid}, 10_000)
+        put_in(state.jobs[id], %{job | from: nil, timer: timer})
+
+      _ ->
+        finish(state, id, reason)
+    end
+  end
+
   defp finish(state, id, reason) do
     case Map.pop(state.jobs, id) do
       {nil, _} ->
@@ -453,7 +527,7 @@ defmodule Snakepit.Pool do
       {job, jobs} ->
         Process.cancel_timer(job.timer)
         Process.demonitor(job.monitor, [:flush])
-        if job.cancel, do: job.cancel.(), else: GenServer.reply(job.from, {:error, reason})
+        if job.from, do: GenServer.reply(job.from, {:error, reason})
 
         Observation.emit(state.telemetry_sink, [:snakepit, :pool, :settlement], %{}, %{
           request_id: job.request

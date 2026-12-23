@@ -87,8 +87,8 @@ defmodule Snakepit.Pool.Model do
       limit = (state.eligibility[member] || %Eligibility{}).max_in_flight,
       count >= limit, into: MapSet.new(), do: member
     candidates = Enum.filter(state.workers, fn target ->
-      not MapSet.member?(excluded, key(target)) and
-        (not is_nil(affinity) or (not MapSet.member?(state.excluded_members, key(target)) and suitable?(state, target, requirements)))
+      not MapSet.member?(excluded, key(target)) and not MapSet.member?(state.excluded_members, key(target)) and
+        (not is_nil(affinity) or suitable?(state, target, requirements))
     end)
     selection = if candidates == [], do: :busy, else: state.policy.select(candidates, busy, affinity, state.cursor)
     case selection do

@@ -7,6 +7,7 @@ defmodule Snakepit.Worker.Stdio do
   alias Snakepit.Core.{Operation, Scope, Handle}
   alias Snakepit.Core.Authority
   alias Snakepit.Worker.Publication
+  alias Snakepit.Inbox
   @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
@@ -37,9 +38,19 @@ defmodule Snakepit.Worker.Stdio do
 
   defp open_local(target, owner, opts) do
     case control(target, nil, "open_scope", owner, opts) do
-      %Outcome{status: :completed, error: nil, value: v} -> Scope.from_map(v)
-      %Outcome{status: :unknown} -> {:error, Error.new(:scope_open_unknown)}
-      %Outcome{error: e} -> {:error, e}
+      %Outcome{status: :completed, error: nil, value: v} ->
+        Scope.from_map(v)
+
+      %Outcome{status: :unknown} = o ->
+        {:error,
+         Error.new(:scope_open_unknown, "scope creation may have completed", %{
+           "request_id" => o.request_id,
+           "attempt_id" => o.attempt_id,
+           "trace_id" => o.trace.trace_id
+         })}
+
+      %Outcome{error: e} ->
+        {:error, e}
     end
   end
 
@@ -77,105 +88,45 @@ defmodule Snakepit.Worker.Stdio do
     end
   end
 
-  defp submit(pid, table, r, reservation) do
+  defp submit(pid, inbox, r, reservation) do
     entered = now()
 
-    with :ok <- Request.validate(r),
-         true <- valid_ids?(r) do
+    with :ok <- Request.validate(r), true <- valid_ids?(r) do
       at =
         if reservation,
-          do: min(elem(reservation, 3), entered + r.budget_ms),
+          do: min(elem(reservation, 1), entered + r.budget_ms),
           else: entered + r.budget_ms
 
-      alias_ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
+      token = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
 
       try do
-        row = {:call, alias_ref, self(), at, :reserved, r}
+        posted =
+          case reservation do
+            nil ->
+              Inbox.post(inbox, {:direct, token, r, at})
 
-        if claim(pid, table, row, reservation) do
-          send(pid, {:claim, alias_ref})
+            {grant, _} ->
+              send(grant, {:claim, grant, self(), token, r, at})
+              true
+          end
 
+        if posted do
           receive do
-            {^alias_ref, result} ->
-              Publication.accept(result)
-
-            {:DOWN, ^alias_ref, _, _, _} ->
-              Outcome.unknown(r, :endpoint_lost)
+            {^token, result} -> Publication.accept(result)
+            {:DOWN, ^token, _, _, _} -> Outcome.unknown(r, :endpoint_lost)
           after
-            max(0, at - now()) -> expire_offer(table, alias_ref, r)
+            max(0, at - now()) -> Outcome.unknown(r, :deadline)
           end
         else
           Outcome.rejected(r, :busy)
         end
-      rescue
-        ArgumentError -> Outcome.rejected(r, :unavailable)
       after
-        Process.demonitor(alias_ref, [:flush])
+        Process.demonitor(token, [:flush])
       end
     else
       false -> Outcome.rejected(r, :invalid_correlation)
       {:error, e} -> Outcome.rejected(r, e)
     end
-  end
-
-  defp claim(pid, table, row, nil), do: acquire(pid, table, row)
-
-  defp claim(
-         _,
-         table,
-         {:call, _, who, _, _, request} = row,
-         {:call, ref, who, deadline, :checkout, pool, key}
-       ) do
-    prior = {:call, ref, who, deadline, :checkout, pool, :"$1"}
-
-    key == Request.checkout_key(request) and Process.alive?(pool) and now() < deadline and
-      :ets.select_replace(table, [{prior, [{:"=:=", :"$1", {:const, key}}], [{:const, row}]}]) ==
-        1
-  end
-
-  defp claim(_, _, _, _), do: false
-
-  defp acquire(pid, table, row) do
-    :ets.insert_new(table, row) or
-      case :ets.lookup(table, :call) do
-        [{:call, ref, owner, deadline, :checkout, pool, _}] ->
-          (deadline <= now() or not Process.alive?(owner) or not Process.alive?(pool)) and
-            :ets.select_replace(table, [
-              {{:call, ref, owner, deadline, :checkout, pool, :_}, [], [{:const, row}]}
-            ]) == 1
-
-        _ ->
-          reclaim(pid, table, row)
-      end
-  end
-
-  defp reserve({pid, table, _} = gate, owner, key, deadline) do
-    ticket = {:call, make_ref(), owner, deadline, :checkout, self(), key}
-
-    if now() < deadline and Process.alive?(owner) and acquire(pid, table, ticket),
-      do: {:ok, [gate: gate, reservation: ticket], fn -> cancel(table, ticket) end},
-      else: :busy
-  rescue
-    ArgumentError -> :busy
-  end
-
-  defp cancel(table, ticket) do
-    :ets.delete_object(table, ticket)
-  rescue
-    ArgumentError -> :ok
-  end
-
-  # A timeout can retire its own unsent reservation, never a claimed lane.
-  # Keep the tombstone until the matching notification has been consumed.
-  defp expire_offer(table, token, r) do
-    case :ets.select_replace(table, [
-           {{:call, token, :_, :_, :reserved, :_}, [], [{:const, {:call, token, :expired}}]}
-         ]) do
-      1 -> Outcome.rejected(r, :deadline)
-      0 -> Outcome.unknown(r, :deadline)
-    end
-  rescue
-    ArgumentError -> Outcome.unknown(r, :endpoint_lost)
   end
 
   defp valid_ids?(r) do
@@ -188,22 +139,6 @@ defmodule Snakepit.Worker.Stdio do
     )
   end
 
-  # The sender may die between insert and send. After observing its death,
-  # keep its row until its own queued notification has been consumed.
-  # The exact replacement races only the endpoint's conditional claim.
-  defp reclaim(pid, table, row) do
-    with [{token, owner}] <-
-           :ets.select(table, [{{:call, :"$1", :"$2", :_, :reserved, :_}, [], [{{:"$1", :"$2"}}]}]),
-         false <- Process.alive?(owner),
-         {:messages, messages} <- Process.info(pid, :messages),
-         false <- {:claim, token} in messages do
-      :ets.select_replace(table, [{{:call, token, owner, :_, :reserved, :_}, [], [{:const, row}]}]) ==
-        1
-    else
-      _ -> false
-    end
-  end
-
   @impl GenServer
   def init({p, a}) do
     sid = :crypto.strong_rand_bytes(16)
@@ -214,7 +149,8 @@ defmodule Snakepit.Worker.Stdio do
     s = %{
       profile: p,
       adapter: a,
-      table: :ets.new(:gate, [:public, :set]),
+      table: Inbox.new(1),
+      reservation: nil,
       target: target,
       sid: sid,
       scope: nil,
@@ -280,7 +216,6 @@ defmodule Snakepit.Worker.Stdio do
     do: {:noreply, %{s | waiting: [from | w]}}
 
   def handle_call(:member, _, %{phase: :ready} = s) do
-    gate = {self(), s.table, s.target}
     catalog = s.profile.catalog
 
     facts = %Snakepit.Core.Eligibility{
@@ -297,7 +232,7 @@ defmodule Snakepit.Worker.Stdio do
       pid: self(),
       eligibility: facts,
       refs: MapSet.new(Map.keys(catalog.entries)),
-      reserve: &reserve(gate, &1, &2, &3)
+      inbox: s.table
     }
 
     {:reply, {:ok, member}, s}
@@ -318,6 +253,8 @@ defmodule Snakepit.Worker.Stdio do
     else
       {:reply, :expired, retire(s)}
     end
+  catch
+    :throw, :lost -> {:stop, :normal, :expired, s}
   end
 
   def handle_call(:stop, from, %{phase: :starting, ref: nil, stop: nil} = s) do
@@ -335,6 +272,8 @@ defmodule Snakepit.Worker.Stdio do
     else
       {:noreply, retire(next)}
     end
+  catch
+    :throw, :lost -> {:stop, :normal, {:error, Error.new(:cleanup_unconfirmed)}, s}
   end
 
   def handle_call(_, _, s), do: {:reply, {:error, Error.new(:unavailable)}, s}
@@ -386,6 +325,15 @@ defmodule Snakepit.Worker.Stdio do
     :throw, :lost -> {:stop, :normal, s}
   end
 
+  # Once closing, never advance a pending Independent bootstrap. Any
+  # issued prepare still belongs to the durable intent until reconciliation.
+  defp event({:sub_reply, t, _}, %{sub: {t, {:plan, _}}, phase: :closing} = s) do
+    for from <- s.waiting, do: GenServer.reply(from, {:error, Error.new(:startup_cancelled)})
+    {:done, %{cleanup: :not_started}}
+  end
+
+  defp event({:sub_reply, t, _}, %{sub: {t, _}, phase: :closing}), do: throw(:lost)
+
   defp event({:sub_reply, t, result}, %{sub: {t, step}} = s) do
     sent = now()
 
@@ -408,6 +356,7 @@ defmodule Snakepit.Worker.Stdio do
     case s.adapter.receive_reply(ref, msg) do
       {:ok, tag, result, next} -> receive_result(tag, result, %{s | ref: next})
       :unmatched -> s
+      {:lost, _, _} -> throw(:lost)
     end
   end
 
@@ -465,63 +414,72 @@ defmodule Snakepit.Worker.Stdio do
 
   defp event({:lease_expired, seq}, %{phase: :ready, lease: %{seq: seq}}), do: throw(:lost)
 
-  defp event({:claim, token}, s) do
-    case :ets.select_replace(s.table, [
-           {{:call, token, :"$1", :"$2", :reserved, :"$3"}, [],
-            [{{:call, token, :"$1", :"$2", :claimed, :"$3"}}]}
-         ]) do
-      1 ->
-        [{:call, ^token, pid, at, :claimed, r}] = :ets.lookup(s.table, :call)
+  defp event({:inbox, 0, wake}, s) do
+    case Inbox.take(s.table, 0, wake) do
+      {pid, {:direct, token, r, at}} ->
+        claim(s, pid, token, r, at)
 
-        with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
-             true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
-             :ok <- lease_fit(s, at),
-             :ok <- input_operand(s, r),
-             {:ok, prepared} <- prepare(s, r, pid),
-             :ok <- lowered_operand(s, r, prepared.operation),
-             budget when budget > 0 <- at - now() do
-          case encode(s.session, r, prepared.operation, budget) do
-            {:ok, packet, bytes} ->
-              next =
-                expire(
-                  %{
-                    s
-                    | packet: packet,
-                      output: bytes,
-                      trace: %{
-                        trace_id: Base.decode16!(r.trace.trace_id, case: :lower),
-                        span_id: Base.decode16!(r.trace.span_id, case: :lower),
-                        parent_span_id:
-                          r.trace.parent_span_id &&
-                            Base.decode16!(r.trace.parent_span_id, case: :lower)
-                      },
-                      caller_monitor: Process.monitor(pid),
-                      active: {token, r, prepared.definition, pid, prepared.operation}
-                  },
-                  at
-                )
+      {pool, {:reserve, ticket, caller, key, deadline}} ->
+        if s.phase == :ready and deadline > now() and Process.alive?(pool) and
+             Process.alive?(caller) do
+          grant = :erlang.alias([:reply])
 
-              {:dispatch, next}
+          reservation = %{
+            pool: pool,
+            ticket: ticket,
+            caller: caller,
+            key: key,
+            deadline: deadline,
+            grant: grant,
+            watch: Process.monitor(pool),
+            timer: Process.send_after(self(), {:withdraw, grant}, max(0, deadline - now()))
+          }
 
-            :error ->
-              finish(s, token, Outcome.rejected(r, :encoding_failed))
-          end
+          next = %{s | reservation: reservation, caller_monitor: Process.monitor(caller)}
+
+          send(
+            pool,
+            {:grant, ticket, self(),
+             [gate: {self(), s.table, s.target}, reservation: {grant, deadline}]}
+          )
+
+          next
         else
-          {:error, %Error{} = error} -> finish(s, token, Outcome.rejected(r, error))
-          _ -> finish(s, token, Outcome.rejected(r, :admission_denied))
+          Inbox.release(elem(s.table, 0), 0)
+          send(pool, {:disposition, ticket, self(), :deadline})
+          s
         end
 
-      _ ->
-        :ets.delete_object(s.table, {:call, token, :expired})
+      nil ->
         s
     end
   end
 
+  defp event({:claim, g, pid, token, r, at}, %{reservation: %{grant: g, caller: pid} = res} = s)
+       when is_reference(g) do
+    s = unwatch_grant(s)
+
+    if at <= res.deadline and res.key == Request.checkout_key(r) and Process.alive?(res.pool) do
+      claim(s, pid, token, r, at)
+    else
+      finish(s, token, Outcome.rejected(r, :invalid_reservation))
+    end
+  end
+
+  defp event({:withdraw, g}, %{reservation: %{grant: g}} = s) when is_reference(g),
+    do: withdraw(s)
+
+  defp event(
+         {:DOWN, ref, :process, _, _},
+         %{reservation: %{grant: g, watch: watch}, caller_monitor: caller} = s
+       )
+       when is_reference(g) and ref in [watch, caller], do: withdraw(s)
+
   defp event({:DOWN, mon, :process, _, _}, %{caller_monitor: mon, phase: :ready} = s)
        when is_reference(mon), do: retire(%{s | active: nil, caller_monitor: nil})
 
-  defp event({:DOWN, mon, :process, pid, _}, %{owner: {pid, mon}, phase: :ready} = s),
-    do: retire(s)
+  defp event({:DOWN, mon, :process, pid, _}, %{owner: {pid, mon}, phase: :ready}),
+    do: throw(:lost)
 
   defp event({:DOWN, mon, :process, pid, _}, %{owner: {pid, mon}} = s), do: s
 
@@ -533,10 +491,69 @@ defmodule Snakepit.Worker.Stdio do
   defp event({:expiry, g}, %{generation: g, timer: timer}) when not is_nil(timer),
     do: throw(:lost)
 
-  defp event({:DOWN, _, :process, _, _}, %{ref: ref} = s) when not is_nil(ref),
-    do: issue(s, :status)
+  defp event({:DOWN, _, :process, _, _} = msg, %{ref: ref} = s) when not is_nil(ref) do
+    case s.adapter.handle_down(ref, msg) do
+      :unmatched -> s
+      {:lost, _, _} -> throw(:lost)
+    end
+  end
 
   defp event(_, s), do: s
+
+  defp unwatch_grant(%{reservation: res} = s) do
+    :erlang.unalias(res.grant)
+    Process.cancel_timer(res.timer)
+    Process.demonitor(res.watch, [:flush])
+    put_in(s.reservation.grant, nil)
+  end
+
+  defp withdraw(s), do: s |> unwatch_grant() |> unwatch_caller() |> release_lane()
+
+  defp release_lane(s) do
+    Inbox.release(elem(s.table, 0), 0)
+    if res = s.reservation, do: send(res.pool, {:disposition, res.ticket, self(), :resolved})
+    %{s | reservation: nil}
+  end
+
+  defp claim(s, pid, token, r, at) do
+    with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
+         true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
+         :ok <- lease_fit(s, at),
+         :ok <- input_operand(s, r),
+         {:ok, prepared} <- prepare(s, r, pid),
+         :ok <- lowered_operand(s, r, prepared.operation),
+         budget when budget > 0 <- at - now() do
+      case encode(s.session, r, prepared.operation, budget) do
+        {:ok, packet, bytes} ->
+          next =
+            expire(
+              %{
+                s
+                | packet: packet,
+                  output: bytes,
+                  trace: %{
+                    trace_id: Base.decode16!(r.trace.trace_id, case: :lower),
+                    span_id: Base.decode16!(r.trace.span_id, case: :lower),
+                    parent_span_id:
+                      r.trace.parent_span_id &&
+                        Base.decode16!(r.trace.parent_span_id, case: :lower)
+                  },
+                  caller_monitor: s.caller_monitor || Process.monitor(pid),
+                  active: {token, r, prepared.definition, pid, prepared.operation}
+              },
+              at
+            )
+
+          {:dispatch, next}
+
+        :error ->
+          finish(s, token, Outcome.rejected(r, :encoding_failed))
+      end
+    else
+      {:error, %Error{} = error} -> finish(s, token, Outcome.rejected(r, error))
+      _ -> finish(s, token, Outcome.rejected(r, :admission_denied))
+    end
+  end
 
   defp input_operand(s, %{operation: %Invocation{input: input}, scope: scope}),
     do: Authority.operand(input, scope, s.handles)
@@ -839,16 +856,18 @@ defmodule Snakepit.Worker.Stdio do
 
       %{next | active: {token, r, :publication, pid, nil}, packet: nil}
     else
-      next = complete(next)
       send(token, {token, outcome})
-      if outcome.resource_safety == :quarantine, do: retire(next), else: next
+
+      if outcome.resource_safety == :quarantine,
+        do: retire(unwatch_caller(%{next | active: nil})),
+        else: complete(next)
     end
   end
 
   defp complete(s) do
     s = unwatch_caller(s)
     Process.cancel_timer(s.timer)
-    :ets.delete(s.table, :call)
+    s = release_lane(s)
     next = %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
     if s.lease && s.lease.due, do: renew(next), else: next
   end
@@ -945,7 +964,7 @@ defmodule Snakepit.Worker.Stdio do
   end
 
   defp finish(s, token, result) do
-    :ets.delete(s.table, :call)
+    s = release_lane(s)
     send(token, {token, result})
     unwatch_caller(s)
   end
