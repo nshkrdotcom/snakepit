@@ -1,0 +1,15 @@
+[package]
+name = "snakepit-local"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tokio = { version = "1.54", features = ["net", "rt", "io-util", "sync"] }
+futures-util = { version = "0.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
