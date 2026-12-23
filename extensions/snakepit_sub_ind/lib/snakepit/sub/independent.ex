@@ -14,6 +14,7 @@ defmodule Snakepit.Sub.Independent do
         Map.merge(profile, %{
           containment: custody.containment,
           ttl: Map.get(custody, :lease_ms, 30_000),
+          hard_ms: 86_400_000,
           reserve_ms: Map.get(custody, :reserve_ms, 500),
           custody: custody,
           store: Intent,
@@ -59,7 +60,7 @@ defmodule Snakepit.Sub.Independent do
       session_id: sid,
       operation_id: id(),
       deadline: at,
-      deadline_ms: 86_400_000,
+      deadline_ms: p.hard_ms,
       drain_timeout_ms: 2000,
       containment: c.containment,
       detach_policy: :terminate_on_lease_expiry,
@@ -140,7 +141,7 @@ defmodule Snakepit.Sub.Independent do
     _ -> {:error, :unverified_intent}
   end
 
-  defp observation(c, a, %{"confirmed" => _}) do
+  defp observation(c, a, _) do
     with {:ok, %{"rows" => rows}} <- SubInd.list(c.client, c.namespace) do
       case Enum.find(rows, &(&1["session"] == hex(a.handle.id))) do
         %{"locked" => false} = row -> {:ok, %{"record" => row}}
@@ -149,7 +150,22 @@ defmodule Snakepit.Sub.Independent do
     end
   end
 
-  defp observation(c, a, _), do: SubInd.inspect(c.client, c.namespace, a.handle.id)
+  defp reconcile(c, store, a, r, %{
+         "record" => %{
+           "phase" => "never_started",
+           "locked" => false,
+           "session" => sid,
+           "incarnation" => epoch
+         }
+       }) do
+    with false <- Map.has_key?(r, "confirmed"),
+         true <- sid == hex(a.handle.id) and epoch == hex(a.handle.incarnation),
+         :ok <- store.discard_unstarted(c.record, r) do
+      {:ok, %{cleanup: :not_started}}
+    else
+      _ -> {:error, :unverified_intent}
+    end
+  end
 
   defp reconcile(c, store, a, %{"confirmed" => proof}, %{
          "record" => %{

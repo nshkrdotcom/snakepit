@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.GuestMessage do
   @moduledoc "Linked serial guest message projections."
-  alias Snakepit.Core.{Error, Outcome, Settlement, Value.Bytes}
+  alias Snakepit.Core.{Authority, Error, Outcome, Value.Bytes}
 
   def value(%Snakepit.Core.Handle{} = h), do: tagged("handle", Snakepit.Core.Handle.to_map(h))
   def value(nil), do: %{"type" => "null"}
@@ -128,7 +128,6 @@ defmodule Snakepit.Core.GuestMessage do
           Outcome.failed(r, Error.new(code, msg, detail))
       end
 
-    true = Outcome.valid_for?(receipt, r)
-    Settlement.assess(receipt, definition)
+    Authority.assess(r, definition, receipt)
   end
 end

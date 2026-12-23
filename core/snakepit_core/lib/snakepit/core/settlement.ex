@@ -22,7 +22,14 @@ defmodule Snakepit.Core.Settlement do
     do: %{Outcome.unknown(request, reason) | resource_safety: :quarantine}
 
   def assess(%Outcome{status: :completed, error: nil} = receipt, %Definition{} = definition) do
-    case definition.adapter.validate_result(definition, receipt.value) do
+    shape =
+      case definition.result do
+        :copy -> not Snakepit.Core.Authority.contains_handle?(receipt.value)
+        :handle -> is_struct(receipt.value, Snakepit.Core.Handle)
+        :dynamic -> true
+      end
+
+    case shape && definition.adapter.validate_result(definition, receipt.value) do
       :ok -> %{receipt | result_validity: :valid}
       _ -> invalid(receipt, :invalid_foreign_result)
     end

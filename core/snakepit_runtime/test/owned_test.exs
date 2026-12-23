@@ -142,7 +142,7 @@ defmodule Snakepit.Worker.OwnedTest do
     assert_receive {:launched, "incarnation-1"}
     assert_receive :connection_failed
     assert_receive {:reclaim_attempt, %{id: "owned-slot"}, "incarnation-1", _}
-    assert eventually(fn -> Lifecycle.status(custodian).phase == :quarantined end)
+    assert :quarantined == LifecycleBarrier.await(custodian, :quarantined)
     [{custodian_pid, _}] = Registry.lookup(registry, :custodian)
     assert Process.alive?(custodian_pid)
     assert Process.alive?(owned)
@@ -155,7 +155,7 @@ defmodule Snakepit.Worker.OwnedTest do
     Agent.update(store, &%{&1 | proof: true})
     Lifecycle.retire(custodian, :retry_reclamation)
     assert_receive {:proved_gone, "incarnation-1"}
-    assert eventually(fn -> Lifecycle.status(custodian).phase == :gone end)
+    assert :gone == LifecycleBarrier.await(custodian, :gone)
     refute Lifecycle.status(custodian).capacity_owned
     assert Agent.get(store, & &1.generation) == 1
     assert Process.alive?(owned)
@@ -194,7 +194,7 @@ defmodule Snakepit.Worker.OwnedTest do
     assert_receive {:launched, "incarnation-1"}
     assert_receive {:inspected, ^intent, {:present, "incarnation-1"}}
     assert_receive {:reclaim_attempt, ^intent, "incarnation-1", _}
-    assert eventually(fn -> Lifecycle.status(custodian).phase == :quarantined end)
+    assert :quarantined == LifecycleBarrier.await(custodian, :quarantined)
     assert Lifecycle.status(custodian).capacity_owned
     assert Process.alive?(owned)
     refute_received {:connected, _}
@@ -203,21 +203,9 @@ defmodule Snakepit.Worker.OwnedTest do
     Agent.update(store, &%{&1 | proof: true})
     Lifecycle.retire(custodian, :retry_reclamation)
     assert_receive {:proved_gone, "incarnation-1"}
-    assert eventually(fn -> Lifecycle.status(custodian).phase == :gone end)
+    assert :gone == LifecycleBarrier.await(custodian, :gone)
     assert Agent.get(store, & &1.generation) == 1
     refute_received {:connected, _}
   end
 
-  defp eventually(fun, attempts \\ 100)
-  defp eventually(_fun, 0), do: false
-
-  defp eventually(fun, attempts) do
-    if fun.(),
-      do: true,
-      else:
-        (
-          Process.sleep(1)
-          eventually(fun, attempts - 1)
-        )
-  end
 end

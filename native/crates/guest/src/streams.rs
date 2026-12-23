@@ -37,7 +37,11 @@ fn isolate() -> io::Result<(File, File)> {
                 SetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
             };
             for (name, descriptor) in [(STD_INPUT_HANDLE, 0), (STD_OUTPUT_HANDLE, 1)] {
-                if SetStdHandle(name, libc::get_osfhandle(descriptor) as _) == 0 {
+                let raw = libc::get_osfhandle(descriptor);
+                if raw == -1 || raw == -2 || raw == 0 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                if SetStdHandle(name, raw as _) == 0 {
                     return Err(io::Error::last_os_error());
                 }
             }

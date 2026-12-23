@@ -6,7 +6,7 @@ defmodule Snakepit.Core.Definition do
   """
   alias Snakepit.Core.{Error, Operation, Value}
   @enforce_keys [:ref, :binding_id, :adapter, :spec]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [result: :dynamic]
   @type t :: %__MODULE__{}
   @callback lower(t(), Value.t(), boolean()) :: {:ok, Operation.t()} | {:error, Error.t()}
   @callback validate_result(t(), Value.t()) :: :ok | :error
@@ -46,7 +46,8 @@ defmodule Snakepit.Core.Catalog do
 
   def new(_, _, _), do: {:error, Error.new(:invalid_catalog)}
 
-  defp valid?(%Definition{ref: ref, binding_id: id, adapter: adapter}) do
+  defp valid?(%Definition{ref: ref, binding_id: id, adapter: adapter, result: result})
+       when result in [:copy, :handle, :dynamic] do
     OperationRef.valid?(ref) and Contract.id?(id) and is_atom(adapter) and
       adapter not in [nil, true, false]
   end

@@ -64,12 +64,12 @@ defmodule Snakepit.Worker.LifecycleTest do
     assert_receive :launched
     Lifecycle.retire(lifecycle, :test_uncertainty)
     assert_receive {:reclaim, _}
-    assert eventually(fn -> Lifecycle.status(lifecycle).phase == :quarantined end)
+    assert :quarantined == LifecycleBarrier.await(lifecycle, :quarantined)
     assert Lifecycle.status(lifecycle).capacity_owned
     Agent.update(store, &%{&1 | proof: true})
     Lifecycle.retire(lifecycle, :retry_reclamation)
     assert_receive {:reclaim, _}
-    assert eventually(fn -> Lifecycle.status(lifecycle).phase == :gone end)
+    assert :gone == LifecycleBarrier.await(lifecycle, :gone)
     refute Lifecycle.status(lifecycle).capacity_owned
   end
 
@@ -105,7 +105,7 @@ defmodule Snakepit.Worker.LifecycleTest do
     assert_receive {:attached, :ok}
     Process.exit(endpoint, :kill)
     assert_receive {:reclaim, _}
-    assert eventually(fn -> Lifecycle.status(lifecycle).phase == :gone end)
+    assert :gone == LifecycleBarrier.await(lifecycle, :gone)
   end
 
   test "unproved recovery keeps custody and prevents a new launch" do
@@ -121,14 +121,14 @@ defmodule Snakepit.Worker.LifecycleTest do
       )
 
     assert_receive {:reclaim, ^receipt}
-    assert eventually(fn -> Lifecycle.status(lifecycle).phase == :quarantined end)
+    assert :quarantined == LifecycleBarrier.await(lifecycle, :quarantined)
     assert Lifecycle.status(lifecycle).capacity_owned
     assert Process.alive?(lifecycle)
     refute_received :launched
 
     Agent.update(store, &%{&1 | proof: true})
     Lifecycle.retire(lifecycle, :retry_reclamation)
-    assert eventually(fn -> Lifecycle.status(lifecycle).phase == :gone end)
+    assert :gone == LifecycleBarrier.await(lifecycle, :gone)
     refute_received :launched
   end
 
@@ -200,16 +200,4 @@ defmodule Snakepit.Worker.LifecycleTest do
     assert {:present, _} = Agent.get(store, & &1.workload)
   end
 
-  defp eventually(fun, attempts \\ 100)
-  defp eventually(_fun, 0), do: false
-
-  defp eventually(fun, attempts) do
-    if fun.(),
-      do: true,
-      else:
-        (
-          Process.sleep(1)
-          eventually(fun, attempts - 1)
-        )
-  end
 end

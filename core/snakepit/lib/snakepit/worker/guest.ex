@@ -2,7 +2,7 @@ defmodule Snakepit.Worker.Guest do
   @moduledoc "One serial endpoint for linked and leased guests over inherited streams or local IPC."
   use GenServer
   @behaviour Snakepit.Core.Executor
-  alias Snakepit.Core.{Catalog, Error, GuestMessage, Invocation, Outcome, PG2, Request, Target}
+  alias Snakepit.Core.{Error, GuestMessage, Invocation, Outcome, PG2, Request, Target}
 
   alias Snakepit.Core.{Operation, Scope, Handle}
   alias Snakepit.Core.Authority
@@ -161,6 +161,7 @@ defmodule Snakepit.Worker.Guest do
       ref: nil,
       sub: nil,
       lease: nil,
+      refreshing: nil,
       notice: nil,
       final: nil,
       monitor: nil,
@@ -249,7 +250,7 @@ defmodule Snakepit.Worker.Guest do
         {pid, _},
         %{phase: :ready, active: {token, _, :publication, pid, _}} = s
       ) do
-    if now() < s.at and live?(s) and Process.alive?(pid) do
+    if Authority.confirm?(now(), s.at, live?(s), Process.alive?(pid)) do
       {:reply, :ok, complete(s)}
     else
       {:reply, :expired, retire(s)}
@@ -268,7 +269,7 @@ defmodule Snakepit.Worker.Guest do
   def handle_call(:stop, from, %{ref: ref, stop: nil} = s) when not is_nil(ref) do
     next = %{s | phase: :closing, stop: from}
 
-    if s.active == nil and s.phase == :ready and s.packet == nil do
+    if s.active == nil and s.phase == :ready and s.packet == nil and s.refreshing == nil do
       {:noreply, dispatch(expire(next, now() + 8000), "close", s.session)}
     else
       {:noreply, retire(next)}
@@ -414,11 +415,15 @@ defmodule Snakepit.Worker.Guest do
   defp event({port, _}, %{local: {port, _}, monitor: :retiring} = s), do: s
   defp event({port, _}, %{local: {port, _}}), do: throw(:lost)
 
-  defp event({:renew, seq}, %{phase: :ready, lease: %{seq: seq} = lease} = s) do
+  defp event(:refreshed, %{refreshing: {pid, token, r, at}, phase: :ready} = s) do
+    claim(%{s | refreshing: nil}, pid, token, r, at, false)
+  end
+
+  defp event({:renew, seq}, %{phase: :ready, lease: %{seq: seq, pending: false} = lease} = s) do
     if now() >= lease.until, do: throw(:lost)
     # One conservative clock bound starts before the native grant. Never
     # extend admission from a PG receipt without the corresponding Sub receipt.
-    issue(%{s | sent_at: now()}, {:renew, seq})
+    issue(%{s | sent_at: now(), lease: %{lease | pending: true}}, {:renew, seq})
   end
 
   defp event({:lease_expired, seq}, %{phase: :ready, lease: %{seq: seq}}), do: throw(:lost)
@@ -547,13 +552,11 @@ defmodule Snakepit.Worker.Guest do
     %{s | reservation: nil}
   end
 
-  defp claim(s, pid, token, r, at) do
+  defp claim(s, pid, token, r, at, refresh? \\ true) do
     with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
          true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
-         :ok <- lease_fit(s, at),
-         :ok <- input_operand(s, r),
          {:ok, prepared} <- prepare(s, r, pid),
-         :ok <- lowered_operand(s, r, prepared.operation),
+         :ok <- Authority.grant(now(), at, s.lease),
          budget when budget > 0 <- at - now() do
       case encode(s.session, r, prepared.operation, budget) do
         {:ok, packet, bytes} ->
@@ -582,29 +585,24 @@ defmodule Snakepit.Worker.Guest do
           finish(s, token, Outcome.rejected(r, :encoding_failed))
       end
     else
-      {:error, %Error{} = error} -> finish(s, token, Outcome.rejected(r, error))
-      _ -> finish(s, token, Outcome.rejected(r, :admission_denied))
+      :refresh when refresh? ->
+        waiting = %{
+          s
+          | refreshing: {pid, token, r, at},
+            caller_monitor: s.caller_monitor || Process.monitor(pid)
+        }
+
+        if s.lease.pending, do: waiting, else: event({:renew, s.lease.seq}, waiting)
+
+      :refresh ->
+        finish(s, token, Outcome.rejected(r, :insufficient_lease))
+
+      {:error, %Error{} = error} ->
+        finish(s, token, Outcome.rejected(r, error))
+
+      _ ->
+        finish(s, token, Outcome.rejected(r, :admission_denied))
     end
-  end
-
-  defp input_operand(s, %{operation: %Invocation{input: input}, scope: scope}),
-    do: Authority.operand(input, scope, s.handles)
-
-  defp input_operand(_, _), do: :ok
-
-  defp lowered_operand(s, %{operation: %Invocation{}, scope: scope}, op),
-    do: Authority.operand(op.payload, scope, s.handles)
-
-  defp lowered_operand(_, _, _), do: :ok
-
-  # The native grant is requested before the guest grant. Its send time
-  # bounds both. A serial invocation cannot receive a guest renewal.
-  defp lease_fit(%{lease: nil}, _), do: :ok
-
-  defp lease_fit(%{lease: lease, profile: profile}, at) do
-    if at + profile.reserve_ms < lease.until,
-      do: :ok,
-      else: {:error, Error.new(:insufficient_lease)}
   end
 
   defp live?(%{lease: nil}), do: true
@@ -615,11 +613,26 @@ defmodule Snakepit.Worker.Guest do
   defp arm(%{profile: %{ttl: ttl}} = s) do
     if s.lease, do: Process.cancel_timer(s.lease.expiry)
     seq = if s.lease, do: s.lease.seq + 1, else: 1
-    left = s.sent_at + ttl - now()
+    hard = if s.lease, do: s.lease.hard, else: s.sent_at + s.profile.hard_ms
+    until = min(hard, s.sent_at + ttl)
+    left = until - now()
     if left <= 0, do: throw(:lost)
     Process.send_after(self(), {:renew, seq}, div(left, 3))
     expiry = Process.send_after(self(), {:lease_expired, seq}, left)
-    %{s | lease: %{seq: seq, until: s.sent_at + ttl, expiry: expiry, due: false}}
+
+    %{
+      s
+      | lease: %{
+          seq: seq,
+          until: until,
+          hard: hard,
+          ttl: ttl,
+          reserve: s.profile.reserve_ms,
+          pending: false,
+          expiry: expiry,
+          due: false
+        }
+    }
   end
 
   defp renew(s) do
@@ -869,6 +882,7 @@ defmodule Snakepit.Worker.Guest do
 
   defp terminal(%{packet: %{"method" => "renew", "body" => request}} = s, body) do
     true = live?(s) and body == Map.put(request, "lease_ms", s.profile.ttl)
+    if s.refreshing, do: send(self(), :refreshed)
     arm(%{s | packet: nil, at: nil})
   end
 
@@ -879,26 +893,29 @@ defmodule Snakepit.Worker.Guest do
 
   defp terminal(%{active: {token, r, d, pid, op}} = s, body) do
     true = Map.delete(body, "outcome") == s.session
-    outcome = GuestMessage.settle(r, d, s.packet["body"]["request"], body["outcome"])
+    %Outcome{} = receipt = GuestMessage.settle(r, d, s.packet["body"]["request"], body["outcome"])
 
     if s.phase != :ready or now() >= s.at or not live?(s) do
       require Logger
-      Logger.info("Late guest terminal attempt=#{r.attempt_id} status=#{outcome.status}")
+      Logger.info("Late guest terminal attempt=#{r.attempt_id} status=#{receipt.status}")
       throw(:lost)
     end
 
     identity = %{worker_id: s.profile.id, incarnation_id: s.session["incarnation_id"]}
-    outcome = %{outcome | worker: identity}
-    :ok = Authority.validate_handles(outcome.value, s.scope)
+    outcome = Authority.resolve(Authority.dispatch(r), {:reply, receipt}, identity, now(), s.at)
     next = publish(s, pid, op, outcome)
 
-    if is_nil(outcome.error) and
-         ((op.name == "open_scope" and op.namespace == "snakepit.resource") or
-            is_struct(outcome.value, Handle)) do
+    action =
+      if op.namespace == "snakepit.resource" and op.name == "open_scope",
+        do: :open_scope,
+        else: :invoke
+
+    if Authority.publication?(action, outcome) do
       send(
         token,
         {token,
          %Publication{
+           deadline: s.at,
            endpoint: self(),
            token: token,
            owner: pid,
@@ -944,7 +961,7 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp prepare(s, %{scope: nil, operation: %Invocation{}} = r, _),
-    do: Catalog.prepare(s.profile.catalog, r)
+    do: Authority.prepare(s.profile.catalog, r, s.handles)
 
   defp prepare(%{scope: scope, owner: {pid, _}} = s, %{scope: scope, operation: op} = r, pid)
        when not is_nil(scope) do
@@ -955,13 +972,8 @@ defmodule Snakepit.Worker.Guest do
       %Operation{name: "close_scope"} ->
         {:ok, %{operation: op, definition: nil}}
 
-      %Invocation{input: %Handle{} = h} ->
-        if s.handles[h.id] == h,
-          do: Catalog.prepare(s.profile.catalog, r),
-          else: {:error, Error.new(:stale_handle)}
-
-      %Invocation{} when map_size(s.handles) < 32 ->
-        Catalog.prepare(s.profile.catalog, r)
+      %Invocation{} ->
+        Authority.prepare(s.profile.catalog, r, s.handles)
 
       _ ->
         :error
@@ -969,6 +981,8 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp prepare(_, _, _), do: :error
+
+  defp publish(s, _, _, %{status: :unknown}), do: s
 
   defp publish(s, _, _, %{error: e}) when not is_nil(e), do: s
 
@@ -1002,7 +1016,8 @@ defmodule Snakepit.Worker.Guest do
 
   defp publish(s, pid, _, %{value: %Handle{} = h}) do
     true =
-      Handle.valid_for?(h, s.scope) and Process.alive?(pid) and not Map.has_key?(s.handles, h.id)
+      Handle.valid_for?(h, s.scope) and Process.alive?(pid) and map_size(s.handles) < 32 and
+        not Map.has_key?(s.handles, h.id)
 
     %{s | handles: Map.put(s.handles, h.id, h)}
   end

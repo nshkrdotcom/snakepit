@@ -60,6 +60,13 @@ defmodule Snakepit.Managed.Intent do
     end
   end
 
+  def discard_unstarted(path, expected) do
+    case load(path) do
+      {:ok, ^expected} when not is_map_key(expected, "confirmed") -> File.rm(path)
+      _ -> {:error, :unverified_intent}
+    end
+  end
+
   def retire(path, session) do
     case load(path) do
       {:ok,

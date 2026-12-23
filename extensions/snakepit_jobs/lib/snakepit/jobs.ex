@@ -42,8 +42,8 @@ defmodule Snakepit.Jobs do
   @doc "Initialize or reopen a trusted, existing, owner-private directory on a local filesystem."
   def open(directory) when is_binary(directory) do
     with true <- Path.type(directory) == :absolute,
-         {:ok, %{type: :directory, mode: mode}} <- File.lstat(directory),
-         true <- private?(directory, mode) do
+         {:ok, %{type: :directory, mode: mode, uid: uid}} <- File.lstat(directory),
+         true <- private?(:os.type(),directory,mode,uid) do
       store = %__MODULE__{directory: directory}
 
       with :ok <- connection(store, [:readwrite, :create], &initialize/1),
@@ -53,10 +53,9 @@ defmodule Snakepit.Jobs do
     end
   end
 
-  if match?({:win32, _}, :os.type()) do
     # Reject inherited access and junctions. The caller supplies a trusted local
     # parent. Query ACLs only at open, without embedding a path in source text.
-    defp private?(directory, _) do
+    defp private?({:win32,_}, directory, _, _) do
       script = """
       $ErrorActionPreference = 'Stop'
       $dir = Get-Item -Force -LiteralPath $env:SNAKEPIT_STORE
@@ -76,9 +75,16 @@ defmodule Snakepit.Jobs do
     rescue
       _ -> false
     end
-  else
-    defp private?(_, mode), do: Bitwise.band(mode, 0o077) == 0
+  defp private?({:unix,:linux}, _, mode, uid) do
+    with 0 <- Bitwise.band(mode,0o077),
+         {:ok, status} <- File.read("/proc/self/status"),
+         [effective] <- Regex.run(~r/^Uid:\s+\d+\s+(\d+)/m, status, capture: :all_but_first) do
+      uid == String.to_integer(effective)
+    else
+      _ -> false
+    end
   end
+  defp private?(_,_,_,_), do: false
 
   defp initialize(db) do
     with :ok <- DB.execute(db, "BEGIN IMMEDIATE"),
@@ -102,7 +108,7 @@ defmodule Snakepit.Jobs do
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
   defp new_trace do
-    %Snakepit.Core.Trace{trace_id: Base.encode16(:crypto.strong_rand_bytes(16)), span_id: Base.encode16(:crypto.strong_rand_bytes(8))}
+    %Snakepit.Core.Trace{trace_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}
   end
 
   @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."

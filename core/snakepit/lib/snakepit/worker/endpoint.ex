@@ -9,14 +9,13 @@ defmodule Snakepit.Worker.Endpoint do
   Unknown results quarantine the endpoint. Killing a task is not evidence that
   guest execution stopped. OS reclamation belongs to a separate Custodian.
   """
-  import Snakepit.Core.Authority, only: [validate_handles: 2, contains_handle?: 1]
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Worker.{Observation, Publication}
 
   alias Snakepit.Core.{
     Admission,
-    Attempt,
+    Authority,
     Catalog,
     Principal,
     Contract,
@@ -28,7 +27,6 @@ defmodule Snakepit.Worker.Endpoint do
     Requirements,
     Eligibility,
     Scope,
-    Settlement,
     Trace,
     Value
   }
@@ -174,6 +172,7 @@ defmodule Snakepit.Worker.Endpoint do
          Contract.id?(opts[:authority_id]) and Contract.id?(opts[:id]) and
          (not Keyword.has_key?(opts, :authority_epoch) or Contract.id?(opts[:authority_epoch])) and
          is_atom(opts[:binding]) and opts[:binding] not in [nil, false, true] and
+         binding_options?(opts[:binding], Keyword.get(opts, :binding_options, [])) and
          Keyword.has_key?(opts, :binding_options) and not is_nil(opts[:binding_options]) and
          valid_limit?(Keyword.get(opts, :max_scopes, 1_024), 1, 1_048_576) and
          valid_limit?(
@@ -207,6 +206,12 @@ defmodule Snakepit.Worker.Endpoint do
     else
       {:error, Error.new(:invalid_config, "Invalid endpoint startup options")}
     end
+  end
+
+  defp binding_options?(binding, options) do
+    Code.ensure_loaded?(binding) and
+      (not function_exported?(binding, :validate_options, 1) or
+         match?({:ok, _}, binding.validate_options(options)))
   end
 
   defp valid_limit?(value, low, high), do: is_integer(value) and value >= low and value <= high
@@ -471,9 +476,12 @@ defmodule Snakepit.Worker.Endpoint do
         {owner, _},
         %{publication: %{token: token, owner: owner} = entry} = state
       ) do
-    if Process.alive?(owner) and state.transport_state == :connected and
-         state.session_id == entry.session_id and
-         now() < entry.deadline do
+    if Authority.confirm?(
+         now(),
+         entry.deadline,
+         state.transport_state == :connected and state.session_id == entry.session_id,
+         Process.alive?(owner)
+       ) do
       {:reply, :ok, state |> clear_publication() |> maybe_cleanup() |> advance_drain()}
     else
       {:reply, {:error, Error.new(:resource_delivery_unknown)},
@@ -739,15 +747,13 @@ defmodule Snakepit.Worker.Endpoint do
     cleanup = action in [:close_scope, :release]
 
     with :ok <- authorize_scope(request.scope, owner, state),
-         :ok <- validate_handles(Request.input(request.operation), request.scope),
          {:ok, subject} <-
            if(cleanup,
              do: cleanup_subject(request.scope, state),
              else: principal(state, %{sender: sender, owner: owner})
            ),
          :ok <- same_principal(request.scope, subject, state),
-         {:ok, prepared} <- Catalog.prepare(state.catalog, request),
-         :ok <- validate_handles(prepared.operation.payload, request.scope),
+         {:ok, prepared} <- Authority.prepare(state.catalog, request, :attached),
          :ok <- capability_allowed?(prepared.operation, state),
          :ok <- deployment_check(request, action, subject, prepared, state),
          true <- now() < deadline do
@@ -876,7 +882,7 @@ defmodule Snakepit.Worker.Endpoint do
          state
        ) do
     ^fence = Requirements.fence(description(state))
-    {attempt, [:dispatch]} = Attempt.step(Attempt.new(request), :dispatch)
+    attempt = Authority.dispatch(request)
     monitor = if owner, do: Process.monitor(owner), else: nil
     binding = state.binding
     connection = state.connection
@@ -892,12 +898,7 @@ defmodule Snakepit.Worker.Endpoint do
                      budget_ms: min(remaining, request.budget_ms)
                  }) do
               %Outcome{} = raw ->
-                # Peer data cannot attest its own validity or resource safety.
-                receipt = %{raw | result_validity: :unchecked, resource_safety: :unassessed}
-
-                if Outcome.valid_for?(receipt, request),
-                  do: Settlement.assess(receipt, prepared.definition),
-                  else: {:error, :possibly_dispatched, Error.new(:invalid_reply)}
+                Authority.assess(request, prepared.definition, raw)
 
               other ->
                 other
@@ -933,9 +934,8 @@ defmodule Snakepit.Worker.Endpoint do
     event =
       case result do
         %Outcome{} = outcome ->
-          if valid_outcome?(outcome) and Outcome.valid_for?(outcome, state.active.attempt.request) and
-               (outcome.worker == Map.take(state.identity, [:worker_id, :incarnation_id]) or
-                  (is_nil(outcome.worker) and is_nil(state.session_id))) and
+          if (outcome.worker == Map.take(state.identity, [:worker_id, :incarnation_id]) or
+                (is_nil(outcome.worker) and is_nil(state.session_id))) and
                valid_result_for_attempt?(outcome, state.active),
              do: {:reply, outcome},
              else: {:fail, :invalid_reply}
@@ -1036,14 +1036,6 @@ defmodule Snakepit.Worker.Endpoint do
 
   def handle_info(_, state), do: {:noreply, state}
 
-  defp publishes_resource?(%{action: {:open_scope, _}}, %Outcome{status: :completed, error: nil}),
-    do: true
-
-  defp publishes_resource?(_, %Outcome{status: :completed, error: nil, value: value}),
-    do: contains_handle?(value)
-
-  defp publishes_resource?(_, _), do: false
-
   defp publication_failure(active, outcome) do
     if match?({:open_scope, _}, active.action),
       do:
@@ -1080,6 +1072,7 @@ defmodule Snakepit.Worker.Endpoint do
         result: result,
         token: token,
         endpoint: self(),
+        deadline: active.deadline,
         failure: publication_failure(active, outcome)
       })
 
@@ -1098,15 +1091,6 @@ defmodule Snakepit.Worker.Endpoint do
     %{state | publication: nil}
   end
 
-  defp valid_outcome?(%Outcome{error: nil, value: value}), do: Value.validate(value) == :ok
-
-  defp valid_outcome?(%Outcome{error: %Error{} = error}),
-    do:
-      is_binary(error.message) and byte_size(error.message) <= 4096 and
-        Value.validate(error.details) == :ok
-
-  defp valid_outcome?(_), do: false
-
   defp valid_result_for_attempt?(outcome, active) do
     resource = active.action not in [:invoke, :warmup]
 
@@ -1114,13 +1098,12 @@ defmodule Snakepit.Worker.Endpoint do
       not resource or outcome.status != :completed or outcome.error != nil or
         is_nil(outcome.value)
 
-    nil_resource_result and validate_handles(outcome.value, active.attempt.request.scope) == :ok
+    nil_resource_result
   end
 
   defp settle(state, event) do
     active = state.active
-    {attempt, _effects} = Attempt.step(active.attempt, event)
-    outcome = %{attempt.outcome | worker: Map.take(state.identity, [:worker_id, :incarnation_id])}
+    outcome = Authority.resolve(active.attempt, event, state.identity, now(), active.deadline)
     Process.cancel_timer(active.timer)
     if active.owner_monitor, do: Process.demonitor(active.owner_monitor, [:flush])
     state = %{state | active: nil}
@@ -1180,7 +1163,7 @@ defmodule Snakepit.Worker.Endpoint do
       if active.from do
         result = public_result(active.action, outcome)
 
-        if publishes_resource?(active, outcome) do
+        if Authority.publication?(active.action, outcome) do
           publish_result(state, active, outcome, result)
         else
           GenServer.reply(active.from, result)

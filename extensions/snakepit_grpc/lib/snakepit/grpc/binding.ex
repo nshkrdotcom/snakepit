@@ -23,6 +23,11 @@ defmodule Snakepit.GRPC.Binding do
   alias Snakepit.GRPC.{Codec, Session}
   alias __MODULE__.Connection
 
+  def validate_options(opts), do: Snakepit.GRPC.Config.validate(opts)
+
+  def endpoint(id, opts),
+    do: Snakepit.Worker.Transport.endpoint(id, :grpc, Keyword.put(opts, :binding, __MODULE__))
+
   @impl true
   def connect(options), do: connect_session(options, nil)
 

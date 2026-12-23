@@ -164,10 +164,6 @@ defmodule Snakepit.Config do
       endpoint = worker |> Keyword.delete(:lifecycle) |> Keyword.put(:authority_id, authority)
       unless Snakepit.Worker.Endpoint.validate_options(endpoint) == :ok,
         do: raise(ArgumentError, "invalid worker configuration")
-      if worker[:binding] == Snakepit.GRPC.Binding do
-        unless match?({:ok, _}, apply(Snakepit.GRPC.Config, :validate, [worker[:binding_options]])),
-          do: raise(ArgumentError, "invalid gRPC binding configuration")
-      end
       if lifecycle = Keyword.get(worker, :lifecycle) do
         unless Keyword.fetch!(lifecycle, :store) in store_ids,
           do: raise(ArgumentError, "owned worker needs an explicitly declared lifecycle store")

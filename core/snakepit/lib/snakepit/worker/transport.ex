@@ -6,9 +6,8 @@ defmodule Snakepit.Worker.Transport do
   """
   alias Snakepit.Core.{Contract, Error}
 
-  def session(id, route, opts) do
-    default = if route == :grpc, do: Snakepit.GRPC.SessionBinding
-    binding = Keyword.get(opts, :binding, default)
+  def session(id, _route, opts) do
+    binding = opts[:binding]
 
     with true <- Contract.id?(id) and is_atom(binding) and not is_nil(binding),
          true <- Code.ensure_loaded?(binding),
@@ -24,7 +23,7 @@ defmodule Snakepit.Worker.Transport do
   end
 
   def endpoint(id, route, opts) when is_atom(route) and not is_nil(route) do
-    binding = Keyword.get(opts, :binding, default(route))
+    binding = opts[:binding]
 
     cond do
       not Contract.id?(id) ->
@@ -54,7 +53,4 @@ defmodule Snakepit.Worker.Transport do
   end
 
   def endpoint(_, _, _), do: {:error, Error.new(:not_an_endpoint)}
-
-  defp default(:grpc), do: Snakepit.GRPC.Binding
-  defp default(_), do: nil
 end
