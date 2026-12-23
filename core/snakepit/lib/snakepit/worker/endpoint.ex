@@ -12,7 +12,7 @@ defmodule Snakepit.Worker.Endpoint do
   import Snakepit.Core.Authority, only: [validate_handles: 2, contains_handle?: 1]
   use GenServer
   @behaviour Snakepit.Core.Service
-  alias Snakepit.Worker.Observation
+  alias Snakepit.Worker.{Observation, Publication}
 
   alias Snakepit.Core.{
     Admission,
@@ -24,7 +24,6 @@ defmodule Snakepit.Worker.Endpoint do
     Handle,
     Operation,
     Outcome,
-    Publication,
     Request,
     Requirements,
     Eligibility,
@@ -78,7 +77,7 @@ defmodule Snakepit.Worker.Endpoint do
 
     try do
       GenServer.call(server, {:open_scope, owner_id, caller(opts), opts, now()}, :infinity)
-      |> receive_publication()
+      |> Publication.accept()
     catch
       :exit, _ ->
         {:error,
@@ -123,16 +122,10 @@ defmodule Snakepit.Worker.Endpoint do
   def reconnect(server), do: GenServer.call(server, :reconnect, :infinity)
 
   defp call(server, message, request) do
-    GenServer.call(server, message, :infinity) |> receive_publication()
+    GenServer.call(server, message, :infinity) |> Publication.accept()
   catch
     :exit, _ -> Outcome.unknown(request, :authority_down)
   end
-
-  defp receive_publication(%Publication{owner: owner, result: result, confirm: confirm})
-       when owner == self(),
-       do: confirm.(result)
-
-  defp receive_publication(result), do: result
 
   defp caller(opts), do: Keyword.get(opts, :caller, self())
   defp now, do: System.monotonic_time(:millisecond)
@@ -478,7 +471,8 @@ defmodule Snakepit.Worker.Endpoint do
         {owner, _},
         %{publication: %{token: token, owner: owner} = entry} = state
       ) do
-    if state.transport_state == :connected and state.session_id == entry.session_id and
+    if Process.alive?(owner) and state.transport_state == :connected and
+         state.session_id == entry.session_id and
          now() < entry.deadline do
       {:reply, :ok, state |> clear_publication() |> maybe_cleanup() |> advance_drain()}
     else
@@ -1065,19 +1059,6 @@ defmodule Snakepit.Worker.Endpoint do
     if state.eligibility in [:ready, :draining] and state.transport_state == :connected and
          now() < active.deadline and Process.alive?(active.owner) do
       token = make_ref()
-      endpoint = self()
-      failure = publication_failure(active, outcome)
-
-      confirm = fn delivered ->
-        try do
-          case GenServer.call(endpoint, {:confirm_publication, token}, :infinity) do
-            :ok -> delivered
-            _ -> failure
-          end
-        catch
-          :exit, _ -> failure
-        end
-      end
 
       entry = %{
         token: token,
@@ -1097,7 +1078,9 @@ defmodule Snakepit.Worker.Endpoint do
       GenServer.reply(active.from, %Publication{
         owner: active.owner,
         result: result,
-        confirm: confirm
+        token: token,
+        endpoint: self(),
+        failure: publication_failure(active, outcome)
       })
 
       %{state | publication: entry}

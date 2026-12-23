@@ -17,8 +17,8 @@ The worker's private `Admitted` value carries the approved request, action, fenc
 
 ## Extension surface
 
-The application supplies explicit supervision and policy. Depend on Direct or Full, public operation and outcome data, `Executor.invoke/3` and the optional callback groups a consumer actually uses. Binding authors own their own wire schema. Endpoint state, admission decisions, protocol engine types, process identifiers and reservation records remain internal. No required callback for streams, pools or native tasks is added to the unary interface.
+The application supplies explicit supervision and policy. Choose a provider and any optional host services. Depend on public operation and outcome data, `Executor.invoke/3` and the optional callback groups a consumer actually uses. Binding authors own their own wire schema. Endpoint state, admission decisions, protocol engine types, process identifiers and reservation records remain internal. No required callback for streams, pools or native tasks is added to the unary interface.
 
-Core has no package dependencies. Worker, Pool and Direct consume Core. Keep Sub, gRPC, VM inspection, time and process effects outside Core. The optional `Protocol` behaviour describes deterministic transitions for new drivers. The existing gRPC stack can own framing. Admission, session transport and OS cleanup remain separate in either case.
+Core has no package dependencies. The worker and optional pool each consume Core. Keep Sub, gRPC, VM inspection, time and process effects outside Core. The optional `Protocol` behaviour describes deterministic transitions for new drivers. The existing gRPC stack can own framing. Admission, session transport and OS cleanup remain separate in either case.
 
 `ExecutionLane` and `TransferSpec` record future requirements only. One owner must observe task failure, coordinate native and BEAM concurrency budgets, reject unsafe reentry and release dependent resources before their parent. Do not wait on a lock while calling foreign code. Report bounded identifiers, status and reason codes by default. Keep payloads, credentials and handles out of diagnostics.

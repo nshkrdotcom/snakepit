@@ -6,6 +6,7 @@ defmodule Snakepit.Worker.Stdio do
 
   alias Snakepit.Core.{Operation, Scope, Handle}
   alias Snakepit.Core.Authority
+  alias Snakepit.Worker.Publication
   @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
@@ -95,14 +96,8 @@ defmodule Snakepit.Worker.Stdio do
           send(pid, {:claim, alias_ref})
 
           receive do
-            {^alias_ref, :publication, result} ->
-              case observe(pid, {:confirm, alias_ref}, :infinity) do
-                :ok -> result
-                _ -> Outcome.unknown(r, :resource_delivery_unknown)
-              end
-
             {^alias_ref, result} ->
-              result
+              Publication.accept(result)
 
             {:DOWN, ^alias_ref, _, _, _} ->
               Outcome.unknown(r, :endpoint_lost)
@@ -314,7 +309,7 @@ defmodule Snakepit.Worker.Stdio do
   # The lane itself fences a staged resource. Only the original owner can
   # acknowledge it, under the same timer and monitor as the call.
   def handle_call(
-        {:confirm, token},
+        {:confirm_publication, token},
         {pid, _},
         %{phase: :ready, active: {token, _, :publication, pid, _}} = s
       ) do
@@ -822,13 +817,26 @@ defmodule Snakepit.Worker.Stdio do
       throw(:lost)
     end
 
+    identity = %{worker_id: s.profile.id, incarnation_id: s.session["incarnation_id"]}
+    outcome = %{outcome | worker: identity}
     :ok = Authority.validate_handles(outcome.value, s.scope)
     next = publish(s, pid, op, outcome)
 
     if is_nil(outcome.error) and
          ((op.name == "open_scope" and op.namespace == "snakepit.resource") or
             is_struct(outcome.value, Handle)) do
-      send(token, {token, :publication, outcome})
+      send(
+        token,
+        {token,
+         %Publication{
+           endpoint: self(),
+           token: token,
+           owner: pid,
+           result: outcome,
+           failure: Outcome.unknown(r, :resource_delivery_unknown)
+         }}
+      )
+
       %{next | active: {token, r, :publication, pid, nil}, packet: nil}
     else
       next = complete(next)

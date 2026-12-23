@@ -7,7 +7,7 @@ defmodule Snakepit.Pool do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Pool.Observation
-  alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Publication, Request, Scope}
+  alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Request, Scope}
   alias Snakepit.Pool.Model
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -134,7 +134,7 @@ defmodule Snakepit.Pool do
 
       validate_result(
         %{command: command, request: request, target: target},
-        receive_publication(result)
+        result
       )
     else
       false -> rejection(command, request, Error.new(:deadline))
@@ -143,11 +143,6 @@ defmodule Snakepit.Pool do
   catch
     _, _ -> uncertainty(command, request, :executor_lost)
   end
-
-  defp receive_publication(%Publication{owner: owner, result: result, confirm: confirm})
-       when owner == self(), do: confirm.(result)
-
-  defp receive_publication(result), do: result
 
   @impl true
   def init(opts) do

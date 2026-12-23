@@ -1,7 +1,7 @@
 defmodule Snakepit.Worker.EndpointTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Error, Handle, Operation, Outcome, Request, Scope, Trace, Value}
-  alias Snakepit.Worker.Endpoint
+  alias Snakepit.Worker.{Endpoint, Publication}
 
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
@@ -115,7 +115,7 @@ defmodule Snakepit.Worker.EndpointTest do
     owner =
       spawn(fn ->
         receive do
-          {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
+          {:publish, delivery} -> send(test_process, {:published, Publication.accept(delivery)})
         end
 
         receive do
@@ -147,7 +147,7 @@ defmodule Snakepit.Worker.EndpointTest do
     assert opening_request.operation.namespace == "snakepit.resource"
     assert opening_request.operation.name == "open_scope"
     send(opening_task, {:complete, nil})
-    assert {:ok, %Scope{} = scope} = confirm(Task.await(opening))
+    assert {:ok, %Scope{} = scope} = Publication.accept(Task.await(opening))
     assert Endpoint.status(endpoint).scope_count == 1
     annotated = %{scope | pool: %{"selected_by" => "pool-a"}}
     invocation = %{request("resource-call") | scope: annotated}
@@ -164,7 +164,7 @@ defmodule Snakepit.Worker.EndpointTest do
     opening = Task.async(fn -> Endpoint.open_scope(endpoint, "handle-owner", caller: owner) end)
     assert_receive {:dispatched, opening_task, _}
     send(opening_task, {:complete, nil})
-    assert {:ok, scope} = confirm(Task.await(opening))
+    assert {:ok, scope} = Publication.accept(Task.await(opening))
 
     handle = %Handle{
       authority_id: scope.authority_id,
@@ -204,7 +204,7 @@ defmodule Snakepit.Worker.EndpointTest do
     owner =
       spawn(fn ->
         receive do
-          {:publish, delivery} -> send(test_process, {:published, confirm(delivery)})
+          {:publish, delivery} -> send(test_process, {:published, Publication.accept(delivery)})
         end
 
         receive do
@@ -324,7 +324,4 @@ defmodule Snakepit.Worker.EndpointTest do
              "trace_id" => "scope-origin"
            }
   end
-
-  defp confirm(%Snakepit.Core.Publication{owner: owner, result: result, confirm: confirm})
-       when owner == self(), do: confirm.(result)
 end

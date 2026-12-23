@@ -14,9 +14,9 @@ flowchart TD
   O --> E["Owned endpoint"]
 ```
 
-Endpoints and pools own private task supervisors for bounded dispatch. A gRPC session process belongs to its endpoint and owns channel renewal. These effect processes are not mirrored by a process per immutable Core struct, Mix app, scope, or handle.
+Attached endpoints supervise binding tasks. The pool coordinator grants checkout to the original caller, who submits to the selected endpoint. A gRPC session process belongs to its endpoint and owns channel renewal. These effect processes are not mirrored by a process per immutable Core struct, Mix app, scope, or handle.
 
-Registry loss restarts the dependent children: their old local resolution and ownership authority is gone. An individual endpoint failure restarts only that endpoint or owned pair. A pool failure restarts its coordinator/task domain without restarting its endpoint members. This is ordinary OTP crash isolation around specific lost authority, not a whole-pool reset used to compensate for several inconsistent state stores.
+Registry loss restarts the dependent children: their old local resolution and ownership authority is gone. An individual endpoint failure restarts only that endpoint or owned pair. A pool failure restarts its coordinator without restarting its endpoint members. This is ordinary OTP crash isolation around specific lost authority, not a whole-pool reset used to compensate for several inconsistent state stores.
 
 Startup validates topology, including globally unique owned intent IDs, then reconciles the durable records of every explicitly declared `lifecycle_stores` entry before starting new workloads. This barrier includes records whose worker was removed from configuration, even when no desired workers remain. A store declaration must remain until its obligations are positively retired; two active authorities must not share it. Unproven reconciliation blocks the dependent store and all its slots. Keep unrelated workers available.
 
