@@ -9,6 +9,57 @@ defmodule Snakepit.Inbox do
     {table, count}
   end
 
+  # A locator lives exactly as long as its owner, including unnamed endpoints.
+  def install(module, count) do
+    inbox = new(count)
+    Process.put(module, inbox)
+    inbox
+  end
+
+  def call(server, module, message, deadline) do
+    with pid when is_pid(pid) and node(pid) == node() <- GenServer.whereis(server),
+         {_, {_, _} = inbox} <- :erlang.process_info(pid, {:dictionary, module}) do
+      ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
+
+      try do
+        if post(inbox, {ref, message}) do
+          receive do
+            {[:alias | ^ref], answer} -> {:reply, answer}
+            {:DOWN, ^ref, _, _, _} -> {:lost, :authority_down}
+          after
+            max(0, deadline - System.monotonic_time(:millisecond)) -> {:lost, :deadline_exceeded}
+          end
+        else
+          :full
+        end
+      after
+        Process.demonitor(ref, [:flush])
+      end
+    else
+      _ -> :unavailable
+    end
+  end
+
+  def accept({table, _} = inbox, slot, wake, state, handle) do
+    case take(inbox, slot, wake) do
+      {owner, {ref, message}} ->
+        release(table, slot)
+        from = {owner, [:alias | ref]}
+
+        case handle.(message, from, state) do
+          {:reply, result, next} ->
+            GenServer.reply(from, result)
+            {:noreply, next}
+
+          other ->
+            other
+        end
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
   def release(table, i), do: :ets.insert(table, {i, {:erlang.alias([:reply]), nil}, nil})
 
   def post({table, count}, message) do

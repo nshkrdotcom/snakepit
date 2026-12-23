@@ -5,6 +5,7 @@ defmodule Snakepit.JobsTest do
 
   setup %{tmp_dir: directory} do
     on_exit(fn -> File.rm_rf!(directory) end)
+
     if match?({:win32, _}, :os.type()) do
       script = """
       $ErrorActionPreference = 'Stop'
@@ -15,13 +16,33 @@ defmodule Snakepit.JobsTest do
       $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
       Set-Acl -LiteralPath $env:SNAKEPIT_STORE -AclObject $acl
       """
-      {_, 0} = System.cmd("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
-        env: [{"SNAKEPIT_STORE", directory}])
+
+      {_, 0} =
+        System.cmd("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+          env: [{"SNAKEPIT_STORE", directory}]
+        )
     else
       File.chmod!(directory, 0o700)
     end
+
     {:ok, store} = Jobs.open(directory)
     %{store: store, operation: %Operation{namespace: "app.example/1", name: "work", payload: %{}}}
+  end
+
+  @tag :tmp_dir
+  test "reject a nonprivate directory before creating the store", %{tmp_dir: dir} do
+    child = Path.join(dir, "inherited")
+    File.mkdir!(child)
+
+    if match?({:unix, _}, :os.type()) do
+      File.chmod!(child, 0o755)
+      link = Path.join(dir, "alias")
+      File.ln_s!(dir, link)
+      assert {:error, :private_directory_required} = Jobs.open(link)
+    end
+
+    assert {:error, :private_directory_required} = Jobs.open(child)
+    assert File.ls!(child) == []
   end
 
   @tag :tmp_dir

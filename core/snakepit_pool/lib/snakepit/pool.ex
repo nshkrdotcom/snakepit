@@ -73,31 +73,16 @@ defmodule Snakepit.Pool do
     :exit, _ -> rejection(command, request(command, opts), Error.new(:target_unavailable))
   end
 
-  # A local locator lives exactly as long as this coordinator. No registry
-  # process or application-wide table, even when the pool has no name.
   defp admit(server, id, {_, _, deadline} = offer) do
-    with pid when is_pid(pid) and node(pid) == node() <- GenServer.whereis(server),
-         {_, inbox} <- :erlang.process_info(pid, {:dictionary, __MODULE__}),
-         true <- :erlang.external_size(offer) <= 32_768 do
-      ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
-
-      try do
-        if Inbox.post(inbox, {id, ref, offer}) do
-          receive do
-            {[:alias | ^ref], answer} -> answer
-            {:DOWN, ^ref, _, _, _} -> {:error, :target_unavailable}
-          after
-            max(0, deadline - System.monotonic_time(:millisecond)) -> {:error, :deadline}
-          end
-        else
-          {:error, :queue_full}
-        end
-      after
-        Process.demonitor(ref, [:flush])
+    if :erlang.external_size(offer) <= 32_768 do
+      case Inbox.call(server, __MODULE__, {id, offer}, deadline) do
+        {:reply, answer} -> answer
+        :full -> {:error, :queue_full}
+        {:lost, :deadline_exceeded} -> {:error, :deadline}
+        _ -> {:error, :target_unavailable}
       end
     else
-      false -> {:error, :invalid_request}
-      _ -> {:error, :target_unavailable}
+      {:error, :invalid_request}
     end
   end
 
@@ -188,8 +173,7 @@ defmodule Snakepit.Pool do
     model = Enum.reduce(members, model, &Model.update_eligibility(&2, &1.target, &1.eligibility))
     target = %Snakepit.Core.Target{authority_id: id(), selector: {:pool, id()}}
 
-    offers = Inbox.new(model.max_queue + model.max_active)
-    Process.put(__MODULE__, offers)
+    offers = Inbox.install(__MODULE__, model.max_queue + model.max_active)
 
     state = %{
       offers: offers,
@@ -375,23 +359,9 @@ defmodule Snakepit.Pool do
 
   @impl true
   def handle_info({:inbox, slot, wake}, state) do
-    case Inbox.take(state.offers, slot, wake) do
-      {owner, {id, ref, offer}} ->
-        Inbox.release(elem(state.offers, 0), slot)
-        from = {owner, [:alias | ref]}
-
-        case checkout_offer(id, offer, from, state) do
-          {:reply, result, next} ->
-            GenServer.reply(from, result)
-            {:noreply, next}
-
-          other ->
-            other
-        end
-
-      nil ->
-        {:noreply, state}
-    end
+    Inbox.accept(state.offers, slot, wake, state, fn {id, offer}, from, state ->
+      checkout_offer(id, offer, from, state)
+    end)
   end
 
   def handle_info({:grant, id, pid, local}, state) do
@@ -405,7 +375,8 @@ defmodule Snakepit.Pool do
     end
   end
 
-  def handle_info({:disposition, id, pid, reason}, state) when reason in [:deadline, :resolved, :retired] do
+  def handle_info({:disposition, id, pid, reason}, state)
+      when reason in [:deadline, :resolved, :retired] do
     case state.jobs[id] do
       %{member: ^pid} ->
         next = if reason == :retired, do: exclude(state, id), else: state

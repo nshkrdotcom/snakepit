@@ -56,6 +56,32 @@ defmodule Snakepit.Worker.EndpointTest do
     )
   end
 
+  test "a suspended endpoint accepts a single wake and discards expired work" do
+    pid = endpoint("paused")
+    :ok = :sys.suspend(pid)
+
+    try do
+      assert %Outcome{status: :unknown, error: %{code: :deadline_exceeded}} =
+               Endpoint.invoke(pid, request("held", 5))
+
+      assert {:error, %Error{code: :busy}} = Endpoint.open_scope(pid, "owner")
+
+      assert %Outcome{status: :rejected, error: %{code: :busy}} =
+               Endpoint.invoke(pid, request("second"))
+
+      assert {:messages, [{:inbox, 0, _}]} = Process.info(pid, :messages)
+    after
+      :sys.resume(pid)
+    end
+
+    assert Endpoint.status(pid).eligibility == :ready
+    refute_received {:dispatched, _, _}
+    task = Task.async(fn -> Endpoint.invoke(pid, request("fresh")) end)
+    assert_receive {:dispatched, worker, %{request_id: "fresh"}}, 1000
+    send(worker, {:complete, 1})
+    assert %Outcome{value: 1} = Task.await(task)
+  end
+
   test "direct public invocation executes without starting a pool" do
     endpoint = endpoint("direct")
     request = request("call")

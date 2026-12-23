@@ -195,3 +195,19 @@ fn main() -> io::Result<()> {
             }
         })
 }
+
+#[test]
+fn reject_wrong_proof_before_sending_credentials() -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(async {
+            let (mut peer, mut client) = tokio::io::duplex(64);
+            let (_tx, rx) = mpsc::channel(1);
+            client.write_all(&[1; 32]).await?;
+            let error = relay(&mut peer, &[2; 64], rx).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            drop(peer);
+            assert_eq!(client.read(&mut [0]).await?, 0);
+            Ok(())
+        })
+}

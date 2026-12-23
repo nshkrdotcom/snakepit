@@ -11,6 +11,7 @@ defmodule Snakepit.Worker.Endpoint do
   """
   use GenServer
   @behaviour Snakepit.Core.Service
+  alias Snakepit.Inbox
   alias Snakepit.Worker.{Observation, Publication}
 
   alias Snakepit.Core.{
@@ -60,37 +61,22 @@ defmodule Snakepit.Worker.Endpoint do
 
   @impl Snakepit.Core.Service
   def invoke(server, %Request{} = request, opts \\ []) do
-    call(server, {:invoke, request, caller(opts), now()}, request)
+    call(server, :invoke, request, opts)
   end
 
   @impl Snakepit.Core.Service
   def open_scope(server, owner_id, opts \\ []) do
     request = resource_request("open_scope", nil, %{}, opts)
 
-    opts =
-      opts
-      |> Keyword.put(:request_id, request.request_id)
-      |> Keyword.put(:attempt_id, request.attempt_id)
-      |> Keyword.put(:trace, request.trace)
-
-    try do
-      GenServer.call(server, {:open_scope, owner_id, caller(opts), opts, now()}, :infinity)
-      |> Publication.accept()
-    catch
-      :exit, _ ->
-        {:error,
-         Error.new(:scope_open_unknown, "Scope creation may have completed", %{
-           "request_id" => request.request_id,
-           "attempt_id" => request.attempt_id,
-           "trace_id" => request.trace.trace_id
-         })}
-    end
+    if Contract.id?(owner_id),
+      do: call(server, {:open_scope, owner_id}, request, opts),
+      else: {:error, Error.new(:invalid_owner)}
   end
 
   @impl Snakepit.Core.Service
   def close_scope(server, %Scope{} = scope, opts \\ []) do
     request = resource_request("close_scope", scope, %{"scope" => Scope.to_map(scope)}, opts)
-    call(server, {:resource, :close_scope, request, caller(opts), now()}, request)
+    call(server, :close_scope, request, opts)
   end
 
   @impl Snakepit.Core.Service
@@ -104,7 +90,7 @@ defmodule Snakepit.Worker.Endpoint do
       )
 
     if Enum.all?(handles, &Handle.valid_for?(&1, scope)),
-      do: call(server, {:resource, :release, request, caller(opts), now()}, request),
+      do: call(server, :release, request, opts),
       else: Outcome.rejected(request, :stale_handle)
   end
 
@@ -119,10 +105,24 @@ defmodule Snakepit.Worker.Endpoint do
   def status(server), do: GenServer.call(server, :status)
   def reconnect(server), do: GenServer.call(server, :reconnect, :infinity)
 
-  defp call(server, message, request) do
-    GenServer.call(server, message, :infinity) |> Publication.accept()
-  catch
-    :exit, _ -> Outcome.unknown(request, :authority_down)
+  defp call(server, action, request, opts) do
+    submitted = now()
+    owner = caller(opts)
+
+    with :ok <- Request.ingress(request),
+         true <- is_pid(owner) and node(owner) == node() do
+      message = {action, request, owner, submitted}
+
+      case Inbox.call(server, __MODULE__, message, submitted + request.budget_ms) do
+        {:reply, answer} -> Publication.accept(answer)
+        :full -> public_result(action, Outcome.rejected(request, :busy))
+        :unavailable -> public_result(action, Outcome.rejected(request, :target_unavailable))
+        {:lost, reason} -> public_result(action, Outcome.unknown(request, reason))
+      end
+    else
+      false -> public_result(action, Outcome.rejected(request, :invalid_owner))
+      {:error, error} -> public_result(action, Outcome.rejected(request, error))
+    end
   end
 
   defp caller(opts), do: Keyword.get(opts, :caller, self())
@@ -263,6 +263,7 @@ defmodule Snakepit.Worker.Endpoint do
       {:ok,
        %{
          identity: identity,
+         inbox: Inbox.install(__MODULE__, 1),
          binding: binding,
          binding_options: binding_options,
          connection: connection,
@@ -554,44 +555,6 @@ defmodule Snakepit.Worker.Endpoint do
      }, state}
   end
 
-  def handle_call(
-        {:invoke, %{operation: %Operation{namespace: "snakepit.resource"}} = request, _owner,
-         _submitted},
-        _from,
-        state
-      ),
-      do: {:reply, Outcome.rejected(request, :reserved_operation), state}
-
-  def handle_call({:invoke, request, owner, submitted}, from, state),
-    do: admit(request, owner, submitted, from, :invoke, state)
-
-  def handle_call({:resource, action, request, owner, submitted}, from, state),
-    do: admit(request, owner, submitted, from, action, state)
-
-  def handle_call({:open_scope, owner_id, owner, opts, submitted}, from, state) do
-    cond do
-      not Contract.id?(owner_id) ->
-        {:reply, {:error, Error.new(:invalid_owner)}, state}
-
-      map_size(state.scopes) >= state.max_scopes ->
-        {:reply, {:error, Error.new(:scope_limit)}, state}
-
-      true ->
-        scope =
-          struct!(
-            Scope,
-            Map.merge(Snakepit.Worker.ResourceDomain.identity(state.identity), %{
-              id: id(),
-              owner_id: owner_id,
-              generation: 0
-            })
-          )
-
-        request = resource_request("open_scope", nil, %{"scope" => Scope.to_map(scope)}, opts)
-        admit(request, owner, submitted, from, {:open_scope, scope}, state)
-    end
-  end
-
   def handle_call(:reconnect, _from, %{ownership: {:owned, _}} = state),
     do:
       {:reply,
@@ -672,12 +635,34 @@ defmodule Snakepit.Worker.Endpoint do
     end
   end
 
-  defp admit(request, owner, submitted, from, action, state) do
-    case Request.ingress(request) do
-      :ok -> admit_valid(request, owner, submitted, from, action, state)
-      {:error, error} -> {:reply, public_result(action, Outcome.rejected(request, error)), state}
+  defp admit(
+         {:invoke, %{operation: %Operation{namespace: "snakepit.resource"}} = request, _, _},
+         _,
+         state
+       ),
+       do: {:reply, Outcome.rejected(request, :reserved_operation), state}
+
+  defp admit({{:open_scope, owner_id}, request, owner, submitted}, from, state) do
+    if map_size(state.scopes) >= state.max_scopes do
+      {:reply, {:error, Error.new(:scope_limit)}, state}
+    else
+      scope =
+        struct!(
+          Scope,
+          Map.merge(
+            Snakepit.Worker.ResourceDomain.identity(state.identity),
+            %{id: id(), owner_id: owner_id, generation: 0}
+          )
+        )
+
+      request = put_in(request.operation.payload, %{"scope" => Scope.to_map(scope)})
+      admit_valid(request, owner, submitted, from, {:open_scope, scope}, state)
     end
   end
+
+  defp admit({action, request, owner, submitted}, from, state)
+       when action in [:invoke, :close_scope, :release],
+       do: admit_valid(request, owner, submitted, from, action, state)
 
   defp admit_valid(request, owner, submitted, from, action, state) do
     deadline = submitted + request.budget_ms
@@ -928,6 +913,9 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   @impl true
+  def handle_info({:inbox, 0, wake}, state),
+    do: Inbox.accept(state.inbox, 0, wake, state, &admit/3)
+
   def handle_info({ref, result}, %{active: %{task: %{ref: ref}}} = state) do
     Process.demonitor(ref, [:flush])
 

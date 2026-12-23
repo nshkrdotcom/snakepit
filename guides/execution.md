@@ -66,3 +66,9 @@ For generated calls Invocation.ref identifies the actual operation/interface pai
 Pass admission_policy: fn request, fence, access -> {:ok, evidence, grant} end when configuring a worker for generated or isolation-constrained requests. The policy must use current local evidence and validate the operation against its approved route. It must be bounded, with no network or blocking work in the endpoint. Missing permission rejects before dispatch. The callback and grants stay local. Existing scope cleanup remains fenced during revocation. Raw calls retain their selected trust profile. Custom executors own equivalent enforcement.
 
 See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.
+
+## Local submission and physical capacity
+
+An attached Endpoint admits one pending work envelope through a shared cell before the mailbox. Invocation and scope or handle operations compete for that cell. Saturation rejects with `:busy`. The original budget includes admission time. Losing the reply after submission leaves execution uncertain. Control operations and publication confirmation remain independent.
+
+A fixed Pool selects only from the members supplied at startup. It excludes lost members and reports unresolved grants through `Pool.status(pool).unresolved` for the lifetime of the coordinator. Its `max_active` bounds logical calls. The host provisions replacements and must account for unresolved custody using the original provider's evidence, including across Pool restarts. A fresh coordinator cannot certify that a previous workload stopped.

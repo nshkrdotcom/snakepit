@@ -554,7 +554,7 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp claim(s, pid, token, r, at, refresh? \\ true) do
-    with :ok <- if(s.packet, do: {:error, Error.new(:busy)}, else: :ok),
+    with :ok <- lane_status(s),
          true <- s.phase == :ready and live?(s) and Process.alive?(pid) and at > now(),
          {:ok, prepared} <- prepare(s, r, pid),
          :ok <- Authority.grant(now(), at, s.lease),
@@ -605,6 +605,12 @@ defmodule Snakepit.Worker.Guest do
         finish(s, token, Outcome.rejected(r, :admission_denied))
     end
   end
+
+  # Idle maintenance may have sent its packet after an offer was posted.
+  # Keep that one caller on the existing refresh path until the receipt.
+  defp lane_status(%{phase: :ready, packet: %{"method" => "renew"}}), do: :refresh
+  defp lane_status(%{packet: nil}), do: :ok
+  defp lane_status(_), do: {:error, Error.new(:busy)}
 
   defp live?(%{lease: nil}), do: true
   defp live?(s), do: now() < s.lease.until
@@ -891,8 +897,9 @@ defmodule Snakepit.Worker.Guest do
 
   defp terminal(%{packet: %{"method" => "renew", "body" => request}} = s, body) do
     true = live?(s) and body == Map.put(request, "lease_ms", s.profile.ttl)
+    next = arm(%{s | packet: nil, at: nil})
     if s.refreshing, do: send(self(), :refreshed)
-    arm(%{s | packet: nil, at: nil})
+    if s.lease.due, do: release_lane(next), else: next
   end
 
   defp terminal(%{phase: :closing, packet: %{"method" => "close"}} = s, body) do
@@ -948,8 +955,7 @@ defmodule Snakepit.Worker.Guest do
     s = unwatch_caller(s)
     Process.cancel_timer(s.timer)
     next = %{s | active: nil, trace: nil, packet: nil, timer: nil, at: nil}
-    next = if s.lease && s.lease.due, do: renew(next), else: next
-    release_lane(next)
+    if s.lease && s.lease.due, do: renew(next), else: release_lane(next)
   end
 
   defp prepare(
