@@ -1,13 +1,9 @@
 # Snakepit Pool
 
-Scheduling is optional. Start with the [Direct consumer](../../guides/direct.md) when developing guest integrations. It provides the baseline for measuring any added scheduling cost.
+Use a pool when the host needs selection or queueing. A [pinned client](../../guides/direct.md) needs neither. This package depends only on snakepit_core.
 
-An optional scheduler over explicit Core targets and an injected executor. Copied calls need only invoke/3. The pool rejects unavailable resource controls before queueing and subscribes only when the complete eligibility group is present. This source project depends only on Core. Worker, gRPC and Python are absent from its dependency graph.
+For local serial guests, pass a list of ready member descriptors as `members:`. For an attached executor, pass `workers:` and `executor:`. Configure `max_active`, `max_queue` and an optional selection policy per instance. The default is round robin among eligible workers. A scope keeps its original endpoint affinity.
 
-`Snakepit.Pool.Model` owns deterministic admission, reservations, physical queue removal and first-admissible draining. `Pool.Policy` is a pure selection contract; the default is round robin among members available to this coordinator. `Snakepit.Pool` owns the local mailbox, timers, caller monitors and bounded dispatch tasks. It implements `Core.Service`.
+The coordinator charges bounded checkout metadata, selects members, observes callers and enforces deadlines. The caller keeps its payload and submits directly. A fixed local member grants one reservation on the same gate used by pinned callers and other pools. The endpoint checks the request and owns resource publication. Losing the caller or scheduler cannot certify guest cessation. There is no automatic replay after possible dispatch.
 
-A reservation does not grant exclusive physical capacity against direct callers or another pool. The endpoint remains the final execution gate. The pool never claims guest cessation after a task dies and never automatically retries an uncertain operation. It derives scoped affinity from the endpoint identity already in the scope, so no separate affinity table can outlive or contradict the resource authority.
-
-Start it with `workers: targets`, `executor: MyExecutor`, and per-instance `max_active`, `max_queue`, and optional `policy`. The initial composition exposes an `implementation` option to replace the whole pool service, independently of its selection policy. A consumer implementing its own `Core.Service` does not need to use this coordinator.
-
-See [execution](../../guides/execution.md) and [ownership](../../guides/ownership.md) for exact settlement and restart semantics. Run `mix test` here for pure and coordinator contracts. The delivered tests are executable specifications, with native execution unverified in the authoring environment.
+Run `mix test` here for the model and coordinator. See [execution](../../guides/execution.md), [ownership](../../guides/ownership.md) and the [live consumer](../../guides/contract_development.md) for end-to-end checks.

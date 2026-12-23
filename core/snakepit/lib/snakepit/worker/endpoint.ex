@@ -5,7 +5,7 @@ defmodule Snakepit.Worker.Endpoint do
   This serial reference models bounded pure policy snapshots only. Dynamic
   lookups use Admission.Policy outside the serialized session control loop.
   A direct call starts no pool and has no hidden admission queue. Caller identity
-  is local metadata; pools preserve `:caller` when forwarding through a task.
+  is local metadata. The original caller submits after checkout.
   Unknown results quarantine the endpoint. Killing a task is not evidence that
   guest execution stopped. OS reclamation belongs to a separate Custodian.
   """
