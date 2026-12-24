@@ -13,3 +13,10 @@ windows-sys = { version = "0.61", features = ["Win32_System_Pipes", "Win32_Syste
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["process"] }
+getrandom = "0.4"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

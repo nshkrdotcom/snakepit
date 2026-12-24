@@ -24,7 +24,7 @@ class Frames(unittest.TestCase):
         with self.assertRaises(LeaseError):
             lease.renew(session, 2, "late", 0.75)
         cases = json.loads(
-            (Path(__file__).parents[2] / "contracts/frame-vectors.json").read_text()
+            (Path(__file__).parents[2] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
         )["vectors"]
         requests = {v["name"]: v.get("metadata") for v in cases}
         for v in cases:
@@ -43,3 +43,23 @@ class Frames(unittest.TestCase):
                             linked=context.get("qualified_linked_custody", True),
                             request=requests.get(context.get("matching_request")),
                         )
+
+
+# The standalone cross-language gate invokes only this production SDK adapter.
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--probe":
+        with open(sys.argv[2], encoding="utf-8") as rows:
+            for line in rows:
+                row = json.loads(line)
+                request = decode(bytes.fromhex(row["request_hex"]), linked=True) if row["request_hex"] else None
+                try:
+                    value = decode(bytes.fromhex(row["frame_hex"]), linked=row["linked"], request=request)
+                except ValueError:
+                    result = {"accepted": False}
+                else:
+                    result = {"accepted": True, "frame_hex": encode(value).hex()}
+                print(json.dumps(result, separators=(",", ":")))
+    else:
+        unittest.main()

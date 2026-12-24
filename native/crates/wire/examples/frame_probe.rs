@@ -1,6 +1,6 @@
 //! Test-only JSON-lines adapter over the production frame codec.
 use serde_json::{json, Value};
-use std::io::{self, BufRead};
+use std::{fs::File, io::{self, BufRead, BufReader}};
 fn bytes(value: &Value) -> Option<Vec<u8>> {
     let s = value.as_str()?;
     if s.len() % 2 != 0 || s.len() > (snakepit_wire::CAP + 4) * 2 {
@@ -29,7 +29,8 @@ fn probe(row: Value) -> Value {
     }
 }
 fn main() -> io::Result<()> {
-    for line in io::stdin().lock().lines() {
+    let input = std::env::args_os().nth(1).expect("frame corpus path");
+    for line in BufReader::new(File::open(input)?).lines() {
         let row: Value = serde_json::from_str(&line?).expect("probe input JSON");
         println!("{}", probe(row));
     }
