@@ -47,7 +47,6 @@ for {app, required} <- expected do
         elem(dep, 0) in Map.get(
           %{
             snakepit_runtime: [:telemetry, :ex_doc],
-            snakebridge: [:ex_doc],
             snakepit_jobs: [:exqlite],
             snakepit_grpc: [:mint, :jason, :grpc, :protobuf]
           },

@@ -12,11 +12,12 @@ These scripts do not install system runtimes or bypass restricted networks.
 scripts/check.sh
 ```
 
-The source check runs `mix deps.get` at the tooling root,
-then uses Blitz for each project's dependency resolution, compilation with
-warnings as errors, and native tests; formatting is checked after the other gates. `mix docs` resolves the composition
-project's dependencies before its ExDoc build. Pure component projects need no
-ExDoc runtime dependency. Individual project entry points remain ordinary Mix:
+The source check resolves workspace and component dependencies once, then runs
+`mix test --warnings-as-errors` in each component. Mix compiles in the test
+environment; a separate development compile is not needed. Documentation is
+built by the Runtime project using its own ExDoc dependency. Run `mix setup`
+first if running the root `mix docs` alias on an unprepared checkout. Individual
+project entry points remain ordinary Mix:
 
 ```sh
 cd core/snakepit_core
