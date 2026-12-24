@@ -1327,6 +1327,7 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp release_lane(s, disposition) do
     next = if s.reservation, do: s |> ungrant() |> unwatch(s.reservation.caller_monitor), else: s
+
     next =
       if next.lane and next.phase == :ready and disposition in [:resolved, :rejected],
         do: emit(next, :release_lane),
@@ -1334,7 +1335,10 @@ defmodule Snakepit.Worker.Guest.State do
 
     next =
       if s.reservation != nil and disposition != :unresolved do
-        emit(next, {:send, s.reservation.pool, {:disposition, s.reservation.ticket, :self, disposition}})
+        emit(
+          next,
+          {:send, s.reservation.pool, {:disposition, s.reservation.ticket, :self, disposition}}
+        )
       else
         next
       end
@@ -1402,6 +1406,7 @@ defmodule Snakepit.Worker.Guest.State do
   defp cleanup_at(%{cleanup_timer: {_, deadline}}), do: deadline
   defp cleanup_at(s), do: s.now + 8000
   defp retire(%{phase: :closed} = s, _), do: s
+
   defp retire(%{phase: :closing} = s, reason),
     do: settle_waiters(s, reason) |> return_to_caller()
 

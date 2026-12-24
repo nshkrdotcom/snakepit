@@ -288,6 +288,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       step(s, {:custody, {:result, ack, :ack, %{channel: :stdout, cursor: byte_size(bytes)}}}, 4)
 
     assert s.reservation == nil
+
     assert Enum.filter(effects, fn effect ->
              effect == :release_lane or
                match?({:send, _, {:disposition, _, _, _}}, effect) or

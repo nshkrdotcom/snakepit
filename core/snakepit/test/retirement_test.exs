@@ -242,19 +242,42 @@ defmodule Snakepit.RetirementTest do
     refute_receive {^token, _}, 0
     :erlang.unalias(token)
 
-    caller = Task.async(fn ->
-      first = Guest.invoke(target, %{request | request_id: String.duplicate("7", 32), attempt_id: String.duplicate("7", 32)}, options)
-      second = Guest.invoke(target, %{request | request_id: String.duplicate("8", 32), attempt_id: String.duplicate("8", 32)}, options)
-      {first, second}
-    end)
+    caller =
+      Task.async(fn ->
+        first =
+          Guest.invoke(
+            target,
+            %{
+              request
+              | request_id: String.duplicate("7", 32),
+                attempt_id: String.duplicate("7", 32)
+            },
+            options
+          )
+
+        second =
+          Guest.invoke(
+            target,
+            %{
+              request
+              | request_id: String.duplicate("8", 32),
+                attempt_id: String.duplicate("8", 32)
+            },
+            options
+          )
+
+        {first, second}
+      end)
 
     assert_receive {:ack_barrier, ^endpoint, ack_token, cursor, _}, 1000
     send(endpoint, {:complete_ack, ack_token, cursor})
     assert_receive {:ack_barrier, ^endpoint, ack_token, _, revision}, 1000
     monitor = Process.monitor(endpoint)
     send(endpoint, {:fail_ack, ack_token})
+
     assert {%Outcome{status: :completed, value: "copied"},
             %Outcome{status: :completed, value: "copied"}} = Task.await(caller, 1000)
+
     assert_receive {:terminated, final_revision, ^original}, 1000
     assert final_revision > revision
     assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}, 1000

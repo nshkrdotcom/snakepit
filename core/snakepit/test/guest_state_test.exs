@@ -247,6 +247,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
 
     # The same deadline after dispatch must not advertise a reusable member.
     ticket = make_ref()
+
     dispatched = %{
       state
       | active: %{active | dispatched: true},
