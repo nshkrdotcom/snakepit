@@ -149,7 +149,13 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     }
 
     packet = GuestMessage.request("close", id("4"), session)
-    reply = Map.merge(packet, %{"kind" => "reply", "status" => "ok", "body" => Map.put(session, "closing", true)})
+
+    reply =
+      Map.merge(packet, %{
+        "kind" => "reply",
+        "status" => "ok",
+        "body" => Map.put(session, "closing", true)
+      })
 
     s = %{
       base()
