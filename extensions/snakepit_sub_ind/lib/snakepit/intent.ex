@@ -1,13 +1,16 @@
 defmodule Snakepit.Managed.Intent do
   @moduledoc """
-  An exclusive recovery record per operator-owned slot on a private persistent volume.
-  The same directory and single administrative writer must survive controller restarts.
-  A partial record fences the slot until an operator resolves the original custody.
+  Exclusive recovery evidence in an operator-owned private directory. Exact
+  START bytes precede prepare; synced terminal proof precedes native forget.
+  Partial or invalid records remain fenced and are never silently discarded.
   """
-  def reserve(path, intent) do
-    bytes = JSON.encode!(intent)
+  alias SubInd.Contract.{Handle, RecoveryAnchor}
+  @cap 524_288
+  @keys ~w(anchor raw claim ttl containment deployment release)
 
-    with true <- byte_size(bytes) <= 524_288,
+  def reserve(path, intent) do
+    with {:ok, _} <- anchor(intent), false <- Map.has_key?(intent, "confirmed"),
+         bytes <- JSON.encode!(intent), true <- byte_size(bytes) + 9 <= @cap,
          {:ok, file} <- File.open(path, [:write, :binary, :exclusive, :raw]) do
       try do
         with :ok <- File.chmod(path, 0o600), :ok <- :file.write(file, bytes), do: :file.sync(file)
@@ -15,66 +18,114 @@ defmodule Snakepit.Managed.Intent do
         :file.close(file)
       end
     else
-      false -> {:error, :intent_too_large}
-      error -> error
-    end
-  end
-
-  def load(path) do
-    with {:ok, %{type: :regular, size: n}} when n in 1..524_288 <- File.lstat(path),
-         {:ok, bytes} <- File.read(path),
-         {:ok, record} <- decode(bytes) do
-      {:ok, record}
-    else
+      {:error, _} = error -> error
       _ -> {:error, :unverified_intent}
     end
   end
 
-  # One writer appends a synced proof before forget. A partial write fences
-  # the slot. Recovery still requires the matching native terminal record.
-  def confirm(path, session, scope) do
-    label = Atom.to_string(scope)
+  def load(path) do
+    result = with {:ok, %{type: :regular, size: size}} when size in 1..@cap <- File.lstat(path),
+         {:ok, file} <- File.open(path, [:read, :binary, :raw]) do
+      try do
+        with {:ok, bytes} when byte_size(bytes) == size <- :file.read(file, @cap + 1),
+             {:ok, record} <- decode(bytes), do: {:ok, record}
+      after
+        :file.close(file)
+      end
+    end
+    case result do
+      {:ok, _} = record -> record
+      _ -> {:error, :unverified_intent}
+    end
+  end
 
+  def confirm(path, session, scope) when scope in [:group, :strong] do
+    label = Atom.to_string(scope)
     case load(path) do
       {:ok, %{"anchor" => %{"session_id" => ^session}, "containment" => ^label} = record} ->
-        if record["confirmed"] == label do
-          :ok
-        else
-          File.write(path, ["\n", JSON.encode!(label)], [:append, :sync])
+        case Map.fetch(record, "confirmed") do
+          {:ok, ^label} -> :ok
+          :error ->
+            suffix = ["\n", JSON.encode!(label)]
+            with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
+                 true <- size + IO.iodata_length(suffix) <= @cap do
+              File.write(path, suffix, [:append, :sync])
+            else
+              _ -> {:error, :unverified_intent}
+            end
+          _ -> {:error, :unverified_intent}
         end
-
-      _ ->
-        {:error, :unverified_intent}
+      _ -> {:error, :unverified_intent}
     end
   end
+  def confirm(_, _, _), do: {:error, :unverified_intent}
 
   defp decode(bytes) do
-    case :binary.split(bytes, "\n") do
-      [data] ->
-        JSON.decode(data)
-
-      [data, confirmation] ->
-        with {:ok, record} <- JSON.decode(data),
-             {:ok, scope} when scope in ["group", "strong"] <- JSON.decode(confirmation),
+    case :binary.split(bytes, "\n", [:global]) do
+      [data] -> initial(data)
+      [data, proof] ->
+        with {:ok, record} <- initial(data), {:ok, scope} <- json(proof),
+             true <- scope == record["containment"] and scope in ["group", "strong"],
              do: {:ok, Map.put(record, "confirmed", scope)}
+      _ -> {:error, :unverified_intent}
     end
   end
-
+  defp initial(data) do
+    with {:ok, record} when is_map(record) <- json(data),
+         true <- Enum.sort(Map.keys(record)) == Enum.sort(@keys),
+         {:ok, _} <- anchor(record), do: {:ok, record}
+  end
+  defp json(bytes) do
+    {value, _, ""} = :json.decode(bytes, nil, %{null: nil, object_start: fn _ -> %{} end,
+      object_push: fn key, value, map ->
+        false = Map.has_key?(map, key)
+        Map.put(map, key, value)
+      end, object_finish: fn map, state -> {map, state} end})
+    {:ok, value}
+  rescue
+    _ in [ArgumentError, MatchError, ErlangError] -> {:error, :unverified_intent}
+  end
+  @doc false
+  def anchor(record) when is_map(record) do
+    allowed = if Map.has_key?(record, "confirmed"), do: ["confirmed" | @keys], else: @keys
+    with true <- Enum.sort(Map.keys(record)) == Enum.sort(allowed),
+         %{} = map <- record["anchor"], true <- record["containment"] in ["group", "strong"],
+         true <- not Map.has_key?(record, "confirmed") or record["confirmed"] == record["containment"],
+         true <- Enum.all?([record["deployment"], record["release"]], &digest?/1),
+         true <- id?(record["claim"]), {:ok, bytes} <- Base.decode64(record["raw"]),
+         true <- Base.encode64(bytes) == record["raw"] do
+      anchor = %RecoveryAnchor{
+        handle: %Handle{namespace: raw(map["namespace_id"]), id: raw(map["session_id"]),
+          incarnation: raw(map["generation"]), host: map["host_id"]},
+        operation_id: raw(map["operation_id"]), digest: map["intent_sha256"],
+        artifact: map["artifact_sha256"], profile_id: map["profile_id"],
+        profile_sha256: map["profile_sha256"], bytes: map["retained_bytes"],
+        claim_ms: map["claim_ms"], lease_ms: record["ttl"]}
+      if RecoveryAnchor.portable(anchor) == map and RecoveryAnchor.matches?(anchor, bytes),
+        do: {:ok, anchor}, else: {:error, :unverified_intent}
+    else
+      _ -> {:error, :unverified_intent}
+    end
+  rescue
+    _ in [ArgumentError, FunctionClauseError, MatchError] -> {:error, :unverified_intent}
+  end
+  def anchor(_), do: {:error, :unverified_intent}
+  defp raw(value) do
+    true = id?(value)
+    Base.decode16!(value, case: :lower)
+  end
+  defp id?(value), do: is_binary(value) and value != String.duplicate("0", 32) and Regex.match?(~r/\A[0-9a-f]{32}\z/, value)
+  defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
   def discard_unstarted(path, expected) do
     case load(path) do
       {:ok, ^expected} when not is_map_key(expected, "confirmed") -> File.rm(path)
       _ -> {:error, :unverified_intent}
     end
   end
-
   def retire(path, session) do
     case load(path) do
-      {:ok,
-       %{"anchor" => %{"session_id" => ^session}, "confirmed" => label, "containment" => label}} ->
-        File.rm(path)
-
-      _ ->
-        {:error, :unverified_intent}
+      {:ok, %{"anchor" => %{"session_id" => ^session}, "confirmed" => label, "containment" => label}} -> File.rm(path)
+      _ -> {:error, :unverified_intent}
     end
   end
 end

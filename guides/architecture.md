@@ -6,7 +6,7 @@
 
 The [package graph](composition_and_packaging.md) has two independent choices. Select custody with one or both Sub adapters. Select scheduling by using a pinned worker or supplying members to Pool. The worker and pool depend only on Core. Each adapter depends on the worker, Core, SubCore and its selected product. gRPC declares the worker transport contract and its own external libraries. Jobs owns optional storage. Pit never depends on Bridge.
 
-**Serial guest execution.** The host supplies a provider and an approved profile. Worker.Guest owns dispatch, publication, grants and cleanup. Under VM-bound custody each client has one worker and one Sub session with one Port. Under Independent custody the session isolates blocking I/O and supports a local or authenticated agent route. Both routes use the same PG2 guest. The scheduler obtains a one-shot reservation on the same gate as a pinned call. It adds one coordinator and no per-call task.
+**Serial guest execution.** The host supplies a provider and an approved profile. Worker.Guest owns dispatch, publication, grants and cleanup. Under VM-bound custody each client has one worker and one Sub session with one Port. Under Independent custody a connection owner handles transport messages and deadlines for a local or authenticated agent route. Both routes use the same serial guest protocol. The scheduler obtains a one-shot reservation on the same gate as a pinned call. It adds one coordinator and no per-call task.
 
 **Attached services.** Add snakepit_runtime for named local authority resolution and managed endpoints. The host supervises the Runtime. An attached endpoint has its own dispatch supervisor. Its binding owns communication. A gRPC session owns its channel and transport renewal. The attached profile does not grant process ownership. The host must supply lifecycle authority explicitly.
 
@@ -38,7 +38,7 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 
 ## Pure core means deterministic ownership-free code
 
-Core structs may contain immutable state. A reducer accepts old state and an explicit event, then returns new state. It does not own mutable state, call a clock, generate an ID, read an environment, launch Python, use ETS, or spawn a process. Time and identity originate in effect shells and enter pure decisions as data.
+Core semantic structs may contain immutable state. A reducer accepts old state and an explicit event, then returns new state. It does not own mutable state, call a clock, generate an ID, read an environment, launch Python, use ETS, or spawn a process. Time and identity originate in effect shells and enter pure decisions as data. `Snakepit.Inbox` is separate, explicitly impure OTP infrastructure in the Core package, shared by standalone Pool and Worker; it owns bounded ETS cells and aliases only when a caller installs it.
 
 `Attempt` distinguishes a call admitted but not sent from one possibly dispatched. It does not decide worker retirement. `Value` validates and encodes neutral values with explicit bounds and unambiguous tags. Python tuple/dictionary/object meaning stays in Bridge.
 

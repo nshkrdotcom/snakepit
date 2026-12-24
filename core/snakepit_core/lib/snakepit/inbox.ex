@@ -3,7 +3,7 @@ defmodule Snakepit.Inbox do
 
   # One owner-issued wake per cell. A dead sender's envelope can be replaced
   # until take, but its wake cannot be duplicated or cross into the next use.
-  def new(count) do
+  def new(count) when is_integer(count) and count > 0 do
     table = :ets.new(:inbox, [:set, :public, write_concurrency: true])
     for i <- 0..(count - 1), do: release(table, i)
     {table, count}
@@ -62,25 +62,32 @@ defmodule Snakepit.Inbox do
 
   def release(table, i), do: :ets.insert(table, {i, {:erlang.alias([:reply]), nil}, nil})
 
-  def post({table, count}, message) do
+  def post(inbox, message), do: try_post(inbox, message) == :accepted
+
+  # Absence is a liveness fact; occupancy only means another caller owns a cell.
+  def try_post({table, count}, message) when is_integer(count) and count > 0 do
     first = :erlang.phash2(self(), count)
-
-    Enum.any?(0..(count - 1), fn offset ->
-      i = rem(first + offset, count)
-
-      with {wake, owner} = prior <- :ets.lookup_element(table, i, 2, nil),
-           true <- is_nil(owner) or not Process.alive?(owner),
-           row = {i, {wake, self()}, message},
-           1 <- :ets.select_replace(table, [{{i, prior, :_}, [], [{:const, row}]}]) do
-        send(wake, {:inbox, i, wake})
-        true
-      else
-        _ -> false
-      end
-    end)
+    if :ets.info(table) == :undefined do
+      :unavailable
+    else
+      accepted = Enum.any?(0..(count - 1), fn offset ->
+        i = rem(first + offset, count)
+        with {wake, owner} = prior <- :ets.lookup_element(table, i, 2, nil),
+             true <- is_nil(owner) or not Process.alive?(owner),
+             row = {i, {wake, self()}, message},
+             1 <- :ets.select_replace(table, [{{i, prior, :_}, [], [{:const, row}]}]) do
+          send(wake, {:inbox, i, wake})
+          true
+        else
+          _ -> false
+        end
+      end)
+      if accepted, do: :accepted, else: :busy
+    end
   rescue
-    ArgumentError -> false
+    ArgumentError -> :unavailable
   end
+  def try_post(_, _), do: :unavailable
 
   def take({table, _}, i, wake) do
     with {^wake, owner} when is_pid(owner) <- :ets.lookup_element(table, i, 2, nil),

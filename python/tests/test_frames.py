@@ -25,8 +25,10 @@ class Frames(unittest.TestCase):
                 context = v.get("context", {})
                 data = bytes.fromhex(v["frame_hex"])
                 if v["expected"] == "accept":
-                    message = decode(data, linked=True)
-                    self.assertEqual(decode(encode(message), linked=True), message)
+                    options = dict(linked=context.get("qualified_linked_custody", True),
+                                   request=requests.get(context.get("matching_request")))
+                    message = decode(data, **options)
+                    self.assertEqual(decode(encode(message), **options), message)
                 else:
                     with self.assertRaises(ValueError):
                         decode(

@@ -28,8 +28,8 @@ defmodule Snakepit.GRPC.Codec do
   def unframe(frame, maximum \\ @maximum)
 
   def unframe(%Frame{protocol: 1, body: body} = frame, maximum) when is_binary(body) do
-    with true <- byte_size(Frame.encode(frame)) + 5 <= maximum,
-         :ok <- bounded(body, maximum),
+    with :ok <- bounded(body, maximum),
+         true <- byte_size(Frame.encode(frame)) + 5 <= maximum,
          :ok <- scan(body, 0, false, false),
          {:ok, ordered} <- Jason.decode(body, objects: :ordered_objects, strings: :copy),
          {:ok, map} when is_map(map) <- plain(ordered) do

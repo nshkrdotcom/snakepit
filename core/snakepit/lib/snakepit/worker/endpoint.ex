@@ -271,6 +271,7 @@ defmodule Snakepit.Worker.Endpoint do
          tasks: tasks,
          owns_tasks: owns_tasks,
          ownership: ownership,
+         custody_lost: false,
          eligibility: if(Keyword.get(opts, :warmup), do: :warming, else: :ready),
          session_id: Map.get(hello, :session_id),
          binding_ref: Map.get(hello, :binding_ref),
@@ -969,6 +970,13 @@ defmodule Snakepit.Worker.Endpoint do
   def handle_info({:snakepit_custody_lost, pid}, %{ownership: {:owned, custodian}} = state) do
     if GenServer.whereis(custodian) == pid do
       state = clear_publication(state)
+      state = %{state | eligibility: :quarantined, transport_state: :session_lost, custody_lost: true}
+      state = if state.active do
+        Task.shutdown(state.active.task, :brutal_kill)
+        settle(state, {:fail, :custody_lost})
+      else
+        state
+      end
       Enum.each(state.scopes, fn {_, entry} -> Process.demonitor(entry.monitor, [:flush]) end)
       disconnect_async(state, state.connection)
 
@@ -1230,7 +1238,7 @@ defmodule Snakepit.Worker.Endpoint do
     disconnect_async(state, state.connection)
 
     case state.ownership do
-      {:owned, custodian} ->
+      {:owned, custodian} when not state.custody_lost ->
         retire_owned(custodian, %{
           error: if(delivery_reason, do: Error.new(delivery_reason), else: outcome.error),
           trace: outcome.trace,
@@ -1238,7 +1246,7 @@ defmodule Snakepit.Worker.Endpoint do
           attempt_id: outcome.attempt_id
         })
 
-      :attached ->
+      _ ->
         :ok
     end
 

@@ -6,13 +6,13 @@ Snakepit.Direct.start_link/2 accepts a trusted launch map with id, exe, argv, ca
 
 ## Guest channels
 
-The launch profile defaults to inherited stdio. For local clients, build `cargo build --locked --release --manifest-path native/Cargo.toml -p snakepit-local` and pass `channel: {:local, absolute_helper_path}`. Supply a trusted target executable. The helper uses an abstract Unix socket on Linux or an owner-only local named pipe on Windows. It verifies the kernel peer PID against custody and exchanges fresh one-use credentials over the private launch channels. Only bootstrap crosses guest stdin. Normal PG2 calls use the helper port and the local socket or pipe. Account for the helper process, copies and one full frame in each direction. No automatic reconnect or replay. A remote agent requires stdio.
+The launch profile defaults to inherited stdio. For local clients, build `cargo build --locked --release --manifest-path native/Cargo.toml -p snakepit-local` and pass `channel: {:local, absolute_helper_path}`. Supply a trusted target executable. The helper uses an abstract Unix socket on Linux or an owner-only local named pipe on Windows. It verifies the kernel peer PID against custody and exchanges fresh one-use credentials over the private launch channels. Only bootstrap crosses guest stdin. Normal serial guest calls use the helper port and the local socket or pipe. Account for the helper process, copies and one full frame in each direction. No automatic reconnect or replay. A remote agent requires stdio.
 
 ## Independent custody
 
-Include the optional Managed and SubInd source applications. `Snakepit.Direct.start_link(profile, custody)` uses the same Worker.Guest endpoint as the linked client. The trusted custody map contains a SubInd client, a 16-byte namespace, the target containment and an exclusive absolute record path in private persistent storage. For agent execution provide the approved profile name and TLS client configuration. See the [deployment example](https://github.com/nshkrdotcom/snakebridge/blob/main/guides/direct.md#independent-custody).
+Include the optional `snakepit_sub_ind` adapter and SubInd source applications. `Snakepit.Direct.start_link(profile, custody)` uses the same Worker.Guest endpoint as the linked client. The trusted custody map contains a SubInd client, a 16-byte namespace, the target containment and an exclusive absolute record path in private persistent storage. For agent execution provide the approved profile name and TLS client configuration. See the [deployment example](https://github.com/nshkrdotcom/snakebridge/blob/main/guides/direct.md#independent-custody).
 
-Managed stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Separate custody and guest renewals use the configured lease (30 seconds by default). A blocked lane can expire. Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
+The Independent adapter stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Separate custody and guest renewals use the configured lease (30 seconds by default). A blocked lane can expire. Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
 
 ## Other profiles and outcomes
 
@@ -32,7 +32,7 @@ The authority uses the installed definition to assess the result. No caller vali
 Pit settles before worker publication. A correlated completed result with a
 bad value remains completed with `:invalid_foreign_result`, no value and a
 quarantine decision. A lost reply remains unknown. No outcome proves OS cleanup.
-See the [decision record](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/contract-ownership.md).
+See [execution boundaries](execution_boundaries.md).
 
 
 Select the source Mix dependency from a sibling project.
@@ -62,7 +62,7 @@ Repeat connect for independent clients. No client registry, pool or auto-reconne
 
 ## Custody
 
-The linked profile uses inherited stdio on the original local VM. Stop requires final process-group confirmation on Linux and private Job confirmation on Windows. A root exit, lost connection or expired caller alone cannot prove cleanup. Independent custody requires an explicit provider. Managed recovery and independent execution require their own integration evidence. See the [runtime contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/direct.md).
+The linked profile uses inherited stdio on the original local VM. Stop requires final process-group confirmation on Linux and private Job confirmation on Windows. A root exit, lost connection or expired caller alone cannot prove cleanup. Independent custody requires an explicit provider. Managed recovery and independent execution require their own integration evidence. See the [custody port](custody_port.md) and [ownership](ownership.md) contracts.
 
 ## Host installation
 
@@ -91,4 +91,4 @@ An invoke-only executor uses the same pure prepare, admission and assessment
 steps without starting an endpoint. Named services and explicit trusted dynamic
 endpoints take direct operations. Keep reserved cleanup on the resource API.
 
-Run the local helper under the same trusted installation as its controller. A competing Linux process that finds the abstract address can consume the single connection and deny startup. Peer checks reject the wrong process. This configuration assumes a trusted local host. The controller drains replies and closes both pipes on loss. A custom parent that leaves stdout full and unread can stall delivery. A failed port send ends the session, and a lost response never authorizes replay.
+Run the local helper under the same trusted installation as its controller. A competing Linux process that finds the abstract address can consume the single connection and deny startup. Peer checks reject the wrong process. This configuration assumes a trusted local host. The controller drains replies and closes both pipes on loss. A full unread stdout can stall delivery, while the helper reactor continues observing peer loss, controller loss and the bounded output deadline. Port backpressure retains one unsent original frame until the same caller deadline; a lost channel ends the session. A lost response never authorizes replay.

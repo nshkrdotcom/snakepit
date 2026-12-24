@@ -1,6 +1,18 @@
 # Snakepit Worker
 
-The generated development consumer uses `Snakepit.Worker.Guest` for both custody modes. It owns admission, publication, deadlines and settlement. The service endpoint below is a separate composition.
+The generated development consumer uses `Snakepit.Worker.Guest` for linked and
+Independent custody. Its deterministic `Guest.State` reducer owns admission,
+publication, deadlines and settlement. The GenServer commits one transition or
+effect per callback; it holds the actual custody adapter, port, aliases, monitors
+and timers. The [custody port](../../guides/custody_port.md) defines the adapter
+contract. The service endpoint below is a separate composition.
+
+A copied terminal receipt remains completed if a later read acknowledgment
+fails. A resource result remains staged until the original caller confirms it.
+Caller death during lease refresh removes that caller while maintenance retains
+the lane. Native renewal uses its original send instant, and a later observation
+or guest reply cannot extend that instant. Cleanup failure retains uncertainty;
+endpoint death does not certify physical retirement.
 
 An independently supervised endpoint depends only on Core. It can be called
 directly or selected by an application's own orchestrator or an optional pool.

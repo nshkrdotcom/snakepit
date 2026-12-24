@@ -59,4 +59,53 @@ defmodule Snakepit.Pool.ModelTest do
     state = Model.new([worker("a")], [])
     assert {:error, :scope_worker_unavailable, ^state} = Model.offer(state, :one, scope)
   end
+  test "permanently excluded scoped work is discoverable and new offers fail immediately" do
+    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
+      domain_epoch: "g", id: "s", owner_id: "o"}
+    state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
+    {:dispatch, state, _} = Model.offer(state, :active, scope)
+    {:queued, state} = Model.offer(state, :queued, scope)
+    state = Model.exclude_member(state, worker("a"))
+    assert Model.unavailable_scopes(state) == [:queued]
+    assert {:error, :scope_worker_unavailable, ^state} = Model.offer(state, :new, scope)
+    assert {:dispatch, _, target} = Model.offer(state, :unrelated, nil)
+    assert target == worker("b")
+  end
+
+  test "temporary contention preserves original queue order and capacity" do
+    state = Model.new([worker("a")], max_active: 1, max_queue: 2)
+    {:dispatch, state, _} = Model.offer(state, :first, nil)
+    {:queued, state} = Model.offer(state, :second, nil)
+    assert {:queued, state} = Model.defer(state, :first, nil, nil)
+    assert Enum.map(state.queue, &elem(&1, 0)) == [:first, :second]
+    assert {:error, :queue_full, ^state} = Model.offer(state, :third, nil)
+    assert {next, [{:first, _}]} = Model.refresh(state)
+    assert map_size(next.active) == 1
+  end
+
+  test "unavailable queued operation does not block a different available operation" do
+    target = worker("a")
+    state = Model.new([target], max_queue: 2, observe?: true)
+    facts = %Snakepit.Core.Eligibility{authority_id: "host", worker_id: "a",
+      readiness: :workload_ready, admission: :available,
+      capabilities: %{"capability_schema" => "snakepit.capabilities/1",
+        "operations" => %{"available" => true}}}
+    state = Model.update_eligibility(state, target, facts)
+    assert {:queued, state} = Model.offer(state, :unavailable, nil, {nil, "unavailable"})
+    assert {:dispatch, next, ^target} = Model.offer(state, :available, nil, {nil, "available"})
+    assert Enum.map(next.queue, &elem(&1, 0)) == [:unavailable]
+  end
+
+  test "deferred scope keeps its order without holding a different free member" do
+    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
+      domain_epoch: "g", id: "s", owner_id: "o"}
+    state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
+    {:dispatch, state, _} = Model.offer(state, :scoped, scope)
+    {:queued, state} = Model.defer(state, :scoped, scope, nil)
+    state = %{state | cursor: 0}
+    assert {:dispatch, next, target} = Model.offer(state, :unrelated, nil)
+    assert target == worker("b")
+    assert Enum.map(next.queue, &elem(&1, 0)) == [:scoped]
+  end
+
 end

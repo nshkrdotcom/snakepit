@@ -165,6 +165,25 @@ defmodule Snakepit.Worker.EndpointTest do
     assert Endpoint.status(endpoint).eligibility == :quarantined
   end
 
+  test "authoritative custody loss settles active work once and ignores late success" do
+    endpoint = endpoint("custody-loss")
+    controller = self()
+    :sys.replace_state(endpoint, &%{&1 | ownership: {:owned, controller}})
+    task = Task.async(fn -> Endpoint.invoke(endpoint, request("custody-call")) end)
+    assert_receive {:dispatched, binding_task, _}
+    state = :sys.get_state(endpoint)
+    ref = state.active.task.ref
+    monitor = Process.monitor(binding_task)
+    send(endpoint, {:snakepit_custody_lost, controller})
+    assert %Outcome{status: :unknown, error: %{code: :custody_lost}} = Task.await(task)
+    assert_receive {:DOWN, ^monitor, :process, ^binding_task, :killed}
+    send(endpoint, {ref, Outcome.completed(request("custody-call"), "late")})
+    final = :sys.get_state(endpoint)
+    assert final.active == nil and final.publication == nil
+    assert final.eligibility == :quarantined
+    assert final.scopes == %{} and final.cleanup == []
+  end
+
   test "scope owner survives a forwarding task and provenance is not a second authority" do
     endpoint = endpoint("scoped")
     owner = self()

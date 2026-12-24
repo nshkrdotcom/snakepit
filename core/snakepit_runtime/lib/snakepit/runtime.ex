@@ -96,13 +96,14 @@ defmodule Snakepit.Runtime.Children do
       case worker[:catalog] do
         nil -> index
         catalog ->
-          pairs = MapSet.new(Map.keys(catalog.entries))
-          Map.update(index, catalog.id, pairs, fn
-            ^pairs -> pairs
-            _ -> raise ArgumentError, "conflicting catalog membership"
+          bindings = Snakepit.Core.Catalog.bindings(catalog)
+          Map.update(index, catalog.id, bindings, fn
+            ^bindings -> bindings
+            _ -> raise ArgumentError, "conflicting catalog binding evidence"
           end)
       end
     end)
+    index = Map.new(index, fn {id, bindings} -> {id, MapSet.new(Map.keys(bindings))} end)
     pools = for pool <- Keyword.get(opts, :pools, []) do
       id = Keyword.fetch!(pool, :id)
       adapter = Keyword.get(pool, :implementation, Snakepit.Pool)
@@ -173,7 +174,13 @@ defmodule Snakepit.Config do
       end
     end)
     Enum.each(pools, fn pool ->
-      if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
+      implementation = Keyword.get(pool, :implementation, Snakepit.Pool)
+      unless is_atom(implementation) and implementation not in [nil, true, false] and
+          Code.ensure_loaded?(implementation) and
+          Enum.all?([child_spec: 1, start_link: 1, invoke: 3, open_scope: 3, close_scope: 3, release: 4],
+            fn {callback, arity} -> function_exported?(implementation, callback, arity) end),
+        do: raise(ArgumentError, "configured pool implementation is unavailable or unsupported")
+      if implementation == Snakepit.Pool do
         keys!(pool, [:id, :workers, :implementation, :max_active, :max_queue, :policy, :catalog_index, :telemetry_sink])
       end
       members = Keyword.fetch!(pool, :workers)
@@ -190,6 +197,8 @@ defmodule Snakepit.Config do
       end)
       if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
         targets = Enum.map(members, fn member -> if is_binary(member), do: Snakepit.worker(member, authority_id: authority), else: member end)
+        unless Code.ensure_loaded?(Snakepit.Pool.Model) and function_exported?(Snakepit.Pool.Model, :new, 2),
+          do: raise(ArgumentError, "configured pool requires the snakepit_pool application")
         apply(Snakepit.Pool.Model, :new, [targets, pool])
       end
     end)

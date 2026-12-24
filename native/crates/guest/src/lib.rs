@@ -96,10 +96,12 @@ pub fn read_frame(input: &mut impl Read) -> Result<(Value, Vec<u8>)> {
 
 use serde_json::json;
 use snakepit_wire::{encode, Handler, Lease};
+pub use snakepit_wire::{HandlerError, HandlerResult};
 use std::io::Write;
 fn id() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "random")?;
+    if bytes == [0; 16] { return Err("random identity"); }
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
@@ -108,18 +110,90 @@ fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
         raw,
     )
 }
-pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Result<()> {
-    let (mut input, mut sink, prefix) = streams::open().map_err(|_| "guest channel")?;
-    let (p, _) = read_frame(&mut prefix.as_slice().chain(&mut input))?;
+struct Owned<H: Handler> {
+    handler: H,
+    provisional: bool,
+    closed: bool,
+}
+impl<H: Handler> Owned<H> {
+    fn new(handler: H) -> Self { Self { handler, provisional: false, closed: false } }
+    fn invoke(&mut self, request: &Value, raw: &[u8], budget: u64) -> Result<HandlerResult<(Value, Vec<u8>)>> {
+        self.provisional = true;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.invoke(request, raw, budget)))
+            .map_err(|_| "handler panic")
+    }
+    fn commit(&mut self) -> Result<()> {
+        if self.provisional {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.commit()))
+                .map_err(|_| "commit panic")?;
+            self.provisional = false;
+        }
+        Ok(())
+    }
+    fn abort(&mut self) -> Result<()> {
+        if self.provisional {
+            self.provisional = false;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.abort()))
+                .map_err(|_| "abort panic")?;
+        }
+        Ok(())
+    }
+    fn close(&mut self) -> Result<()> {
+        if self.closed { return Ok(()); }
+        self.closed = true;
+        let abort = self.abort();
+        let close = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.close()))
+            .map_err(|_| "close panic");
+        abort.and(close)
+    }
+    fn finish(&mut self, result: Result<()>) -> Result<()> {
+        let cleanup = self.close();
+        result.and(cleanup)
+    }
+}
+impl<H: Handler> Drop for Owned<H> {
+    fn drop(&mut self) { let _ = self.close(); }
+}
+fn failure(code: &str, mut message: String) -> (Value, Vec<u8>, Value) {
+    let mut end = message.len().min(4096);
+    while !message.is_char_boundary(end) { end -= 1; }
+    message.truncate(end);
+    (json!({"type":"null"}), vec![],
+     json!({"code":code,"message":message,"details":{"type":"map","value":[]}}))
+}
+/// Serve one serial guest; terminal cleanup owns the entire constructed handler.
+pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<()> {
+    let mut handler = Owned::new(handler);
+    let result = match streams::open() {
+        Ok((mut input, mut sink, prefix)) => {
+            let clock = std::time::Instant::now();
+            run(release, deployment, &mut prefix.as_slice().chain(&mut input), &mut sink,
+                &mut handler, || clock.elapsed().as_millis() as u64)
+        }
+        Err(_) => Err("guest channel"),
+    };
+    handler.finish(result)
+}
+
+fn run(
+    release: &str,
+    deployment: &str,
+    input: &mut impl Read,
+    sink: &mut impl Write,
+    handler: &mut Owned<impl Handler>,
+    now: impl Fn() -> u64,
+) -> Result<()> {
+    let (p, raw) = read_frame(input)?;
+    if !raw.is_empty() { return Err("hello tail"); }
     let h = &p["body"];
     if !fields(h,"client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities")
         || !["authority_epoch","domain_epoch","client_id"].iter().all(|k|valid_id(&h[*k],32))
-        || !h["worker_id"].as_str().is_some_and(|s| (1..=128).contains(&s.len()))
+        || !h["worker_id"].as_str().is_some_and(|s| (1..=256).contains(&s.len()))
         || p["method"] != "hello"
         || p["kind"] != "request"
         || !matches!(h["session_lifetime"].as_str(), Some("linked" | "lease"))
-        || h["max_frame_bytes"] != CAP
-        || h["release_id"] != digest
+        || h["max_frame_bytes"].as_u64() != Some(CAP as u64)
+        || h["release_id"] != release
         || h["deployment_sha256"] != deployment
         || h["required_capabilities"] != json!(["copied", "scoped_buffer", "serial"])
     {
@@ -136,14 +210,12 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
     ] {
         body[k] = h[k].clone()
     }
-    let clock = std::time::Instant::now();
-    let now = || clock.elapsed().as_millis() as u64;
     let mut lease = h["session_ttl_ms"].as_u64().map(|ttl| Lease {
         session: u128::from_str_radix(session["session_id"].as_str().unwrap(), 16)
             .unwrap()
             .to_be_bytes(),
         ttl_ms: ttl as u32,
-        until_ms: ttl,
+        until_ms: now().saturating_add(ttl),
         last: None,
     });
     body["lease_ms"] = h["session_ttl_ms"].clone();
@@ -157,10 +229,11 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
     };
     send(&reply(&p, body, &[])?)?;
     loop {
-        let (p, raw) = read_frame(&mut input)?;
+        let (p, raw) = read_frame(input)?;
         let mut body = p["body"].clone();
         let r = body.as_object_mut().ok_or("body")?.remove("request");
         if p["method"] == "renew" && p["kind"] == "request" && r.is_none() {
+            if !raw.is_empty() { return Err("renew tail"); }
             let seq = body
                 .as_object_mut()
                 .unwrap()
@@ -187,7 +260,8 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
         }
         match p["method"].as_str() {
             Some("close") if r.is_none() => {
-                handler.close();
+                if !raw.is_empty() { return Err("close tail"); }
+                handler.close()?;
                 body["closing"] = true.into();
                 return send(&reply(&p, body, &[])?);
             }
@@ -199,35 +273,36 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
                 if !valid_request(&req) {
                     return Err("invalid request");
                 }
+                snakepit_wire::value(&req["operation"]["payload"], true)?;
                 let budget = req["budget_ms"]
                     .as_u64()
                     .filter(|v| (1..=86400000).contains(v))
                     .ok_or("budget")?;
-                let (value, tail, error) = match std::panic::catch_unwind(
-                    std::panic::AssertUnwindSafe(|| handler.invoke(&req, &raw, budget)),
-                )
-                .map_err(|_| "handler panic")?
-                {
-                    Ok((v, b)) => (v, b, Value::Null),
-                    Err("foreign_error") => (
-                        json!({"type":"null"}),
-                        vec![],
-                        json!({"code":"foreign_error","message":"Rust call failed","details":{"type":"map","value":[]}}),
-                    ),
-                    Err(e) => return Err(e),
+                let (value, tail, error) = match handler.invoke(&req, &raw, budget)? {
+                    Ok((v, b)) => {
+                        snakepit_wire::value(&v, true)?;
+                        (v, b, Value::Null)
+                    }
+                    Err(HandlerError::Foreign(message)) => {
+                        handler.abort()?;
+                        failure("foreign_error", message)
+                    }
+                    Err(HandlerError::InvalidResult(message)) => {
+                        handler.abort()?;
+                        failure("invalid_foreign_result", message)
+                    }
+                    Err(HandlerError::Protocol(reason)) => return Err(reason),
                 };
                 body["outcome"] = json!({"request_id":req["request_id"],"attempt_id":req["attempt_id"],"trace":req["trace"],"status":"completed","error":error,"worker":null,"value":value,"result_validity":"unchecked","resource_safety":"unassessed"});
                 match reply(&p, body, &tail) {
                     Ok(data) => {
                         if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
-                            handler.abort();
                             return Err("expired");
                         }
-                        handler.commit();
+                        handler.commit()?;
                         send(&data)?
                     }
                     Err(e) => {
-                        handler.abort();
                         return Err(e);
                     }
                 }
@@ -236,3 +311,6 @@ pub fn serve(digest: &str, deployment: &str, mut handler: impl Handler) -> Resul
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

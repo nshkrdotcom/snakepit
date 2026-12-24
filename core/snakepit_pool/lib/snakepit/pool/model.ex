@@ -35,7 +35,7 @@ defmodule Snakepit.Pool.Model do
   Scopes carry endpoint identity, so restarting a pool needs no resource-affinity reconstruction.
   """
   alias Snakepit.Core.{Eligibility, Requirements, Scope, Target}
-  defstruct [:workers, :max_active, :max_queue, :policy, catalog_index: %{}, cursor: 0, queue: [], active: %{}, eligibility: %{}, observe?: false, excluded_members: MapSet.new()]
+  defstruct [:workers, :max_active, :max_queue, :policy, catalog_index: %{}, orders: %{}, next_order: 0, cursor: 0, queue: [], active: %{}, eligibility: %{}, observe?: false, excluded_members: MapSet.new()]
 
   def new(workers, opts) when is_list(workers) and workers != [] do
     max_active = Keyword.get(opts, :max_active, length(workers))
@@ -61,14 +61,28 @@ defmodule Snakepit.Pool.Model do
   def offer(state, id, scope, requirements \\ nil, excluded \\ MapSet.new()) do
     affinity = hint(scope)
     cond do
-      affinity != nil and not Enum.any?(state.workers, &(identity(&1) == affinity)) ->
+      affinity != nil and not Enum.any?(state.workers, &(identity(&1) == affinity and not MapSet.member?(state.excluded_members, key(&1)))) ->
         {:error, :scope_worker_unavailable, state}
       true ->
         # finish/2 drains every earlier admissible job. Remaining queued jobs are
         # blocked by capacity or affinity, so they must not hold an unrelated idle member.
-        case reserve(state, id, affinity, requirements, excluded) do
+        admitted = %{state | orders: Map.put_new(state.orders, id, state.next_order), next_order: state.next_order + 1}
+        competing = Enum.reduce(state.workers, excluded, fn target, unavailable ->
+          earlier = Enum.any?(state.queue, fn {_, queued_affinity, queued_requirements, queued_excluded} ->
+            not MapSet.member?(queued_excluded, key(target)) and
+              if(is_nil(queued_affinity), do: suitable?(state, target, queued_requirements),
+                else: queued_affinity == identity(target))
+          end)
+          if earlier, do: MapSet.put(unavailable, key(target)), else: unavailable
+        end)
+        selection = reserve(admitted, id, affinity, requirements, competing)
+        case selection do
           {:ok, next, target} -> {:dispatch, next, target}
-          :busy -> enqueue(state, id, affinity, requirements, excluded)
+          :busy ->
+            case enqueue(admitted, id, affinity, requirements, excluded) do
+              {:error, reason, _} -> {:error, reason, state}
+              queued -> queued
+            end
         end
     end
   end
@@ -144,7 +158,7 @@ defmodule Snakepit.Pool.Model do
   def exclude_member(state, target), do: %{state | excluded_members: MapSet.put(state.excluded_members, key(target))}
   def refresh(state), do: drain(state, [])
   def reselect(state, id, requirements, excluded) do
-    case reserve(remove(state, id), id, nil, requirements, excluded) do
+    case reserve(%{state | active: Map.delete(state.active, id)}, id, nil, requirements, excluded) do
       {:ok, next, target} -> {:ok, next, target}
       :busy -> :busy
     end
@@ -152,7 +166,23 @@ defmodule Snakepit.Pool.Model do
 
   def remove(state, id) do
     %{state | queue: Enum.reject(state.queue, fn {key, _, _, _} -> key == id end),
-      active: Map.delete(state.active, id)}
+      active: Map.delete(state.active, id), orders: Map.delete(state.orders, id)}
+  end
+
+  def defer(state, id, scope, requirements) do
+    entry = {id, hint(scope), requirements, MapSet.new()}
+    if length(state.queue) < state.max_queue do
+      queue = Enum.sort_by([entry | state.queue], fn {queued, _, _, _} -> state.orders[queued] end)
+      {:queued, %{state | active: Map.delete(state.active, id), queue: queue}}
+    else
+      {:error, :queue_full, state}
+    end
+  end
+
+  def unavailable_scopes(state) do
+    for {id, affinity, _, _} <- state.queue, not is_nil(affinity),
+        not Enum.any?(state.workers, &(identity(&1) == affinity and not MapSet.member?(state.excluded_members, key(&1)))),
+        do: id
   end
 
   def finish(state, id), do: drain(remove(state, id), [])

@@ -43,7 +43,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "pattern": "^(0|-?[1-9][0-9]*)$"
+              "pattern": "^(?:0|-?[1-9][0-9]*)(?![\\s\\S])"
             }
           },
           "required": [
@@ -59,7 +59,8 @@
               "const": "float"
             },
             "value": {
-              "type": "number"
+              "type": "number",
+              "description": "Finite JSON floating-point token. Integer tokens are not interchangeable; production codecs enforce this lexical distinction."
             }
           },
           "required": [
@@ -188,7 +189,8 @@
           ],
           "additionalProperties": false
         }
-      ]
+      ],
+      "description": "Exact typed value grammar. Framing depth is 64; semantic use applies Core.Value depth 32, 10000 nodes and 1 MiB aggregate bytes. Runtime enforces valid UTF-8 and byte limits, distinct from schema character limits."
     },
     "MapValue": {
       "type": "object",
@@ -257,9 +259,9 @@
         },
         "owner_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Original semantic owner label: 1..256 valid UTF-8 bytes, preserved exactly; byte bound enforced by codecs."
         },
         "generation": {
           "type": "integer",
@@ -327,9 +329,9 @@
         },
         "owner_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Original semantic owner label: 1..256 valid UTF-8 bytes, preserved exactly; byte bound enforced by codecs."
         },
         "id": {
           "type": "string",
@@ -689,10 +691,18 @@
         "message": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "description": "At most 4096 UTF-8 bytes; the production codec enforces bytes rather than Unicode character count."
         },
         "details": {
-          "$ref": "#/$defs/Value"
+          "allOf": [
+            {
+              "$ref": "#/$defs/MapValue"
+            },
+            {
+              "$ref": "#/$defs/ErrorValue"
+            }
+          ]
         }
       },
       "required": [
@@ -942,9 +952,9 @@
         },
         "owner_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Original semantic owner label: 1..256 valid UTF-8 bytes, preserved exactly; byte bound enforced by codecs."
         },
         "session_id": {
           "type": "string",
@@ -1021,6 +1031,83 @@
         "stale_after_ms"
       ],
       "additionalProperties": false
+    },
+    "ErrorValue": {
+      "description": "Copied error detail values. Handles are forbidden recursively, including inside extensions. Runtime applies depth 32, 10000 nodes including map keys, and 1048576 aggregate UTF-8/raw bytes.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/Value"
+        },
+        {
+          "not": {
+            "properties": {
+              "type": {
+                "const": "handle"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "items": {
+                  "$ref": "#/$defs/ErrorValue"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "map"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "items": {
+                  "prefixItems": [
+                    {},
+                    {
+                      "$ref": "#/$defs/ErrorValue"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "extension"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/ErrorValue"
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "$ref": "#/$defs/Request"

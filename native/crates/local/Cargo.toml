@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-tokio = { version = "1.54", features = ["net", "rt", "io-util", "sync"] }
+tokio = { version = "1.54", features = ["net", "rt", "io-util", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

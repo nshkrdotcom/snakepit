@@ -1,18 +1,64 @@
 defmodule Snakepit.Managed.IntentTest do
   use ExUnit.Case, async: true
   alias Snakepit.Managed.Intent
+  alias SubInd.Contract.{Handle, RecoveryAnchor}
+
+  defp record do
+    bytes = "exact original START bytes"
+    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    anchor = %RecoveryAnchor{handle: %Handle{namespace: <<1::128>>, id: <<2::128>>,
+      incarnation: <<3::128>>, host: "host"}, operation_id: <<4::128>>,
+      digest: digest, artifact: String.duplicate("a", 64), bytes: 4096,
+      claim_ms: 500, profile_sha256: digest, lease_ms: 3000}
+    %{"anchor" => RecoveryAnchor.portable(anchor), "raw" => Base.encode64(bytes),
+      "claim" => Base.encode16(<<5::128>>, case: :lower), "ttl" => 3000,
+      "containment" => "group", "deployment" => String.duplicate("b", 64),
+      "release" => String.duplicate("c", 64)}
+  end
 
   @tag :tmp_dir
-  test "an operator slot survives restart until the matching final is durable", %{tmp_dir: dir} do
+  test "exclusive record survives until matching synced proof and retirement", %{tmp_dir: dir} do
     path = Path.join(dir, "slot")
-    intent = %{"anchor" => %{"session_id" => "original"}, "containment" => "group"}
+    intent = record()
+    sid = intent["anchor"]["session_id"]
     assert :ok = Intent.reserve(path, intent)
     assert {:error, :eexist} = Intent.reserve(path, intent)
-    assert {:error, _} = Intent.retire(path, "original")
+    assert {:error, _} = Intent.retire(path, sid)
     assert {:error, _} = Intent.confirm(path, "other", :group)
-    assert :ok = Intent.confirm(path, "original", :group)
+    assert :ok = Intent.confirm(path, sid, :group)
+    assert :ok = Intent.confirm(path, sid, :group)
     assert {:ok, %{"confirmed" => "group"}} = Intent.load(path)
-    assert :ok = Intent.retire(path, "original")
+    assert :ok = Intent.retire(path, sid)
     refute File.exists?(path)
+  end
+
+  @tag :tmp_dir
+  test "partial extra injected and nonmap records remain fenced", %{tmp_dir: dir} do
+    path = Path.join(dir, "slot")
+    valid = JSON.encode!(record())
+    for bytes <- ["null", "[]", "{}", valid <> "\n", valid <> "\n\"group\"\n\"group\"",
+        valid <> "\n\"strong\"", JSON.encode!(Map.put(record(), "confirmed", "group")),
+        String.duplicate("x", 524_289), binary_part(valid, 0, byte_size(valid) - 1)] do
+      File.write!(path, bytes)
+      assert {:error, :unverified_intent} = Intent.load(path)
+      assert {:error, _} = Intent.retire(path, record()["anchor"]["session_id"])
+      assert File.read!(path) == bytes
+    end
+  end
+
+  @tag :tmp_dir
+  test "bytes claim digests and exact keys are validated before persistence", %{tmp_dir: dir} do
+    path = Path.join(dir, "slot")
+    intent = record()
+    invalid = [Map.put(intent, "extra", true), Map.put(intent, "raw", "not-base64"),
+      Map.put(intent, "claim", String.duplicate("0", 32)), Map.put(intent, "ttl", 0),
+      put_in(intent, ["anchor", "operation_id"], "other"),
+      put_in(intent, ["anchor", "intent_sha256"], String.duplicate("d", 64))]
+    for record <- invalid do
+      assert {:error, _} = Intent.reserve(path, record)
+      refute File.exists?(path)
+    end
+    assert :ok = Intent.reserve(path, intent)
+    assert :ok = Intent.discard_unstarted(path, intent)
   end
 end

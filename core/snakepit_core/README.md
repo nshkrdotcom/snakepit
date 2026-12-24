@@ -4,8 +4,11 @@ Development contract for both linked and Independent clients. Separate a complet
 
 This project contains portable execution data, value validation and encoding,
 and deterministic attempt settlement. It has no dependencies or application
-callback and starts no processes. It does not read clocks, generate identity,
-resolve targets, launch workloads or contact guests.
+callback and starts no processes on application loading. Its semantic modules
+do not read clocks, generate identity, resolve targets, launch workloads or
+contact guests. `Snakepit.Inbox` is separate, explicitly impure OTP
+infrastructure: callers install bounded ETS cells and one-use aliases for
+pre-mailbox admission. Standalone Pool shares it without depending on Worker.
 
 `Target` identifies selection authority, not a local GenServer. Its optional
 `node` field defaults to `:local`; a binary label can identify future authority
@@ -22,6 +25,9 @@ internal design contract for new bindings. It grants no execution authority.
 See [execution boundaries](../../guides/execution_boundaries.md).
 
 `Scope` and `Handle` fence authority epoch, resource domain epoch and owner identity.
+Owner IDs preserve the supplied 1..256-byte UTF-8 semantic label; exact equality
+and the original monitored owner control use. Epochs and serial resource IDs
+retain their separate nonzero random identity requirements.
 Pool metadata is provenance. The endpoint remains resource authority, so a pool
 coordinator need not reconstruct another live-reference registry after restart.
 

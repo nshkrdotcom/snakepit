@@ -53,7 +53,9 @@ defmodule Snakepit.Core.Outcome do
         {status, %Error{code: code, message: message, details: details}}
         when status in [:rejected, :completed, :unknown] ->
           ((is_atom(code) and not is_nil(code)) or Contract.id?(code)) and is_binary(message) and
-            byte_size(message) <= 4096 and
+            byte_size(message) <= 4096 and String.valid?(message) and
+            is_map(details) and not is_struct(details) and
+            not Snakepit.Core.Authority.contains_handle?(details) and
             Value.validate(details) == :ok and is_nil(outcome.value)
 
         _ ->

@@ -10,7 +10,7 @@ defmodule Snakepit.Executor do
   @doc "Submit one attempt to the registered authority."
   @impl true
   def invoke(target, request, opts \\ []) do
-    with :ok <- Request.validate(request), {:ok, pid, adapter} <- resolve(target, opts) do
+    with :ok <- Request.ingress(request), {:ok, pid, adapter} <- resolve(target, opts) do
       opts = Keyword.put_new(opts, :caller, self())
       try do
         adapter.invoke(pid, request, opts)

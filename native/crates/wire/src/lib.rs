@@ -16,7 +16,7 @@ impl<'de> Deserialize<'de> for Unique {
 impl<'de> Visitor<'de> for Strict {
     type Value = Unique;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("PG2 metadata")
+        f.write_str("guest frame metadata")
     }
     fn visit_unit<E: Error>(self) -> std::result::Result<Unique, E> {
         Ok(Unique(Value::Null))
@@ -53,61 +53,239 @@ impl<'de> Visitor<'de> for Strict {
         Ok(Unique(Value::Object(v)))
     }
 }
-fn check(v: &Value, pos: &mut usize, depth: usize) -> Result<()> {
-    if depth > 64 {
-        return Err("depth");
+fn fields(v: &Value, names: &[&str]) -> bool {
+    v.as_object().is_some_and(|m| m.len() == names.len() && names.iter().all(|k| m.contains_key(*k)))
+}
+fn text(v: &Value, min: usize, max: usize) -> bool {
+    v.as_str().is_some_and(|s| (min..=max).contains(&s.len()))
+}
+fn identity(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.len() == 32 && s.bytes().any(|b| b != b'0')
+        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+fn decimal(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        if s.is_empty() || s.len() > 4096 { return false; }
+        if s == "0" { return true; }
+        let digits = s.strip_prefix('-').unwrap_or(s);
+        !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+/// Validate a semantic value at use. Root framing retains its separate depth64 grammar.
+pub fn value(v: &Value, handles: bool) -> Result<()> {
+    typed(v, handles, 0)?;
+    portable_budget(v, 0, &mut (0, 0))
+}
+fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
+    if depth > 64 { return Err("depth"); }
+    let kind = v["type"].as_str().ok_or("value type")?;
+    if kind == "null" {
+        return if fields(v, &["type"]) { Ok(()) } else { Err("value fields") };
     }
-    match v {
-        Value::Object(m) if v["type"] == "bytes" => {
-            let d = &v["value"];
-            let n = d["length"].as_u64().ok_or("length")?;
-            if m.len() != 2
-                || d.as_object().ok_or("descriptor")?.len() != 2
-                || d["offset"].as_u64() != Some(*pos as u64)
-                || n > META as u64
-            {
-                return Err("slice");
-            }
-            *pos += n as usize;
+    if kind == "extension" {
+        if !fields(v, &["type", "namespace", "name", "value"])
+            || !text(&v["namespace"], 1, 256) || !text(&v["name"], 1, 256) {
+            return Err("extension");
         }
+        return typed(&v["value"], handles, depth + 1);
+    }
+    if !fields(v, &["type", "value"]) { return Err("value fields"); }
+    let child = &v["value"];
+    let valid = match kind {
+        "boolean" => child.is_boolean(),
+        "integer" => decimal(child),
+        "float" => child.is_f64() && child.as_f64().is_some_and(f64::is_finite),
+        "string" => text(child, 0, META),
+        "bytes" => fields(child, &["offset", "length"])
+            && child["offset"].as_u64().is_some_and(|n| n <= CAP as u64)
+            && child["length"].as_u64().is_some_and(|n| n <= META as u64),
+        "list" => {
+            let items = child.as_array().ok_or("list")?;
+            if items.len() > 10_000 { return Err("items"); }
+            for item in items { typed(item, handles, depth + 1)?; }
+            true
+        }
+        "map" => {
+            let items = child.as_array().ok_or("map")?;
+            if items.len() > 10_000 { return Err("items"); }
+            let mut keys = std::collections::HashSet::new();
+            for item in items {
+                let pair = item.as_array().filter(|p| p.len() == 2).ok_or("pair")?;
+                if !text(&pair[0], 0, META) || !keys.insert(pair[0].as_str().ok_or("key")?) {
+                    return Err("map key");
+                }
+                typed(&pair[1], handles, depth + 1)?;
+            }
+            true
+        }
+        "handle" => handles && fields(child, &["authority_id", "authority_epoch", "domain_id",
+            "domain_epoch", "scope_id", "scope_generation", "owner_id", "id", "kind"])
+            && ["authority_id", "domain_id", "owner_id", "kind"].iter().all(|k| text(&child[*k], 1, 256))
+            && ["authority_epoch", "domain_epoch", "scope_id", "id"].iter().all(|k| identity(&child[*k]))
+            && child["scope_generation"].as_u64().is_some_and(|n| n <= u32::MAX as u64),
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err("typed value") }
+}
+fn charge(depth: usize, extra: usize, state: &mut (usize, usize)) -> Result<()> {
+    state.0 += 1;
+    state.1 = state.1.checked_add(extra).ok_or("error bytes")?;
+    if depth > 32 || state.0 > 10_000 || state.1 > META { return Err("error budget"); }
+    Ok(())
+}
+fn portable_budget(v: &Value, depth: usize, state: &mut (usize, usize)) -> Result<()> {
+    let kind = v["type"].as_str().ok_or("value type")?;
+    let child = &v["value"];
+    let extra = match kind {
+        "boolean" => 1,
+        "float" => 8,
+        "string" | "integer" => child.as_str().ok_or("string")?.len(),
+        "bytes" => child["length"].as_u64().ok_or("length")? as usize,
+        "extension" => v["namespace"].as_str().ok_or("namespace")?.len()
+            + v["name"].as_str().ok_or("name")?.len(),
+        _ => 0,
+    };
+    charge(depth, extra, state)?;
+    match kind {
+        "extension" => portable_budget(child, depth + 1, state)?,
+        "list" => for item in child.as_array().ok_or("list")? { portable_budget(item, depth + 1, state)?; },
+        "handle" => for (key, item) in child.as_object().ok_or("handle")? {
+            charge(depth + 1, key.len(), state)?;
+            let bytes = if let Some(text) = item.as_str() { text.len() }
+                else { item.as_u64().ok_or("generation")?.to_string().len() };
+            charge(depth + 1, bytes, state)?;
+        },
+        "map" => for pair in child.as_array().ok_or("map")? {
+            charge(depth + 1, pair[0].as_str().ok_or("key")?.len(), state)?;
+            portable_budget(&pair[1], depth + 1, state)?;
+        },
+        _ => {},
+    }
+    Ok(())
+}
+fn error(v: &Value) -> Result<()> {
+    if !fields(v, &["code", "message", "details"]) || !text(&v["code"], 1, 256)
+        || !text(&v["message"], 0, 4096) || v["details"]["type"] != "map" {
+        return Err("error");
+    }
+    typed(&v["details"], false, 0)?;
+    portable_budget(&v["details"], 0, &mut (0, 0))
+}
+fn root(v: &Value) -> Result<()> {
+    if v.get("type").is_some() { return typed(v, true, 0); }
+    if v["protocol"].as_u64() != Some(2) || !identity(&v["call_id"])
+        || !matches!(v["method"].as_str(), Some("hello" | "invoke" | "renew" | "close" | "cancel" | "settlement")) {
+        return Err("protocol");
+    }
+    let valid = match (v["kind"].as_str(), v.get("status")) {
+        (Some("request"), None) => fields(v, &["protocol", "kind", "method", "call_id", "body"]) && v["body"].is_object(),
+        (Some("reply"), Some(status)) if status == "ok" =>
+            fields(v, &["protocol", "kind", "method", "call_id", "status", "body"]) && v["body"].is_object(),
+        (Some("reply"), Some(status)) if status == "rejected" || status == "unknown" => {
+            if !fields(v, &["protocol", "kind", "method", "call_id", "status", "error"]) { return Err("fields"); }
+            error(&v["error"])?;
+            true
+        }
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err("envelope") }
+}
+fn check(v: &Value, pos: &mut usize, depth: usize, budget: &mut usize) -> Result<()> {
+    if depth > 64 || *budget == 0 { return Err("depth or metadata budget"); }
+    *budget -= 1;
+    match v {
         Value::Object(m) => {
-            for x in m.values() {
-                check(x, pos, depth + 1)?
+            for key in m.keys() { *budget = budget.checked_sub(key.len()).ok_or("metadata budget")?; }
+            if v["type"] == "bytes" {
+                let d = &v["value"];
+                let n = d["length"].as_u64().ok_or("length")?;
+                if m.len() != 2 || !fields(d, &["offset", "length"])
+                    || d["offset"].as_u64() != Some(*pos as u64) || n > META as u64 {
+                    return Err("slice");
+                }
+                *pos = pos.checked_add(n as usize).filter(|n| *n <= CAP).ok_or("tail")?;
+            } else {
+                // serde_json/preserve_order can be unified by another consumer.
+                let mut keys: Vec<_> = m.keys().collect();
+                keys.sort_unstable();
+                for key in keys { check(&m[key], pos, depth + 1, budget)?; }
             }
         }
         Value::Array(a) => {
-            for x in a {
-                check(x, pos, depth + 1)?
-            }
+            if a.len() > *budget { return Err("metadata budget"); }
+            for x in a { check(x, pos, depth + 1, budget)?; }
         }
+        Value::String(s) => { *budget = budget.checked_sub(s.len()).ok_or("metadata budget")?; }
+        Value::Number(n) if n.is_f64() && !n.as_f64().is_some_and(f64::is_finite) => return Err("number"),
         _ => {}
     }
     Ok(())
 }
 /// The unary bytes contract consumes exactly one full tail.
 pub fn unary_bytes<'a>(v: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
-    if v["type"] != "bytes" {
-        return Err("bytes");
-    }
+    if v["type"] != "bytes" { return Err("bytes"); }
     slices(v, raw)?;
     Ok(raw)
 }
-
 fn slices(v: &Value, raw: &[u8]) -> Result<()> {
     let mut pos = 0;
-    check(v, &mut pos, 0)?;
-    if pos != raw.len() {
-        return Err("tail");
+    let mut budget = META;
+    check(v, &mut pos, 0, &mut budget)?;
+    if pos != raw.len() { return Err("tail"); }
+    Ok(())
+}
+// serde_json may represent an out-of-range integer token as f64. Preserve the
+// lexical integer domain before decoding; serde remains the JSON grammar owner.
+// Its special floating representation for the integer token -0 must not change
+// integer-only field acceptance relative to the Elixir and Python codecs.
+fn numbers(meta: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    let mut normalized = std::borrow::Cow::Borrowed(meta);
+    let mut i = 0;
+    while i < meta.len() {
+        if meta[i] == b'"' {
+            i += 1;
+            while i < meta.len() && meta[i] != b'"' {
+                if meta[i] == b'\\' { i += 1; }
+                i += 1;
+            }
+            i += 1;
+        } else if meta[i] == b'-' || meta[i].is_ascii_digit() {
+            let start = i;
+            while i < meta.len() && (meta[i].is_ascii_digit() || matches!(meta[i], b'-' | b'+' | b'.' | b'e' | b'E')) { i += 1; }
+            let token = std::str::from_utf8(&meta[start..i]).map_err(|_| "number")?;
+            if !token.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+                let valid = if token.starts_with('-') { token.parse::<i64>().is_ok() } else { token.parse::<u64>().is_ok() };
+                if !valid { return Err("integer range"); }
+                if token == "-0" { normalized.to_mut()[start] = b' '; }
+            }
+        } else { i += 1; }
+    }
+    Ok(normalized)
+}
+fn context(v: &Value, linked: bool, request: Option<&Value>) -> Result<()> {
+    if v["method"] != "hello" || v.get("body").is_none() { return Ok(()); }
+    let body = &v["body"];
+    let ttl = body.get(if v["kind"] == "request" { "session_ttl_ms" } else { "lease_ms" }).ok_or("ttl")?;
+    match body["session_lifetime"].as_str() {
+        Some("linked") if linked && ttl.is_null() => {}
+        Some("lease") if matches!(ttl.as_u64(), Some(300..=300000)) => {}
+        _ => return Err("lifetime"),
+    }
+    if let Some(req) = request {
+        if req["call_id"] != v["call_id"] || ["worker_id", "authority_epoch", "domain_epoch", "deployment_sha256", "release_id", "session_lifetime"]
+            .iter().any(|k| body.get(*k).is_none() || req["body"].get(*k).is_none() || body[*k] != req["body"][*k]) {
+            return Err("correlation");
+        }
     }
     Ok(())
 }
 pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> {
+    root(v)?;
+    context(v, true, None)?;
     slices(v, raw)?;
     let meta = serde_json::to_vec(v).map_err(|_| "metadata")?;
     let size = 4 + meta.len() + raw.len();
-    if size > CAP || meta.len() > META {
-        return Err("limit");
-    }
+    if !(5..=CAP).contains(&size) || meta.is_empty() || meta.len() > META { return Err("limit"); }
     let mut b = Vec::with_capacity(size + 4);
     b.extend((size as u32).to_be_bytes());
     b.extend((meta.len() as u32).to_be_bytes());
@@ -116,51 +294,16 @@ pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> {
     Ok(b)
 }
 pub fn decode<'a>(b: &'a [u8], linked: bool, request: Option<&Value>) -> Result<(Value, &'a [u8])> {
-    if !(8..=CAP + 4).contains(&b.len()) {
-        return Err("size");
-    }
+    if !(9..=CAP + 4).contains(&b.len()) { return Err("size"); }
     let size = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
     let n = u32::from_be_bytes(b[4..8].try_into().unwrap()) as usize;
-    if size + 4 != b.len() || n > META || 8 + n > b.len() {
-        return Err("length");
-    }
-    let Unique(v) = serde_json::from_slice(&b[8..8 + n]).map_err(|_| "metadata")?;
+    if !(5..=CAP).contains(&size) || size + 4 != b.len() || n == 0 || n > META || 8 + n > b.len() { return Err("length"); }
+    let metadata = numbers(&b[8..8+n])?;
+    let Unique(v) = serde_json::from_slice(metadata.as_ref()).map_err(|_| "metadata")?;
     let raw = &b[n + 8..];
     slices(&v, raw)?;
-    if !v.is_object() || (v.get("method").is_some() && v["protocol"] != 2) {
-        return Err("protocol");
-    }
-    if v["method"] == "hello" {
-        let body = &v["body"];
-        let ttl = body
-            .get(if v["kind"] == "request" {
-                "session_ttl_ms"
-            } else {
-                "lease_ms"
-            })
-            .ok_or("ttl")?;
-        match body["session_lifetime"].as_str() {
-            Some("linked") if linked && ttl.is_null() => {}
-            Some("lease") if matches!(ttl.as_u64(), Some(300..=300000)) => {}
-            _ => return Err("lifetime"),
-        }
-        if let Some(req) = request {
-            if req["call_id"] != v["call_id"]
-                || [
-                    "worker_id",
-                    "authority_epoch",
-                    "domain_epoch",
-                    "deployment_sha256",
-                    "release_id",
-                    "session_lifetime",
-                ]
-                .iter()
-                .any(|k| body[*k] != req["body"][*k])
-            {
-                return Err("correlation");
-            }
-        }
-    }
+    root(&v)?;
+    context(&v, linked, request)?;
     Ok((v, raw))
 }
 /// Renewal of an already negotiated lease. Linked sessions have no lease.
@@ -233,9 +376,24 @@ fn vectors() {
     }
 }
 
+/// Handler-local failures preserve foreign completion independently of framing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerError {
+    Foreign(String),
+    InvalidResult(String),
+    Protocol(&'static str),
+}
+impl From<&'static str> for HandlerError {
+    fn from(reason: &'static str) -> Self { Self::Protocol(reason) }
+}
+pub type HandlerResult<T> = std::result::Result<T, HandlerError>;
+
 pub trait Handler {
-    fn invoke(&mut self, request: &Value, raw: &[u8], budget_ms: u64) -> Result<(Value, Vec<u8>)>;
+    fn invoke(&mut self, request: &Value, raw: &[u8], budget_ms: u64) -> HandlerResult<(Value, Vec<u8>)>;
     fn commit(&mut self);
     fn abort(&mut self);
     fn close(&mut self);
 }
+
+#[cfg(test)]
+mod tests;
