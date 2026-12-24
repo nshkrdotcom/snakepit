@@ -1,6 +1,35 @@
 defmodule Snakepit.CustodyTest do
   use ExUnit.Case, async: true
   alias Snakepit.Custody
+  alias Snakepit.Core.Trace
+
+  test "serial custody context preserves IDs without leaking trace metadata" do
+    trace = %Trace{
+      trace_id: String.duplicate("ab", 16),
+      span_id: String.duplicate("cd", 8),
+      parent_span_id: String.duplicate("ef", 8),
+      metadata: %{"label" => "original"}
+    }
+
+    assert {:ok,
+            %{
+              trace_id: :binary.copy(<<0xAB>>, 16),
+              span_id: :binary.copy(<<0xCD>>, 8),
+              parent_span_id: :binary.copy(<<0xEF>>, 8)
+            }} == Custody.trace_context(trace)
+
+    assert {:ok, %{parent_span_id: nil}} = Custody.trace_context(%{trace | parent_span_id: nil})
+    assert {:ok, nil} = Custody.trace_context(nil)
+
+    for invalid <- [
+          %{trace | trace_id: "label"},
+          %{trace | trace_id: String.duplicate("0", 32)},
+          %{trace | span_id: String.upcase(trace.span_id)},
+          %{trace | parent_span_id: "invalid"}
+        ] do
+      assert {:error, %{code: :invalid_trace}} = Custody.trace_context(invalid)
+    end
+  end
 
   test "only exact authoritative START refusal can prove no acquisition" do
     operation = <<1::128>>

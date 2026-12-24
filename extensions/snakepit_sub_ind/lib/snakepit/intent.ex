@@ -93,8 +93,11 @@ defmodule Snakepit.Managed.Intent do
   defp initial(data) do
     with {:ok, record} when is_map(record) <- json(data),
          true <- Enum.sort(Map.keys(record)) == Enum.sort(@keys),
-         {:ok, _} <- anchor(record),
-         do: {:ok, record}
+         {:ok, _} <- anchor(record) do
+      {:ok, record}
+    else
+      _ -> {:error, :unverified_intent}
+    end
   end
 
   defp json(bytes) do

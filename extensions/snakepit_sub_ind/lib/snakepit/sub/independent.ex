@@ -129,7 +129,11 @@ defmodule Snakepit.Sub.Independent do
     do: failed(state, token, :custody_unavailable, :not_applied)
 
   defp submit(state, token, command, deadline, trace, purpose) do
-    case Binding.submit(state.channel, native(command), deadline, trace) do
+    result =
+      with {:ok, context} <- Custody.trace_context(trace),
+           do: Binding.submit(state.channel, native(command), deadline, context)
+
+    case result do
       {:ok, channel} ->
         next = %{
           state

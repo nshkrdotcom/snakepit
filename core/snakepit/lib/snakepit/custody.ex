@@ -4,7 +4,7 @@ defmodule Snakepit.Custody do
   effect identities. Acceptance is separate from completion and cleanup proof.
   Adapter state, native tickets and recovery records never enter guest policy.
   """
-  alias Snakepit.Core.Error
+  alias Snakepit.Core.{Error, Trace}
   @type token :: reference()
   @type deadline :: integer()
   @type state :: term()
@@ -63,6 +63,32 @@ defmodule Snakepit.Custody do
   @callback command(state(), token(), command(), deadline(), term()) :: transition()
   @callback message(state(), term()) :: :unmatched | transition()
   @callback terminate(state()) :: :ok
+
+  @doc false
+  def trace_context(nil), do: {:ok, nil}
+
+  def trace_context(%Trace{} = trace) do
+    with {:ok, trace_id} <- trace_id(trace.trace_id, 16),
+         {:ok, span_id} <- trace_id(trace.span_id, 8),
+         {:ok, parent} <- parent_span(trace.parent_span_id) do
+      {:ok, %{trace_id: trace_id, span_id: span_id, parent_span_id: parent}}
+    else
+      _ -> {:error, Error.new(:invalid_trace)}
+    end
+  end
+
+  def trace_context(_), do: {:error, Error.new(:invalid_trace)}
+
+  defp parent_span(nil), do: {:ok, nil}
+  defp parent_span(value), do: trace_id(value, 8)
+
+  defp trace_id(value, bytes) when is_binary(value) and byte_size(value) == bytes * 2 do
+    with {:ok, raw} <- Base.decode16(value, case: :lower),
+         true <- raw != :binary.copy(<<0>>, bytes),
+         do: {:ok, raw}
+  end
+
+  defp trace_id(_, _), do: :error
 
   @doc false
   def failure(error, effect, pending, identity) do
