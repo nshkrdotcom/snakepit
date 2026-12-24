@@ -38,7 +38,7 @@ The named behaviours earn different ports: `Core.Executor` accepts portable targ
 
 ## Pure core means deterministic ownership-free code
 
-Core semantic structs may contain immutable state. A reducer accepts old state and an explicit event, then returns new state. It does not own mutable state, call a clock, generate an ID, read an environment, launch Python, use ETS, or spawn a process. Time and identity originate in effect shells and enter pure decisions as data. `Snakepit.Inbox` is separate, explicitly impure OTP infrastructure in the Core package, shared by standalone Pool and Worker; it owns bounded ETS cells and aliases only when a caller installs it.
+Core semantic structs may contain immutable state. A reducer accepts old state and an explicit event, then returns new state. It does not own mutable state, call a clock, generate an ID, read an environment, launch Python, use ETS, or spawn a process. Time and identity originate in effect shells and enter pure decisions as data. The internal inbox is separate, explicitly impure OTP infrastructure in the Core package, shared by standalone Pool and Worker; it owns bounded ETS cells and aliases only when a caller installs it.
 
 `Attempt` distinguishes a call admitted but not sent from one possibly dispatched. It does not decide worker retirement. `Value` validates and encodes neutral values with explicit bounds and unambiguous tags. Python tuple/dictionary/object meaning stays in Bridge.
 
