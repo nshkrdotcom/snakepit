@@ -9,6 +9,11 @@ contract. The service endpoint below is a separate composition.
 
 A copied terminal receipt remains completed if a later read acknowledgment
 fails. A resource result remains staged until the original caller confirms it.
+The terminal receipt and caller-return signal are separate.
+A healthy serial call returns after its admission cell is released, including
+required acknowledgment and renewal. A later custody failure or the original
+caller deadline cannot replace a known receipt. A competing call can still be
+rejected as busy; there is no additional direct-call queue.
 Caller death during lease refresh removes that caller while maintenance retains
 the lane. Native renewal uses its original send instant, and a later observation
 or guest reply cannot extend that instant. Cleanup failure retains uncertainty;

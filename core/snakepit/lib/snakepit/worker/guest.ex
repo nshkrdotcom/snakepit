@@ -116,8 +116,17 @@ defmodule Snakepit.Worker.Guest do
 
         if posted do
           receive do
-            {^token, result} -> Publication.accept(result)
-            {:DOWN, ^token, _, _, _} -> Outcome.unknown(r, :endpoint_lost)
+            {^token, %Publication{} = publication} ->
+              case Publication.accept(publication) do
+                %Outcome{status: :completed} = result -> await_return(token, result, at)
+                failure -> failure
+              end
+
+            {^token, %Outcome{} = result} ->
+              await_return(token, result, at)
+
+            {:DOWN, ^token, _, _, _} ->
+              Outcome.unknown(r, :endpoint_lost)
           after
             max(0, at - now()) -> Outcome.unknown(r, :deadline)
           end
@@ -126,10 +135,36 @@ defmodule Snakepit.Worker.Guest do
         end
       after
         Process.demonitor(token, [:flush])
+
+        # At most one terminal receipt and one return signal may have arrived
+        # as the original deadline or publication call expired.
+        receive do
+          {^token, _} -> :ok
+        after
+          0 -> :ok
+        end
+
+        receive do
+          {:call_return, ^token} -> :ok
+        after
+          0 -> :ok
+        end
       end
     else
       false -> Outcome.rejected(r, :invalid_correlation)
       {:error, e} -> Outcome.rejected(r, e)
+    end
+  end
+
+  # Return a known result even if its ACK fails, the endpoint dies, or the
+  # original budget expires. In the healthy case do not return ahead of the
+  # caller's own admission cell becoming reusable.
+  defp await_return(token, result, deadline) do
+    receive do
+      {:call_return, ^token} -> result
+      {:DOWN, ^token, _, _, _} -> result
+    after
+      max(0, deadline - now()) -> result
     end
   end
 
@@ -459,6 +494,11 @@ defmodule Snakepit.Worker.Guest do
         send(token, {token, result})
         shell
       )
+
+  defp effect(shell, {:call_return, token}) do
+    send(token, {:call_return, token})
+    shell
+  end
 
   defp effect(shell, {:publication, token, owner, deadline, result, failure}) do
     publication = %Publication{

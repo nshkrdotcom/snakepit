@@ -26,20 +26,19 @@ defmodule Snakepit.Managed.Intent do
   end
 
   def load(path) do
-    result =
-      with {:ok, %{type: :regular, size: size}} when size in 1..@cap <- File.lstat(path),
-           {:ok, file} <- File.open(path, [:read, :binary, :raw]) do
-        try do
-          with {:ok, bytes} when byte_size(bytes) == size <- :file.read(file, @cap + 1),
-               {:ok, record} <- decode(bytes),
-               do: {:ok, record}
-        after
-          :file.close(file)
+    with {:ok, %{type: :regular, size: size}} when size in 1..@cap <- File.lstat(path),
+         {:ok, file} <- File.open(path, [:read, :binary, :raw]) do
+      try do
+        with {:ok, bytes} when byte_size(bytes) == size <- :file.read(file, @cap + 1),
+             {:ok, record} when is_map(record) and not is_struct(record) <- decode(bytes) do
+          {:ok, record}
+        else
+          _ -> {:error, :unverified_intent}
         end
+      after
+        :file.close(file)
       end
-
-    case result do
-      {:ok, _} = record -> record
+    else
       _ -> {:error, :unverified_intent}
     end
   end
@@ -82,8 +81,11 @@ defmodule Snakepit.Managed.Intent do
       [data, proof] ->
         with {:ok, record} <- initial(data),
              {:ok, scope} <- json(proof),
-             true <- scope == record["containment"] and scope in ["group", "strong"],
-             do: {:ok, Map.put(record, "confirmed", scope)}
+             true <- scope == record["containment"] and scope in ["group", "strong"] do
+          {:ok, Map.put(record, "confirmed", scope)}
+        else
+          _ -> {:error, :unverified_intent}
+        end
 
       _ ->
         {:error, :unverified_intent}

@@ -108,8 +108,8 @@ defmodule Snakepit.RetirementTest do
        ]}
     end
 
-    defp run(%{method: "invoke", ack_barrier: true} = state, token, {:ack, :stdout, _}) do
-      send(state.observer, {:ack_barrier, self(), token, state.revision})
+    defp run(%{method: "invoke", ack_barrier: true} = state, token, {:ack, :stdout, cursor}) do
+      send(state.observer, {:ack_barrier, self(), token, cursor, state.revision})
       {state, []}
     end
 
@@ -164,6 +164,10 @@ defmodule Snakepit.RetirementTest do
       body |> Map.delete("request") |> Map.put("outcome", outcome)
     end
 
+    def message(state, {:complete_ack, token, cursor}) do
+      {state, [{:result, token, :ack, %{channel: :stdout, cursor: cursor}}]}
+    end
+
     def message(state, {:fail_ack, token}) do
       next = %{state | revision: state.revision + 1}
 
@@ -182,7 +186,7 @@ defmodule Snakepit.RetirementTest do
     end
   end
 
-  test "actual shell settles copied reply once before failed ACK and retires newest custody" do
+  test "actual shell preserves terminal evidence and returns reusable capacity only after ACK" do
     ref = OperationRef.new("operation", "interface")
 
     definition = %Definition{
@@ -230,14 +234,30 @@ defmodule Snakepit.RetirementTest do
                     %Outcome{status: :completed, value: "copied", result_validity: :valid}},
                    1000
 
-    assert_receive {:ack_barrier, ^endpoint, ack_token, revision}
+    assert_receive {:ack_barrier, ^endpoint, ack_token, cursor, _}
+    assert :busy = Inbox.try_post(inbox, {:direct, token, request, 0})
+    refute_receive {:call_return, ^token}, 0
+    send(endpoint, {:complete_ack, ack_token, cursor})
+    assert_receive {:call_return, ^token}, 1000
+    refute_receive {^token, _}, 0
+    :erlang.unalias(token)
+
+    caller = Task.async(fn ->
+      first = Guest.invoke(target, %{request | request_id: String.duplicate("7", 32), attempt_id: String.duplicate("7", 32)}, options)
+      second = Guest.invoke(target, %{request | request_id: String.duplicate("8", 32), attempt_id: String.duplicate("8", 32)}, options)
+      {first, second}
+    end)
+
+    assert_receive {:ack_barrier, ^endpoint, ack_token, cursor, _}, 1000
+    send(endpoint, {:complete_ack, ack_token, cursor})
+    assert_receive {:ack_barrier, ^endpoint, ack_token, _, revision}, 1000
     monitor = Process.monitor(endpoint)
     send(endpoint, {:fail_ack, ack_token})
+    assert {%Outcome{status: :completed, value: "copied"},
+            %Outcome{status: :completed, value: "copied"}} = Task.await(caller, 1000)
     assert_receive {:terminated, final_revision, ^original}, 1000
     assert final_revision > revision
     assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}, 1000
-    refute_receive {^token, _}, 0
-    :erlang.unalias(token)
   end
 
   test "terminal data with EOF preserves copied receipt and retires the closed guest" do

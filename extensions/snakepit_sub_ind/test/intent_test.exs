@@ -61,6 +61,7 @@ defmodule Snakepit.Managed.IntentTest do
     valid = JSON.encode!(record())
 
     for bytes <- [
+          "",
           "null",
           "[]",
           "{}",

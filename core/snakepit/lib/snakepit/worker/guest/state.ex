@@ -32,6 +32,7 @@ defmodule Snakepit.Worker.Guest.State do
       lane: false,
       active: nil,
       refreshing: nil,
+      returning: nil,
       reservation: nil,
       scope: nil,
       owner: nil,
@@ -154,7 +155,7 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(%{stop: nil, phase: phase} = s, {:stop, from}) when phase != :closed do
     s = %{s | stop: from}
 
-    if s.phase == :ready and is_nil(s.active) and is_nil(s.refreshing) and is_nil(s.packet) do
+    if s.phase == :ready and ready_io?(s) and is_nil(s.reservation) do
       s = close_deadline(%{s | phase: :closing})
       packet(s, "close", s.session)
     else
@@ -310,13 +311,17 @@ defmodule Snakepit.Worker.Guest.State do
           operation: nil
         }
 
-        case if(s.packet, do: :refresh, else: Authority.grant(s.now, deadline, s.lease)) do
+        maintenance =
+          s.lease != nil and
+            (s.packet != nil or s.lease.pending or MapSet.member?(s.reading, :stdout))
+
+        case if(maintenance, do: :refresh, else: Authority.grant(s.now, deadline, s.lease)) do
           :ok ->
             prepare(%{s | active: caller}, request, owner)
 
           :refresh ->
             next = %{s | refreshing: caller}
-            if s.lease.pending, do: next, else: renew_native(next)
+            if maintenance, do: next, else: renew_native(next)
 
           {:error, error} ->
             finish_call(%{s | active: caller}, Outcome.rejected(request, error))
@@ -501,7 +506,7 @@ defmodule Snakepit.Worker.Guest.State do
          {:confirm, token, owner, from, alive}
        ) do
     if Authority.confirm?(s.now, s.active.deadline, live?(s), alive) and s.phase == :ready,
-      do: complete(s) |> emit({:reply, from, :ok}),
+      do: complete(%{s | returning: token}) |> emit({:reply, from, :ok}),
       else: retire(s, :resource_delivery_unknown) |> emit({:reply, from, :expired})
   end
 
@@ -518,8 +523,11 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(%{refreshing: %{timer: token} = caller} = s, {:timer, token}),
     do:
       clear_refresh(s)
-      |> emit({:deliver, caller.token, Outcome.rejected(caller.request, :deadline_exceeded)})
+      |> deliver(caller.token, Outcome.rejected(caller.request, :deadline_exceeded))
       |> maybe_release()
+
+  defp event(%{active: %{timer: token, stage: :publication}} = s, {:timer, token}),
+    do: retire(s, :resource_delivery_unknown)
 
   defp event(%{active: %{timer: token} = caller} = s, {:timer, token}) do
     outcome =
@@ -527,8 +535,7 @@ defmodule Snakepit.Worker.Guest.State do
         do: Outcome.unknown(caller.request, :deadline),
         else: Outcome.rejected(caller.request, :not_dispatched)
 
-    s = finish_call(s, outcome)
-    if caller.dispatched, do: retire(s, :deadline), else: s
+    finish_call(s, outcome, if(caller.dispatched, do: :deadline))
   end
 
   defp event(%{reservation: %{timer: token, grant: grant}} = s, {:timer, token})
@@ -555,11 +562,21 @@ defmodule Snakepit.Worker.Guest.State do
          %{phase: :ready, refreshing: %{token: token} = caller} = s,
          {:refreshed, token, alive}
        ) do
-    if alive and caller.deadline > s.now do
-      next = clear_refresh(s)
-      event(next, {:offer, caller.owner, caller.token, caller.request, caller.deadline, true})
-    else
-      clear_refresh(s) |> maybe_release()
+    cond do
+      not alive ->
+        clear_refresh(s) |> maybe_release()
+
+      caller.deadline <= s.now ->
+        clear_refresh(s)
+        |> deliver(caller.token, Outcome.rejected(caller.request, :deadline_exceeded))
+        |> maybe_release()
+
+      io_settled?(s) ->
+        next = clear_refresh(s)
+        event(next, {:offer, caller.owner, caller.token, caller.request, caller.deadline, true})
+
+      true ->
+        s
     end
   end
 
@@ -927,11 +944,7 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp terminal(%{packet: %{"method" => "renew", "body" => request}} = s, body) do
     if live?(s) and body == Map.put(request, "lease_ms", s.profile.ttl) do
-      next = arm(%{s | packet: nil}, s.lease.sent_at)
-
-      if next.refreshing,
-        do: emit(next, {:refresh, next.refreshing.token, next.refreshing.owner}),
-        else: maybe_release(next)
+      arm(%{s | packet: nil}, s.lease.sent_at) |> maybe_release()
     else
       fail(s, :invalid_renewal)
     end
@@ -997,8 +1010,7 @@ defmodule Snakepit.Worker.Guest.State do
 
     cond do
       s.now >= active.deadline or not live?(s) or s.phase != :ready ->
-        next = finish_call(next, outcome)
-        retire(%{next | last_outcome: receipt}, :late_terminal)
+        finish_call(next, outcome, :late_terminal) |> Map.put(:last_outcome, receipt)
 
       MapSet.member?(s.eof, :stdout) ->
         delivery =
@@ -1006,8 +1018,7 @@ defmodule Snakepit.Worker.Guest.State do
             do: Outcome.unknown(active.request, :resource_delivery_unknown),
             else: outcome
 
-        next = finish_call(next, delivery)
-        retire(%{next | last_outcome: receipt}, :guest_eof)
+        finish_call(next, delivery, :guest_eof) |> Map.put(:last_outcome, receipt)
 
       true ->
         case publish(next, active.owner, active.operation, outcome) do
@@ -1021,11 +1032,8 @@ defmodule Snakepit.Worker.Guest.State do
                  Outcome.unknown(active.request, :resource_delivery_unknown)}
               )
             else
-              next = finish_call(next, outcome)
-
-              if outcome.resource_safety == :quarantine,
-                do: retire(next, :invalid_foreign_result),
-                else: next
+              reason = if outcome.resource_safety == :quarantine, do: :invalid_foreign_result
+              finish_call(next, outcome, reason)
             end
 
           :error ->
@@ -1266,34 +1274,51 @@ defmodule Snakepit.Worker.Guest.State do
     %{next | refreshing: nil}
   end
 
-  defp finish_call(%{active: nil} = s, _), do: s
+  defp finish_call(s, outcome, retirement \\ nil)
+  defp finish_call(%{active: nil} = s, _, _), do: s
 
-  defp finish_call(s, outcome) do
+  defp finish_call(s, outcome, retirement) do
     caller = s.active
     next = %{clear_active(s) | packet: nil, output: "", last_outcome: outcome}
-    next = emit(next, {:deliver, caller.token, outcome})
-    complete(next)
+    next = deliver(next, caller.token, outcome)
+    if retirement, do: retire(next, retirement), else: complete(next)
   end
+
+  defp deliver(s, token, outcome),
+    do: emit(%{s | returning: token}, {:deliver, token, outcome})
+
+  defp return_to_caller(%{returning: nil} = s), do: s
+
+  defp return_to_caller(s),
+    do: emit(%{s | returning: nil}, {:call_return, s.returning})
 
   defp complete(s) do
     next = %{clear_active(s) | packet: nil, output: ""}
     if next.lease && next.lease.due, do: renew_guest(next), else: maybe_release(next)
   end
 
-  defp ready_io?(s),
+  defp io_settled?(s),
     do:
-      s.packet == nil and s.active == nil and s.refreshing == nil and
-        MapSet.size(s.reading) == 0 and is_nil(s.carrier) and
-        (is_nil(s.lease) or not s.lease.pending)
+      s.packet == nil and s.active == nil and MapSet.size(s.reading) == 0 and
+        is_nil(s.carrier) and (is_nil(s.lease) or not s.lease.pending)
+
+  defp ready_io?(s), do: io_settled?(s) and is_nil(s.refreshing)
 
   defp maybe_release(s) do
     cond do
-      s.phase == :ready and ready_io?(s) and MapSet.member?(s.eof, :stdout) ->
+      s.phase != :ready ->
+        return_to_caller(s)
+
+      io_settled?(s) and MapSet.member?(s.eof, :stdout) ->
         retire(s, :guest_eof)
 
-      s.phase == :ready and ready_io?(s) ->
-        next = Enum.reduce(s.waiting, s, &emit(&2, {:reply, &1, :ok}))
-        release_lane(%{next | waiting: []}, :resolved)
+      io_settled?(s) and s.refreshing != nil ->
+        emit(s, {:refresh, s.refreshing.token, s.refreshing.owner})
+
+      ready_io?(s) and not match?(%{grant: grant} when is_reference(grant), s.reservation) ->
+        next = release_lane(s, :resolved)
+        next = Enum.reduce(s.waiting, next, &emit(&2, {:reply, &1, :ok}))
+        %{next | waiting: []}
 
       true ->
         s
@@ -1301,24 +1326,20 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp release_lane(s, disposition) do
+    next = if s.reservation, do: s |> ungrant() |> unwatch(s.reservation.caller_monitor), else: s
     next =
-      if s.reservation do
-        next = s |> ungrant() |> unwatch(s.reservation.caller_monitor)
+      if next.lane and next.phase == :ready and disposition in [:resolved, :rejected],
+        do: emit(next, :release_lane),
+        else: next
 
-        if disposition == :unresolved,
-          do: next,
-          else:
-            emit(
-              next,
-              {:send, s.reservation.pool,
-               {:disposition, s.reservation.ticket, :self, disposition}}
-            )
+    next =
+      if s.reservation != nil and disposition != :unresolved do
+        emit(next, {:send, s.reservation.pool, {:disposition, s.reservation.ticket, :self, disposition}})
       else
-        s
+        next
       end
 
-    next = if next.lane, do: emit(next, :release_lane), else: next
-    %{next | reservation: nil, lane: false}
+    return_to_caller(%{next | reservation: nil, lane: false})
   end
 
   defp ungrant(%{reservation: %{grant: nil}} = s), do: s
@@ -1336,7 +1357,7 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp reject(s, token, request, reason),
-    do: emit(s, {:deliver, token, Outcome.rejected(request, reason)}) |> maybe_release()
+    do: deliver(s, token, Outcome.rejected(request, reason)) |> maybe_release()
 
   defp settle_waiters(s, reason) do
     error = if is_struct(reason, Error), do: reason, else: Error.new(reason)
@@ -1348,7 +1369,8 @@ defmodule Snakepit.Worker.Guest.State do
         caller = next.refreshing
 
         clear_refresh(next)
-        |> emit({:deliver, caller.token, Outcome.rejected(caller.request, error)})
+        |> deliver(caller.token, Outcome.rejected(caller.request, error))
+        |> return_to_caller()
       else
         next
       end
@@ -1365,7 +1387,7 @@ defmodule Snakepit.Worker.Guest.State do
 
       if caller.stage == :publication,
         do: cleared,
-        else: emit(cleared, {:deliver, caller.token, outcome})
+        else: deliver(cleared, caller.token, outcome) |> return_to_caller()
     else
       next
     end
@@ -1380,10 +1402,16 @@ defmodule Snakepit.Worker.Guest.State do
   defp cleanup_at(%{cleanup_timer: {_, deadline}}), do: deadline
   defp cleanup_at(s), do: s.now + 8000
   defp retire(%{phase: :closed} = s, _), do: s
-  defp retire(%{phase: :closing} = s, reason), do: settle_waiters(s, reason)
+  defp retire(%{phase: :closing} = s, reason),
+    do: settle_waiters(s, reason) |> return_to_caller()
 
   defp retire(s, reason) do
-    next = settle_waiters(s, reason) |> cancel(s.startup_timer) |> close_deadline()
+    next =
+      s
+      |> settle_waiters(reason)
+      |> return_to_caller()
+      |> cancel(s.startup_timer)
+      |> close_deadline()
 
     next =
       if next.lease,

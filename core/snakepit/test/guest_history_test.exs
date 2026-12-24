@@ -243,6 +243,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     assert s.lease.due
     {s, effects} = step(s, {:confirm, caller.token, caller.owner, {self(), make_ref()}, true}, 2)
     refute :release_lane in effects
+    refute {:call_return, caller.token} in effects
     assert s.packet["method"] == "renew"
 
     reply =
@@ -280,14 +281,22 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
 
     assert s.lease.seq == 2
     refute :release_lane in effects
+    refute {:call_return, caller.token} in effects
     {ack, _} = Enum.find(s.pending, fn {_, p} -> match?({:ack, :stdout, _}, p.command) end)
 
     {s, effects} =
       step(s, {:custody, {:result, ack, :ack, %{channel: :stdout, cursor: byte_size(bytes)}}}, 4)
 
     assert s.reservation == nil
-    assert {:send, self(), {:disposition, ticket, :self, :resolved}} in effects
-    assert :release_lane in effects
+    assert Enum.filter(effects, fn effect ->
+             effect == :release_lane or
+               match?({:send, _, {:disposition, _, _, _}}, effect) or
+               match?({:call_return, _}, effect)
+           end) == [
+             :release_lane,
+             {:send, self(), {:disposition, ticket, :self, :resolved}},
+             {:call_return, caller.token}
+           ]
   end
 
   test "custody loss cannot masquerade as confirmed Pool retirement" do

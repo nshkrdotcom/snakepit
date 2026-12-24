@@ -244,6 +244,30 @@ defmodule Snakepit.Worker.Guest.StateTest do
     assert Enum.count(effects, &match?({:deliver, _, _}, &1)) == 1
     {_, stale_effects} = step(next, {:timer, wake}, 11)
     refute Enum.any?(stale_effects, &match?({:carrier_send, _, _, _}, &1))
+
+    # The same deadline after dispatch must not advertise a reusable member.
+    ticket = make_ref()
+    dispatched = %{
+      state
+      | active: %{active | dispatched: true},
+        carrier: nil,
+        pending: %{},
+        reservation: %{
+          pool: self(),
+          ticket: ticket,
+          grant: nil,
+          caller_monitor: nil,
+          watch: nil,
+          timer: nil
+        }
+    }
+
+    {retiring, effects} = step(dispatched, {:timer, timer}, 10)
+    assert retiring.phase == :closing and retiring.reservation.ticket == ticket
+    assert {:call_return, active.token} in effects
+    assert Enum.any?(effects, &match?({:deliver, _, %{status: :unknown}}, &1))
+    refute :release_lane in effects
+    refute Enum.any?(effects, &match?({:send, _, {:disposition, _, _, :resolved}}, &1))
   end
 
   test "busy local packet retries exact bytes under its original deadline" do
