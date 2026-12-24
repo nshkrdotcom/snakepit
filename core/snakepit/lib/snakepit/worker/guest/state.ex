@@ -187,6 +187,7 @@ defmodule Snakepit.Worker.Guest.State do
           %{started_at: at} when is_integer(at) -> at
           _ -> nil
         end
+
       s = forget_token(%{s | facts: facts, acquired: true, lease_start: started}, token)
       if s.phase == :closing, do: cleanup(s), else: issue(s, :monitor, s.startup_deadline)
     else

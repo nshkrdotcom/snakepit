@@ -113,19 +113,22 @@ defmodule Snakepit.PoolTest do
 
     # Submit a live owner's already-expired offer at the production admission
     # boundary, without depending on scheduler latency or a real-time delay.
-    task = Task.async(fn ->
-      ref = :erlang.monitor(:process, pool, [{:alias, :demonitor}])
-      offer = {nil, Request.checkout_key(request("expired")), System.monotonic_time(:millisecond) - 1}
+    task =
+      Task.async(fn ->
+        ref = :erlang.monitor(:process, pool, [{:alias, :demonitor}])
 
-      try do
-        assert Snakepit.Inbox.post(inbox, {ref, {make_ref(), offer}})
-        send(owner, :posted)
-        assert_receive {[:alias | ^ref], answer}, 5000
-        answer
-      after
-        Process.demonitor(ref, [:flush])
-      end
-    end)
+        offer =
+          {nil, Request.checkout_key(request("expired")), System.monotonic_time(:millisecond) - 1}
+
+        try do
+          assert Snakepit.Inbox.post(inbox, {ref, {make_ref(), offer}})
+          send(owner, :posted)
+          assert_receive {[:alias | ^ref], answer}, 5000
+          answer
+        after
+          Process.demonitor(ref, [:flush])
+        end
+      end)
 
     try do
       assert_receive :posted, 5000
