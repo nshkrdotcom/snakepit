@@ -182,7 +182,11 @@ defmodule Snakepit.Worker.Guest.State do
     if token == s.acquire and pending?(s, token) and same_custody?(s, facts) and
          facts[:freshness] == :authoritative and
          facts[:containment_actual] == s.profile.containment do
-      started = get_in(facts, [:lease, :started_at])
+      started =
+        case facts[:lease] do
+          %{started_at: at} when is_integer(at) -> at
+          _ -> nil
+        end
       s = forget_token(%{s | facts: facts, acquired: true, lease_start: started}, token)
       if s.phase == :closing, do: cleanup(s), else: issue(s, :monitor, s.startup_deadline)
     else

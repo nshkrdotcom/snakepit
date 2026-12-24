@@ -1,6 +1,7 @@
 defmodule Snakepit.FixedPoolTest do
   use ExUnit.Case, async: true
   alias Snakepit.{Inbox, Pool}
+  alias Snakepit.Pool.TestSignals
   alias Snakepit.Core.{Eligibility, Operation, OperationRef, Outcome, Request, Target, Trace}
 
   defmodule Executor do
@@ -108,43 +109,13 @@ defmodule Snakepit.FixedPoolTest do
     }
   end
 
-  defp wait_queue(_, _, 0), do: flunk("bounded queue never reached expected state")
-
-  defp wait_queue(pool, expected, attempts) do
-    case Pool.status(pool) do
-      %{queued: ^expected} ->
-        :ok
-
-      _ ->
-        receive do
-        after
-          1 -> wait_queue(pool, expected, attempts - 1)
-        end
-    end
-  end
-
-  defp wait_debt(_, 0), do: flunk("member death was not recorded")
-
-  defp wait_debt(pool, attempts) do
-    case Pool.status(pool) do
-      %{unresolved: 1} ->
-        :sys.get_state(pool)
-
-      _ ->
-        receive do
-        after
-          1 -> wait_debt(pool, attempts - 1)
-        end
-    end
-  end
-
   test "busy fixed endpoint queues under original deadline and eventually progresses" do
     member = member("busy")
     assert Inbox.post(member.inbox, :hold)
     assert_receive {:held, _}
     pool = start_supervised!({Pool, members: [member], max_queue: 1})
     caller = Task.async(fn -> Pool.invoke(pool, request()) end)
-    wait_queue(pool, 1, 1000)
+    TestSignals.await(pool, &(length(&1.model.queue) == 1))
     refute_receive {:claimed, _, _}, 0
     :ok = GenServer.call(member.pid, :release)
     assert %Outcome{status: :completed, value: "value"} = Task.await(caller)
@@ -178,7 +149,7 @@ defmodule Snakepit.FixedPoolTest do
     caller = Task.async(fn -> Pool.invoke(pool, request()) end)
     assert_receive {:claimed, endpoint, ticket}
     stop_supervised!("lost")
-    state = wait_debt(pool, 1000)
+    state = TestSignals.await(pool, &(map_size(&1.debt) == 1))
 
     assert %{
              ticket: ^ticket,

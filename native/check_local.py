@@ -121,13 +121,28 @@ def frame(size):
 
 
 def assert_peer_closed(peer):
-    try:
-        assert peer.read(1) == b""
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    except OSError as error:
-        if os.name != "nt" or getattr(error, "winerror", None) not in (109, 232, 233):
-            raise
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        read = kernel.ReadFile
+        read.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                         ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        read.restype = wintypes.BOOL
+        count = wintypes.DWORD()
+        byte = ctypes.create_string_buffer(1)
+        if read(msvcrt.get_osfhandle(peer.fileno()), byte, 1, ctypes.byref(count), None):
+            assert count.value == 0, "unexpected trailing data"
+        else:
+            error = ctypes.get_last_error()
+            if error not in (109, 232, 233):  # broken, closing, disconnected pipe
+                raise ctypes.WinError(error)
+    else:
+        try:
+            assert peer.read(1) == b""
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def descriptor_count():

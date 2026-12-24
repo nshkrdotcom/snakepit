@@ -1,6 +1,7 @@
 defmodule Snakepit.PoolTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Operation, Outcome, Request, Target, Trace}
+  alias Snakepit.Pool.TestSignals
 
   defmodule Executor do
     @behaviour Snakepit.Core.Executor
@@ -97,23 +98,43 @@ defmodule Snakepit.PoolTest do
     first = Task.async(fn -> Snakepit.Pool.invoke(pool, request("first")) end)
     assert_receive {:executing, runner, _, _}
     queued = spawn(fn -> Snakepit.Pool.invoke(pool, request("queued")) end)
-    # A synchronization call after the submit is not a cross-sender ordering guarantee;
-    # poll only a bounded observable state, never a sleep assumed to establish readiness.
-    await_queue(pool, 1, 100)
+    TestSignals.await(pool, &(length(&1.model.queue) == 1))
     Process.exit(queued, :kill)
-    await_queue(pool, 0, 100)
+    TestSignals.await(pool, &(&1.model.queue == []))
     send(runner, :complete)
     assert %Outcome{status: :completed} = Task.await(first)
   end
 
   test "mailbox residence consumes the caller budget before dispatch" do
     pool = start_pool(max_queue: 0)
+    inbox = :sys.get_state(pool).offers
     :ok = :sys.suspend(pool)
-    task = Task.async(fn -> Snakepit.Pool.invoke(pool, request("expired", 50)) end)
-    await_mailbox(pool, 100)
-    assert %Outcome{error: %{code: :queue_full}} = Snakepit.Pool.invoke(pool, request("extra"))
-    assert %Outcome{status: :rejected, error: %{code: :deadline}} = Task.await(task)
-    :ok = :sys.resume(pool)
+    owner = self()
+
+    # Submit a live owner's already-expired offer at the production admission
+    # boundary, without depending on scheduler latency or a real-time delay.
+    task = Task.async(fn ->
+      ref = :erlang.monitor(:process, pool, [{:alias, :demonitor}])
+      offer = {nil, Request.checkout_key(request("expired")), System.monotonic_time(:millisecond) - 1}
+
+      try do
+        assert Snakepit.Inbox.post(inbox, {ref, {make_ref(), offer}})
+        send(owner, :posted)
+        assert_receive {[:alias | ^ref], answer}, 5000
+        answer
+      after
+        Process.demonitor(ref, [:flush])
+      end
+    end)
+
+    try do
+      assert_receive :posted, 5000
+      assert %Outcome{error: %{code: :queue_full}} = Snakepit.Pool.invoke(pool, request("extra"))
+    after
+      :ok = :sys.resume(pool)
+    end
+
+    assert {:error, :deadline} = Task.await(task)
     assert %{active: 0, queued: 0} = Snakepit.Pool.status(pool)
     refute_receive {:executing, _, _, %{request_id: "expired"}}, 0
   end
@@ -128,35 +149,5 @@ defmodule Snakepit.PoolTest do
 
     assert {:error, %{code: :scope_open_unknown}} =
              Snakepit.Pool.open_scope(pool, "outcome-instead-of-scope")
-  end
-
-  defp await_mailbox(_, 0), do: flunk("call never reached suspended pool")
-
-  defp await_mailbox(pool, attempts) do
-    case Process.info(pool, :message_queue_len) do
-      {:message_queue_len, size} when size > 0 ->
-        :ok
-
-      _ ->
-        receive do
-        after
-          1 -> await_mailbox(pool, attempts - 1)
-        end
-    end
-  end
-
-  defp await_queue(_, _, 0), do: flunk("queue state did not converge")
-
-  defp await_queue(pool, expected, attempts) do
-    case Snakepit.Pool.status(pool) do
-      %{queued: ^expected} ->
-        :ok
-
-      _ ->
-        receive do
-        after
-          1 -> await_queue(pool, expected, attempts - 1)
-        end
-    end
   end
 end

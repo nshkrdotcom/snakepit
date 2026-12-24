@@ -3,7 +3,7 @@ defmodule Snakepit.Sub.Independent do
   Asynchronous Independent custody. Persist exact intent before prepare.
   Reconciliation grants cleanup authority only, never a new execution context.
   """
-  alias SubInd.Contract.{Handle, RecoveryAnchor}
+  alias SubInd.Contract.RecoveryAnchor
   @behaviour Snakepit.Custody
   alias Snakepit.Custody
   alias SubCore.Channel, as: Binding

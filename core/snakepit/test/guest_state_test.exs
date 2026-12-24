@@ -126,7 +126,8 @@ defmodule Snakepit.Worker.Guest.StateTest do
     facts = %{
       identity: %{id: starting.sid},
       freshness: :authoritative,
-      containment_actual: :group
+      containment_actual: :group,
+      lease: :not_applicable
     }
 
     {next, effects} = step(closing, {:custody, {:acquired, acquire, facts}})
