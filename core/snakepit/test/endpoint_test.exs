@@ -56,6 +56,11 @@ defmodule Snakepit.Worker.EndpointTest do
     )
   end
 
+  defp refute_dispatch(endpoint) do
+    assert %{active: nil, publication: nil} = :sys.get_state(endpoint)
+    refute_received {:dispatched, _, _}
+  end
+
   test "a suspended endpoint accepts a single wake and discards expired work" do
     pid = endpoint("paused")
     :ok = :sys.suspend(pid)
@@ -117,11 +122,13 @@ defmodule Snakepit.Worker.EndpointTest do
     endpoint = endpoint("attached")
     task = Task.async(fn -> Endpoint.invoke(endpoint, request("uncertain")) end)
     assert_receive {:dispatched, binding_task, _}
+    monitor = Process.monitor(binding_task)
     send(binding_task, {:fail, :possibly_dispatched})
     assert %Outcome{status: :unknown} = Task.await(task)
+    assert_receive {:DOWN, ^monitor, :process, ^binding_task, _}, 5_000
     assert Endpoint.status(endpoint).eligibility == :quarantined
     assert %Outcome{status: :rejected} = Endpoint.invoke(endpoint, request("later"))
-    refute_receive {:dispatched, _, _}
+    refute_dispatch(endpoint)
   end
 
   test "proven predispatch connection failure rejects and allows a later call" do
@@ -208,8 +215,10 @@ defmodule Snakepit.Worker.EndpointTest do
     owner = self()
     opening = Task.async(fn -> Endpoint.open_scope(endpoint, "handle-owner", caller: owner) end)
     assert_receive {:dispatched, opening_task, _}
+    monitor = Process.monitor(opening_task)
     send(opening_task, {:complete, nil})
     assert {:ok, scope} = Publication.accept(Task.await(opening))
+    assert_receive {:DOWN, ^monitor, :process, ^opening_task, _}, 5_000
 
     handle = %Handle{
       authority_id: scope.authority_id,
@@ -238,7 +247,7 @@ defmodule Snakepit.Worker.EndpointTest do
     assert %Outcome{status: :rejected, error: %Error{code: :stale_handle}} =
              Endpoint.invoke(endpoint, invocation)
 
-    refute_receive {:dispatched, _, _}
+    refute_dispatch(endpoint)
   end
 
   test "owner loss revokes scopes and runs bounded cleanup without a pool" do
@@ -282,11 +291,13 @@ defmodule Snakepit.Worker.EndpointTest do
     endpoint = endpoint("reconnect")
     task = Task.async(fn -> Endpoint.invoke(endpoint, request("lost")) end)
     assert_receive {:dispatched, binding_task, _}
+    monitor = Process.monitor(binding_task)
     send(binding_task, {:fail, :possibly_dispatched})
     assert %Outcome{status: :unknown} = Task.await(task)
+    assert_receive {:DOWN, ^monitor, :process, ^binding_task, _}, 5_000
     assert {:error, %Error{code: :quiescence_unproven}} = Endpoint.reconnect(endpoint)
     assert Endpoint.status(endpoint).eligibility == :quarantined
-    refute_receive {:dispatched, _, _}
+    refute_dispatch(endpoint)
   end
 
   test "invalid budget is a predispatch rejection and does not crash authority" do
@@ -314,7 +325,7 @@ defmodule Snakepit.Worker.EndpointTest do
              Endpoint.invoke(endpoint, request)
 
     assert Endpoint.status(endpoint).scope_count == 0
-    refute_receive {:dispatched, _, _}
+    refute_dispatch(endpoint)
   end
 
   test "resource and timer limits must be positive integers" do
