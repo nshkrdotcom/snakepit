@@ -9,3 +9,6 @@ requires-python = ">=3.13"
 
 [project.optional-dependencies]
 grpc = ["grpcio==1.85.4", "protobuf==7.36.2"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
