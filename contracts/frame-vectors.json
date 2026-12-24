@@ -1,5 +1,5 @@
 {
-  "description": "Serial guest frame conformance: exact typed roots and envelopes, bounded UTF-8 metadata, contiguous raw sections, and contextual lease evidence.",
+  "description": "Serial guest frame conformance: exact typed roots and envelopes, bounded UTF-8 metadata, contiguous raw sections, and contextual lease evidence. Invalid Unicode metadata is represented only by frame_hex, with null metadata in the corpus envelope.",
   "frame_cap": 8388608,
   "metadata_cap": 1048576,
   "vectors": [
@@ -666,25 +666,14 @@
       "schema": "pit-core.schema.json#/$defs/Value",
       "frame_hex": "00000026000000227b2274797065223a22737472696e67222c2276616c7565223a225c7564383030227d",
       "expected": "reject",
-      "metadata": {
-        "type": "string",
-        "value": "\ud800"
-      }
+      "metadata": null
     },
     {
       "name": "lone_surrogate_key",
       "schema": "pit-guest.schema.json",
       "frame_hex": "00000076000000727b2270726f746f636f6c223a322c226b696e64223a2272657175657374222c226d6574686f64223a22696e766f6b65222c2263616c6c5f6964223a223131313131313131313131313131313131313131313131313131313131313131222c22626f6479223a7b225c7564383030223a317d7d",
       "expected": "reject",
-      "metadata": {
-        "protocol": 2,
-        "kind": "request",
-        "method": "invoke",
-        "call_id": "11111111111111111111111111111111",
-        "body": {
-          "\ud800": 1
-        }
-      }
+      "metadata": null
     },
     {
       "name": "extension_nested_bytes",

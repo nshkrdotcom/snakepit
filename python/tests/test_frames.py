@@ -5,6 +5,13 @@ from snakepit_guest import decode, encode
 
 
 class Frames(unittest.TestCase):
+    def test_corpus_envelope_is_unicode_scalar_json(self):
+        corpus = json.loads(
+            (Path(__file__).parents[2] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
+        )
+        # Invalid wire JSON belongs in frame_hex, not the enclosing document.
+        json.dumps(corpus, ensure_ascii=False).encode("utf-8")
+
     def test_contract(self):
         from snakepit_guest.lease import Lease, LeaseError
 

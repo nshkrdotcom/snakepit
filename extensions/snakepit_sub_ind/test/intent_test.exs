@@ -3,6 +3,11 @@ defmodule Snakepit.Managed.IntentTest do
   alias Snakepit.Managed.Intent
   alias SubInd.Contract.{Handle, RecoveryAnchor}
 
+  setup %{tmp_dir: dir} do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    :ok
+  end
+
   defp record do
     bytes = "exact original START bytes"
     digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)

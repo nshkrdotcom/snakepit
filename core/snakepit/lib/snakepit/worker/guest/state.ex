@@ -33,7 +33,7 @@ defmodule Snakepit.Worker.Guest.State do
   end
   defp unwatch(s, nil), do: s
   defp unwatch(s, token), do: emit(s, {:demonitor, token})
-  defp command(s, command, deadline \\ nil) do
+  defp command(s, command, deadline) do
     {token, s} = fresh(s)
     deadline = deadline || s.now + 5000
     trace = if s.active, do: s.active.request.trace, else: nil
@@ -364,7 +364,7 @@ defmodule Snakepit.Worker.Guest.State do
       receipt[:accepted_bytes] == count and count > 0
     cond do
       valid and receipt[:state] == :written and receipt[:written_bytes] == count ->
-        <<_::binary-size(count), rest::binary>> = s.output
+        <<_::binary-size(^count), rest::binary>> = s.output
         write(%{s | output: rest, offset: offset + count})
       valid and receipt[:state] == :accepted -> issue(s, {:await_write, id}, packet_deadline(s))
       true -> fail(s, :write_unconfirmed)
@@ -624,15 +624,14 @@ defmodule Snakepit.Worker.Guest.State do
           (not pending.accepted and (pending.command == :carrier or match?({:write, _, _, _}, pending.command))),
         do: forget_token(acc, token), else: acc
     end)
-    next = if next.carrier and not pending_accepted?(next, next.carrier.token) do
-      %{cancel(next, next.carrier.wake) | carrier: nil}
-    else
-      next
+    next = case next.carrier do
+      %{token: token, wake: wake} ->
+        if pending_accepted?(next, token), do: next, else: %{cancel(next, wake) | carrier: nil}
+      nil -> next
     end
     %{next | active: nil}
   end
   defp pending_accepted?(s, token), do: match?(%{accepted: true}, s.pending[token])
-  defp clear_refresh(%{refreshing: nil} = s), do: s
   defp clear_refresh(s) do
     next = s |> cancel(s.refreshing.timer) |> unwatch(s.refreshing.monitor)
     %{next | refreshing: nil}
@@ -670,7 +669,6 @@ defmodule Snakepit.Worker.Guest.State do
     next = if next.lane, do: emit(next, :release_lane), else: next
     %{next | reservation: nil, lane: false}
   end
-  defp ungrant(%{reservation: nil} = s), do: s
   defp ungrant(%{reservation: %{grant: nil}} = s), do: s
   defp ungrant(%{reservation: r} = s) do
     next = s |> cancel(r.timer) |> unwatch(r.watch) |> emit({:unalias, r.grant})

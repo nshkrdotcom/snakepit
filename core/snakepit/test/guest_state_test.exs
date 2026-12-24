@@ -99,6 +99,25 @@ defmodule Snakepit.Worker.Guest.StateTest do
     refute Enum.any?(stale_effects, &match?({:deliver, _, _}, &1))
   end
 
+  test "deadline cancels an unaccepted carrier wake and settles once" do
+    token = make_ref()
+    timer = make_ref()
+    wake = make_ref()
+    active = %{owner: self(), token: make_ref(), request: request(), monitor: make_ref(),
+      timer: timer, dispatched: false, stage: :preparing, deadline: 10}
+    state = %{base() | phase: :ready, active: active, lane: true,
+      carrier: %{token: token, bytes: "frame", kind: :packet, deadline: 10, wake: wake},
+      pending: %{token => %{command: :carrier, accepted: false}}}
+    {next, effects} = step(state, {:timer, timer}, 10)
+    assert next.carrier == nil
+    refute State.pending?(next, token)
+    assert {:cancel_timer, wake} in effects
+    assert :release_lane in effects
+    assert Enum.count(effects, &match?({:deliver, _, _}, &1)) == 1
+    {_, stale_effects} = step(next, {:timer, wake}, 11)
+    refute Enum.any?(stale_effects, &match?({:carrier_send, _, _, _}, &1))
+  end
+
   test "busy local packet retries exact bytes under its original deadline" do
     token = make_ref()
     state = %{base() | phase: :ready,
