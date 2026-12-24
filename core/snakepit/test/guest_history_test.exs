@@ -407,30 +407,69 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   # histories above and Pool histories exercise the corresponding effects.
   test "bounded lane histories preserve custody, publication and single dispatch" do
     initial = %{
-      jobs: for(_ <- 0..1, do: %{live: true, stage: :queued, member: nil, sent: false,
-        receipt: nil, replied: false, published: false, scope: nil}) |> List.to_tuple(),
-      members: for(id <- [101, 202], do: %{id: id, lane: :idle, job: nil, ack: false,
-        renewing: false, excluded: false, cleanup: :unresolved}) |> List.to_tuple(),
-      debt: MapSet.new(), dispatch: []
+      jobs:
+        for(
+          _ <- 0..1,
+          do: %{
+            live: true,
+            stage: :queued,
+            member: nil,
+            sent: false,
+            receipt: nil,
+            replied: false,
+            published: false,
+            scope: nil
+          }
+        )
+        |> List.to_tuple(),
+      members:
+        for(
+          id <- [101, 202],
+          do: %{
+            id: id,
+            lane: :idle,
+            job: nil,
+            ack: false,
+            renewing: false,
+            excluded: false,
+            cleanup: :unresolved
+          }
+        )
+        |> List.to_tuple(),
+      debt: MapSet.new(),
+      dispatch: []
     }
 
     events = ~w(reserve claim withdraw death deadline send_accepted send_unsent
       terminal_copy terminal_handle publish ack ack_fail native_renew guest_renew
       retire_proof retire_unresolved)a
-    actions = for(j <- 0..1, m <- 0..1, event <- events, do: {event, j, m}) ++
-      for(m <- 0..1, do: {:exclude, 0, m})
 
-    {seen, _, covered} = Enum.reduce(1..7, {MapSet.new([initial]), [initial], MapSet.new()},
-      fn _, {seen, frontier, covered} ->
-        {next, covered} = for s <- frontier, {event, _, _} = action <- actions,
-          candidate = lane_step(s, action), candidate != s, reduce: {MapSet.new(), covered} do
-          {next, covered} ->
-            lane_transition(s, candidate, action)
-            next = if MapSet.member?(seen, candidate), do: next, else: MapSet.put(next, candidate)
-            {next, MapSet.put(covered, event)}
-        end
+    actions =
+      for(j <- 0..1, m <- 0..1, event <- events, do: {event, j, m}) ++
+        for(m <- 0..1, do: {:exclude, 0, m})
+
+    {seen, _, covered} =
+      Enum.reduce(1..7, {MapSet.new([initial]), [initial], MapSet.new()}, fn _,
+                                                                             {seen, frontier,
+                                                                              covered} ->
+        {next, covered} =
+          for s <- frontier,
+              {event, _, _} = action <- actions,
+              candidate = lane_step(s, action),
+              candidate != s,
+              reduce: {MapSet.new(), covered} do
+            {next, covered} ->
+              lane_transition(s, candidate, action)
+
+              next =
+                if MapSet.member?(seen, candidate), do: next, else: MapSet.put(next, candidate)
+
+              {next, MapSet.put(covered, event)}
+          end
+
         {MapSet.union(seen, next), next, covered}
       end)
+
     assert MapSet.size(seen) > 1000
     assert MapSet.subset?(MapSet.new([:exclude | events]), covered)
 
@@ -439,13 +478,26 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     accepted = claim ++ [{:send_accepted, 0, 0}]
     handle = accepted ++ [{:terminal_handle, 0, 0}]
     publish = handle ++ [{:publish, 0, 0}]
+
     for cut <- 0..length(publish) do
       {before, after_death} = Enum.split(publish, cut)
       lane_replay(initial, before ++ [{:death, 0, 0}] ++ after_death)
     end
 
-    s = lane_replay(initial, accepted ++ [{:terminal_copy, 0, 0}, {:ack_fail, 0, 0},
-      {:deadline, 0, 0}, {:retire_proof, 0, 0}, {:terminal_copy, 0, 0}, {:publish, 0, 0}])
+    s =
+      lane_replay(
+        initial,
+        accepted ++
+          [
+            {:terminal_copy, 0, 0},
+            {:ack_fail, 0, 0},
+            {:deadline, 0, 0},
+            {:retire_proof, 0, 0},
+            {:terminal_copy, 0, 0},
+            {:publish, 0, 0}
+          ]
+      )
+
     assert %{receipt: :copy, replied: true} = elem(s.jobs, 0)
     assert elem(s.members, 0).cleanup == :confirmed
     assert MapSet.size(s.debt) == 0
@@ -455,91 +507,181 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     s = lane_replay(s, [{:guest_renew, 0, 0}, {:send_accepted, 0, 0}])
     assert s.dispatch == [] and elem(s.members, 0).lane == :idle
 
-    s = lane_replay(initial, handle ++ [{:death, 0, 0}, {:publish, 0, 0}, {:retire_unresolved, 0, 0}])
+    s =
+      lane_replay(
+        initial,
+        handle ++ [{:death, 0, 0}, {:publish, 0, 0}, {:retire_unresolved, 0, 0}]
+      )
+
     assert %{receipt: :handle, published: false} = elem(s.jobs, 0)
     assert s.debt == MapSet.new([{0, 0}])
 
     scoped = lane_job(initial, 0, %{scope: 0})
-    s = lane_replay(scoped, [{:exclude, 0, 0}, {:reserve, 1, 1}, {:claim, 1, 1},
-      {:send_accepted, 1, 1}, {:terminal_copy, 1, 1}, {:ack, 1, 1}])
+
+    s =
+      lane_replay(scoped, [
+        {:exclude, 0, 0},
+        {:reserve, 1, 1},
+        {:claim, 1, 1},
+        {:send_accepted, 1, 1},
+        {:terminal_copy, 1, 1},
+        {:ack, 1, 1}
+      ])
+
     assert %{stage: :rejected, replied: true} = elem(s.jobs, 0)
     assert %{stage: :completed, replied: true} = elem(s.jobs, 1)
     assert elem(s.members, 1).lane == :idle
     refute Enum.any?(Tuple.to_list(s.jobs), &(&1.stage == :queued))
   end
 
-  defp lane_job(s, j, changes), do: %{s | jobs: put_elem(s.jobs, j, Map.merge(elem(s.jobs, j), changes))}
-  defp lane_member(s, m, changes), do: %{s | members: put_elem(s.members, m, Map.merge(elem(s.members, m), changes))}
+  defp lane_job(s, j, changes),
+    do: %{s | jobs: put_elem(s.jobs, j, Map.merge(elem(s.jobs, j), changes))}
+
+  defp lane_member(s, m, changes),
+    do: %{s | members: put_elem(s.members, m, Map.merge(elem(s.members, m), changes))}
+
   defp lane_release(s, m) do
     w = elem(s.members, m)
     if w.ack or w.renewing, do: s, else: lane_member(s, m, %{lane: :idle, job: nil})
   end
-  defp lane_retire(s, j, m), do: %{lane_member(s, m, %{lane: :retiring, excluded: true}) | debt: MapSet.put(s.debt, {j, m})}
+
+  defp lane_retire(s, j, m),
+    do: %{
+      lane_member(s, m, %{lane: :retiring, excluded: true})
+      | debt: MapSet.put(s.debt, {j, m})
+    }
 
   defp lane_step(s, {:exclude, _, m}) do
     Enum.reduce(0..1, lane_member(s, m, %{excluded: true}), fn j, s ->
       job = elem(s.jobs, j)
+
       if job.scope == m and job.stage == :queued,
-        do: lane_job(s, j, %{stage: :rejected, replied: true}), else: s
+        do: lane_job(s, j, %{stage: :rejected, replied: true}),
+        else: s
     end)
   end
+
   defp lane_step(s, {:reserve, j, m}) do
     job = elem(s.jobs, j)
     w = elem(s.members, m)
-    if job.live and job.stage == :queued and w.lane == :idle and not w.excluded and job.scope in [nil, m],
-      do: s |> lane_job(j, %{stage: :reserved, member: m}) |> lane_member(m, %{lane: :reserved, job: j}), else: s
+
+    if job.live and job.stage == :queued and w.lane == :idle and not w.excluded and
+         job.scope in [nil, m],
+       do:
+         s
+         |> lane_job(j, %{stage: :reserved, member: m})
+         |> lane_member(m, %{lane: :reserved, job: j}),
+       else: s
   end
+
   defp lane_step(s, {event, j, _}) when event in [:death, :deadline, :withdraw] do
     job = elem(s.jobs, j)
     m = job.member
+
     cond do
-      job.stage == :queued -> lane_job(s, j, %{live: event != :death, stage: :rejected, replied: event != :death})
-      is_nil(m) or job.stage in [:rejected, :retired] -> s
+      job.stage == :queued ->
+        lane_job(s, j, %{live: event != :death, stage: :rejected, replied: event != :death})
+
+      is_nil(m) or job.stage in [:rejected, :retired] ->
+        s
+
       true ->
         w = elem(s.members, m)
+
         if w.job != j or (event == :withdraw and w.lane != :reserved) do
           s
         else
-          next = lane_job(s, j, %{live: job.live and event != :death, stage: :canceled, replied: job.replied or event != :death})
-          if job.sent or w.lane == :publishing, do: lane_retire(next, j, m), else: lane_release(next, m)
+          next =
+            lane_job(s, j, %{
+              live: job.live and event != :death,
+              stage: :canceled,
+              replied: job.replied or event != :death
+            })
+
+          if job.sent or w.lane == :publishing,
+            do: lane_retire(next, j, m),
+            else: lane_release(next, m)
         end
     end
   end
+
   defp lane_step(s, {event, j, m}) do
     job = elem(s.jobs, j)
     w = elem(s.members, m)
+
     if job.member != m or w.job != j do
       s
     else
       case event do
         :claim when w.lane == :reserved and job.live ->
           s |> lane_job(j, %{stage: :claimed}) |> lane_member(m, %{lane: :claimed})
+
         :native_renew when w.lane in [:claimed, :executing, :publishing] and not w.renewing ->
-          lane_member(s, m, %{renewing: true, lane: if(w.lane == :claimed, do: :refreshing, else: w.lane)})
+          lane_member(s, m, %{
+            renewing: true,
+            lane: if(w.lane == :claimed, do: :refreshing, else: w.lane)
+          })
+
         :guest_renew when w.renewing and w.lane != :retiring ->
-          next = lane_member(s, m, %{renewing: false, lane: if(job.stage == :claimed, do: :claimed, else: w.lane)})
+          next =
+            lane_member(s, m, %{
+              renewing: false,
+              lane: if(job.stage == :claimed, do: :claimed, else: w.lane)
+            })
+
           if job.stage in [:canceled, :completed], do: lane_release(next, m), else: next
+
         :send_accepted when w.lane == :claimed and job.live and not w.renewing and not job.sent ->
-          next = s |> lane_job(j, %{sent: true, stage: :executing}) |> lane_member(m, %{lane: :executing})
+          next =
+            s
+            |> lane_job(j, %{sent: true, stage: :executing})
+            |> lane_member(m, %{lane: :executing})
+
           %{next | dispatch: [{j, m} | s.dispatch]}
+
         :send_unsent when w.lane == :claimed and not job.sent ->
           s |> lane_job(j, %{stage: :rejected, replied: true}) |> lane_release(m)
+
         :terminal_copy when w.lane == :executing and is_nil(job.receipt) ->
-          s |> lane_job(j, %{receipt: :copy, stage: :completed, replied: true}) |> lane_member(m, %{ack: true})
+          s
+          |> lane_job(j, %{receipt: :copy, stage: :completed, replied: true})
+          |> lane_member(m, %{ack: true})
+
         :terminal_handle when w.lane == :executing and is_nil(job.receipt) ->
-          s |> lane_job(j, %{receipt: :handle, stage: :publishing}) |> lane_member(m, %{lane: :publishing, ack: true})
+          s
+          |> lane_job(j, %{receipt: :handle, stage: :publishing})
+          |> lane_member(m, %{lane: :publishing, ack: true})
+
         :publish when w.lane == :publishing and job.live and job.receipt == :handle ->
-          s |> lane_job(j, %{stage: :completed, replied: true, published: true}) |> lane_release(m)
+          s
+          |> lane_job(j, %{stage: :completed, replied: true, published: true})
+          |> lane_release(m)
+
         :ack when w.ack ->
           next = lane_member(s, m, %{ack: false})
           if job.stage == :completed, do: lane_release(next, m), else: next
-        :ack_fail when w.ack -> lane_retire(s, j, m)
+
+        :ack_fail when w.ack ->
+          lane_retire(s, j, m)
+
         event when event in [:retire_proof, :retire_unresolved] and w.lane == :retiring ->
           proof = event == :retire_proof
-          next = s |> lane_job(j, %{stage: :retired}) |> lane_member(m, %{lane: :idle, job: nil, ack: false,
-            renewing: false, cleanup: if(proof, do: :confirmed, else: :unresolved)})
+
+          next =
+            s
+            |> lane_job(j, %{stage: :retired})
+            |> lane_member(m, %{
+              lane: :idle,
+              job: nil,
+              ack: false,
+              renewing: false,
+              cleanup: if(proof, do: :confirmed, else: :unresolved)
+            })
+
           if proof, do: %{next | debt: MapSet.delete(s.debt, {j, m})}, else: next
-        _ -> s
+
+        _ ->
+          s
       end
     end
   end
@@ -559,15 +701,18 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       if before.receipt, do: assert(after_job.receipt == before.receipt)
       if before.replied, do: assert(after_job.replied)
       if before.published, do: assert(after_job.published)
+
       if after_job.published and not before.published do
         assert event == :publish and before.live and before.stage == :publishing
         assert before.receipt == :handle
       end
+
       if after_job.sent and not before.sent do
         assert event == :send_accepted and before.live and before.stage == :claimed
         assert %{lane: :claimed, job: ^j, renewing: false} = elem(previous.members, before.member)
       end
     end
+
     lane_invariant(s)
   end
 
@@ -579,6 +724,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     assert length(occupied) == length(Enum.uniq(occupied))
     for {j, m} <- s.dispatch, do: assert(elem(s.jobs, j).member == m)
     for {_, m} <- s.debt, do: assert(%{excluded: true, cleanup: :unresolved} = elem(s.members, m))
+
     for job <- Tuple.to_list(s.jobs) do
       refute job.sent and job.stage == :queued
       if job.published, do: assert(job.receipt == :handle and job.replied)

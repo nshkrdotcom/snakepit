@@ -43,7 +43,10 @@ fn frame(size: usize) -> Vec<u8> {
 
 #[cfg(target_os = "linux")]
 fn connect(name: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-    use std::os::{linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixStream}};
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixStream},
+    };
     let peer = UnixStream::connect_addr(&SocketAddr::from_abstract_name(name)?)?;
     peer.set_nonblocking(true)?;
     tokio::net::UnixStream::from_std(peer)
@@ -60,7 +63,14 @@ async fn closed(peer: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
         #[cfg(windows)]
         Err(e) if matches!(e.raw_os_error(), Some(109 | 232 | 233)) => Ok(()),
         #[cfg(target_os = "linux")]
-        Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(())
+        }
         Err(e) => Err(e),
         Ok(_) => panic!("unexpected bytes after denial"),
     }
@@ -89,12 +99,19 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     let mut boot = [0; 80];
     getrandom::fill(&mut boot).expect("test bootstrap entropy");
     let pid = std::process::id();
-    let expected = if matches!(case, History::WrongPid) { if pid == 1 { 2 } else { 1 } } else { pid };
+    let expected = if matches!(case, History::WrongPid) {
+        if pid == 1 { 2 } else { 1 }
+    } else {
+        pid
+    };
     let mut setup = expected.to_be_bytes().to_vec();
     setup.extend_from_slice(&boot);
     send(&mut input, &setup).await?;
     assert_eq!(packet(&mut output).await?, b"bound");
-    let name = format!("snakepit-{:032x}", u128::from_be_bytes(boot[..16].try_into().unwrap()));
+    let name = format!(
+        "snakepit-{:032x}",
+        u128::from_be_bytes(boot[..16].try_into().unwrap())
+    );
     let mut peer = connect(&name)?;
     if matches!(case, History::WrongPid | History::WrongProof) {
         if matches!(case, History::WrongProof) {
@@ -112,7 +129,10 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     assert_eq!(proof, boot[48..]);
     assert_eq!(packet(&mut output).await?, b"connected");
 
-    let data = frame(match case { History::Roundtrip(size) => size, _ => 5 });
+    let data = frame(match case {
+        History::Roundtrip(size) => size,
+        _ => 5,
+    });
     send(&mut input, &data).await?;
     let mut received = vec![0; data.len()];
     peer.read_exact(&mut received).await?;
@@ -140,7 +160,9 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     } else {
         drop(peer);
         let status = child.wait().await?;
-        if matches!(case, History::PartialPeer) { assert!(!status.success()); }
+        if matches!(case, History::PartialPeer) {
+            assert!(!status.success());
+        }
     }
     Ok(())
 }
@@ -151,7 +173,8 @@ async fn history(case: History) {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     match timeout(Duration::from_secs(15), exercise(&mut child, case)).await {
         Ok(Ok(())) => {}
         failed => {
@@ -173,24 +196,45 @@ fn handles() -> usize {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
     let mut count = 0;
     // SAFETY: current process pseudo-handle and a live writable DWORD.
-    assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) }, 0);
+    assert_ne!(
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
+        0
+    );
     count as usize
 }
 
 fn histories(cases: &[History]) {
     // Drop the runtime before sampling process-wide handles, so asynchronous
     // I/O registration teardown is not mistaken for a leaked helper.
-    tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap().block_on(async {
-        for &case in cases { history(case).await; }
-    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for &case in cases {
+                history(case).await;
+            }
+        });
 }
 
 #[test]
 fn actual_local_carrier_histories() {
     histories(&[History::Roundtrip(FRAME)]);
     let baseline = handles();
-    histories(&[History::Roundtrip(5), History::WrongPid, History::WrongProof,
-        History::Oversize, History::PartialController, History::PartialPeer,
-        History::StalledPeer, History::StalledController, History::Roundtrip(5)]);
-    assert!(handles() <= baseline, "descriptor or process handle leak across helper lifetimes");
+    histories(&[
+        History::Roundtrip(5),
+        History::WrongPid,
+        History::WrongProof,
+        History::Oversize,
+        History::PartialController,
+        History::PartialPeer,
+        History::StalledPeer,
+        History::StalledController,
+        History::Roundtrip(5),
+    ]);
+    assert!(
+        handles() <= baseline,
+        "descriptor or process handle leak across helper lifetimes"
+    );
 }

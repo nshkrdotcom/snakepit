@@ -1,6 +1,9 @@
 //! Test-only JSON-lines adapter over the production frame codec.
 use serde_json::{json, Value};
-use std::{fs::File, io::{self, BufRead, BufReader}};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader},
+};
 fn bytes(value: &Value) -> Option<Vec<u8>> {
     let s = value.as_str()?;
     if s.len() % 2 != 0 || s.len() > (snakepit_wire::CAP + 4) * 2 {
