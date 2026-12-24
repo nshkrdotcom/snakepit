@@ -218,6 +218,11 @@ fn close_precedes_reply_and_close_panic_is_not_retried() {
     let log = Rc::new(RefCell::new(Log::default()));
     execute(hello("w", false), &["close"], log.clone()).unwrap();
     assert_eq!(log.borrow().events, ["reply", "close", "close_reply"]);
+    assert_eq!(await_local_close(&mut Cursor::new([])), Ok(()));
+    assert_eq!(
+        await_local_close(&mut Cursor::new([1])),
+        Err("trailing data after local close")
+    );
     let log = Rc::new(RefCell::new(Log {
         fail: Some("close"),
         ..Log::default()

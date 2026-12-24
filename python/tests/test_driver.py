@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from snakepit_guest import FRAME, decode, encode
-from snakepit_guest.driver import private_stream, run
+from snakepit_guest.driver import local, private_stream, run
 
 SID = "4" * 32
 INCARNATION = "5" * 32
@@ -157,6 +157,33 @@ class Driver(unittest.TestCase):
         self.assertEqual(events.count("commit"), 1)
         self.assertEqual(events.count("abort"), 0)
         self.assertEqual(events.count("close"), 1)
+
+    def test_local_close_reply_precedes_controller_eof(self):
+        bootstrap = bytes(range(80))
+        for trailing in (b"", b"x"):
+            events, sink = [], io.BytesIO()
+            data = bootstrap[48:] + hello() + packet("close", SESSION)
+
+            class Source(io.BytesIO):
+                def read(self, n=-1):
+                    if self.tell() >= len(data):
+                        self.assert_replied()
+                    return super().read(n)
+                def assert_replied(self):
+                    self_test.assertEqual(events, ["describe", "close"])
+                    encoded = sink.getvalue()[32:]
+                    size, = struct.unpack(">I", encoded[:4])
+                    self_test.assertEqual(decode(encoded[size + 4:], linked=True)["method"], "close")
+                    events.append("controller_eof")
+
+            self_test = self
+            with patch("snakepit_guest.driver.secrets.token_hex", side_effect=[SID, INCARNATION]):
+                if trailing:
+                    with self.assertRaises(ValueError):
+                        local(lambda: Handler(events), Source(data + trailing), sink, bootstrap)
+                else:
+                    local(lambda: Handler(events), Source(data), sink, bootstrap)
+            self.assertEqual(events, ["describe", "close", "controller_eof"])
 
     def test_close_failure_cannot_emit_closing_reply(self):
         events = []

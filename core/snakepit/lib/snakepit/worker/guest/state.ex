@@ -953,7 +953,15 @@ defmodule Snakepit.Worker.Guest.State do
   defp terminal(%{phase: :closing, packet: %{"method" => "close"}} = s, body) do
     if body == Map.put(s.session, "closing", true) do
       next = %{s | packet: nil}
-      issue(next, if(s.local_phase, do: {:wait, :final}, else: :close_stdin), cleanup_at(s))
+
+      if s.local_phase do
+        # Receiving the close reply transfers channel closure to the controller.
+        %{next | local_phase: :closed}
+        |> emit(:local_close)
+        |> issue({:wait, :final}, cleanup_at(s))
+      else
+        issue(next, :close_stdin, cleanup_at(s))
+      end
     else
       fail(s, :invalid_close)
     end

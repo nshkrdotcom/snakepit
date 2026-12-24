@@ -139,6 +139,33 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     refute Enum.any?(effects, &match?({:custody, _, {:wait, :final}, _, _}, &1))
   end
 
+  test "validated local close releases the carrier before awaiting native exit" do
+    session = %{
+      "worker_id" => "worker",
+      "authority_epoch" => id("2"),
+      "domain_epoch" => id("3"),
+      "session_id" => id("5"),
+      "incarnation_id" => id("6")
+    }
+
+    packet = GuestMessage.request("close", id("4"), session)
+    reply = Map.merge(packet, %{"kind" => "reply", "status" => "ok", "body" => Map.put(session, "closing", true)})
+
+    s = %{
+      base()
+      | phase: :closing,
+        acquired: true,
+        local_phase: :ready,
+        session: session,
+        cleanup_timer: {make_ref(), 8000},
+        packet: packet
+    }
+
+    {next, effects} = step(s, {:local, Frame.encode(reply)})
+    assert [:local_close, {:custody, _, {:wait, :final}, 8000, nil}] = effects
+    assert next.packet == nil and next.local_phase == :closed
+  end
+
   test "ordinary observations cannot move the original native lease start" do
     {s, _} = step(base(3000), :start, 0)
 

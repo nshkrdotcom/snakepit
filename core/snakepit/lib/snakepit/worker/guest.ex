@@ -456,6 +456,11 @@ defmodule Snakepit.Worker.Guest do
     end
   end
 
+  defp effect(shell, :local_close) do
+    if shell.local, do: Local.close(elem(shell.local, 0))
+    %{shell | local: nil}
+  end
+
   defp effect(shell, {:timer, token, deadline}) do
     timer = Process.send_after(self(), {:guest_timer, token}, max(0, deadline - now()))
     %{shell | timers: Map.put(shell.timers, token, timer)}

@@ -162,6 +162,14 @@ def local(factory, reader, writer, bootstrap):
     send(writer, bootstrap[16:48])
     require(secrets.compare_digest(read_exact(reader, 32), bootstrap[48:]))
     run(factory(), reader, writer)
+    # Keep the peer alive until the controller has received the close reply.
+    # Only transport closure is valid after a successful protocol close.
+    try:
+        trailing = reader.read(1)
+    except OSError:
+        # A disconnected Windows pipe need not report ordinary EOF.
+        return
+    require(trailing == b"")
 
 
 def run(handler, source, sink, header=None):

@@ -17,7 +17,10 @@ rejected as busy; there is no additional direct-call queue.
 Caller death during lease refresh removes that caller while maintenance retains
 the lane. Native renewal uses its original send instant, and a later observation
 or guest reply cannot extend that instant. Cleanup failure retains uncertainty;
-endpoint death does not certify physical retirement.
+endpoint death does not certify physical retirement. For local IPC, the guest
+keeps the channel open after its close reply. The controller validates that
+reply and closes the carrier before awaiting native exit; an unexpected channel
+loss before the reply still requires custody cleanup.
 
 An independently supervised endpoint depends only on Core. It can be called
 directly or selected by an application's own orchestrator or an optional pool.

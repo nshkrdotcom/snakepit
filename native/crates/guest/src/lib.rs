@@ -191,6 +191,7 @@ pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<(
     let result = match streams::open() {
         Ok((mut input, mut sink, prefix)) => {
             let clock = std::time::Instant::now();
+            let local = prefix.is_empty();
             run(
                 release,
                 deployment,
@@ -199,10 +200,28 @@ pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<(
                 &mut handler,
                 || clock.elapsed().as_millis() as u64,
             )
+            .and_then(|()| {
+                if local {
+                    await_local_close(&mut input)
+                } else {
+                    Ok(())
+                }
+            })
         }
         Err(_) => Err("guest channel"),
     };
     handler.finish(result)
+}
+
+fn await_local_close(input: &mut impl Read) -> Result<()> {
+    // The close reply has been sent and handler cleanup is complete. The
+    // controller closes the carrier after receiving it. A disconnected named
+    // pipe can report an error instead of EOF; neither permits another request.
+    if input.read_exact(&mut [0; 1]).is_ok() {
+        Err("trailing data after local close")
+    } else {
+        Ok(())
+    }
 }
 
 fn run(
