@@ -27,7 +27,7 @@ mix test --warnings-as-errors
 
 ## Consumer qualification
 
-Use SnakeBridge's `scripts/check_consumer.sh` for the mixed sibling graph.
+Use `mix test --warnings-as-errors` in SnakeBridge's `integration/consumer` for the mixed sibling graph.
 Check Direct alone for accidental Full edges. For a detached installation,
 verify one owner per module and asset, exact source and artifact identity, and
 only the selected package closure. Source consumer tests do not qualify an

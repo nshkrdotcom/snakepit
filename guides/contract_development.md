@@ -6,15 +6,12 @@ The [release contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-ar
 
 Use native Linux or Windows with OTP 29.1.2, Elixir 1.20.5 built for OTP 29 and Hex. Pins align with Sub. Use the normal Elixir installer and `mix local.hex` if Hex is absent. macOS is deferred. All commands below work from the repository root in a shell or PowerShell.
 
-    elixir scripts/doctor.exs tools
+    elixir --version
     cd integration/contracts
     mix deps.get --check-locked
-    cd ../..
-    elixir scripts/doctor.exs
-    cd integration/contracts
-    mix test --seed 41
+    mix test --seed 41 --warnings-as-errors
 
-Use the committed lock. Ready mode requires a nonempty lock and asks Mix to check the test dependency load paths without compiling. It fails closed on missing prerequisites. An unresolved lock is a blocker. No environment setup is needed. The only test dependency is StreamData 1.4.0.
+Check the versions above before proceeding. Resolve the committed lock once, then reuse the checkout's dependencies for subsequent tests. Mix reports missing or divergent dependencies directly. No environment setup is needed. The only test dependency is StreamData 1.4.0.
 
 Rerun with the printed seed and file:line. Use the existing consumer histories to isolate failures. Run the whole suite again with a fresh seed. Each case owns a separate journal. Doubles implement public Binding or Executor contracts. Include the deployment admission cases for an independently operated service. Deterministic gates establish concurrency, never timing guesses. These tests cannot certify containment, sockets or foreign language interoperability. Run the companion Bridge gate on both supported operating systems before a release.
 

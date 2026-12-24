@@ -131,7 +131,7 @@ defmodule FrameQualification do
           <<value - 1>>
 
         _ ->
-          <<head::binary-size(offset), byte, tail::binary>> = frame
+          <<head::binary-size(^offset), byte, tail::binary>> = frame
 
           case action do
             1 -> head <> <<bxor(byte, 1 <<< rem(value - 1, 8))>> <> tail
