@@ -131,17 +131,27 @@ defmodule Snakepit.Pool do
 
         [first | _] ->
           true = Enum.all?(members, &(&1.executor == first.executor))
-          evidence = Enum.reduce(members, %{}, fn member, seen ->
-            id = member.eligibility.catalog_id
-            bindings = Map.get(member, :bindings)
-            unless is_binary(id) and is_map(bindings) and MapSet.new(Map.keys(bindings)) == member.refs,
-              do: raise(ArgumentError, "fixed members require exact catalog binding evidence")
-            case Map.fetch(seen, id) do
-              :error -> Map.put(seen, id, bindings)
-              {:ok, ^bindings} -> seen
-              _ -> raise ArgumentError, "conflicting binding evidence for one catalog ID"
-            end
-          end)
+
+          evidence =
+            Enum.reduce(members, %{}, fn member, seen ->
+              id = member.eligibility.catalog_id
+              bindings = Map.get(member, :bindings)
+
+              unless is_binary(id) and is_map(bindings) and
+                       MapSet.new(Map.keys(bindings)) == member.refs,
+                     do:
+                       raise(
+                         ArgumentError,
+                         "fixed members require exact catalog binding evidence"
+                       )
+
+              case Map.fetch(seen, id) do
+                :error -> Map.put(seen, id, bindings)
+                {:ok, ^bindings} -> seen
+                _ -> raise ArgumentError, "conflicting binding evidence for one catalog ID"
+              end
+            end)
+
           index = Map.new(evidence, fn {id, bindings} -> {id, MapSet.new(Map.keys(bindings))} end)
 
           opts
@@ -256,7 +266,10 @@ defmodule Snakepit.Pool do
   @impl true
   def handle_call({:exclude_member, target}, _, state) do
     if target in state.model.workers do
-      {:reply, :ok, dispatch_ready(reject_excluded(%{state | model: Model.exclude_member(state.model, target)}))}
+      {:reply, :ok,
+       dispatch_ready(
+         reject_excluded(%{state | model: Model.exclude_member(state.model, target)})
+       )}
     else
       {:reply, {:error, Error.new(:target_unavailable)}, state}
     end
@@ -351,26 +364,34 @@ defmodule Snakepit.Pool do
 
       true ->
         case Inbox.try_post(member.inbox, {:reserve, id, job.owner, job.key, job.deadline}) do
-          :accepted -> put_in(state.jobs[id].member, member.pid)
+          :accepted ->
+            put_in(state.jobs[id].member, member.pid)
+
           status ->
-            next = if status == :unavailable,
-              do: reject_excluded(%{state | model: Model.exclude_member(state.model, target)}), else: state
+            next =
+              if status == :unavailable,
+                do: reject_excluded(%{state | model: Model.exclude_member(state.model, target)}),
+                else: state
+
             if status == :unavailable and not is_nil(job.scope) do
               finish(next, id, :scope_worker_unavailable)
             else
-            if not Map.has_key?(next.jobs, id) do
-              next
-            else
-              tried = MapSet.put(tried, Model.key(target))
-              case is_nil(job.scope) && Model.reselect(next.model, id, job.route, tried) do
-                {:ok, model, other} -> dispatch(%{next | model: model}, id, other, tried)
-                _ ->
-                  case Model.defer(next.model, id, job.scope, job.route) do
-                    {:queued, model} -> schedule_retry(%{next | model: model})
-                    {:error, reason, _} -> finish(next, id, reason)
-                  end
+              if not Map.has_key?(next.jobs, id) do
+                next
+              else
+                tried = MapSet.put(tried, Model.key(target))
+
+                case is_nil(job.scope) && Model.reselect(next.model, id, job.route, tried) do
+                  {:ok, model, other} ->
+                    dispatch(%{next | model: model}, id, other, tried)
+
+                  _ ->
+                    case Model.defer(next.model, id, job.scope, job.route) do
+                      {:queued, model} -> schedule_retry(%{next | model: model})
+                      {:error, reason, _} -> finish(next, id, reason)
+                    end
+                end
               end
-            end
             end
         end
     end
@@ -395,7 +416,12 @@ defmodule Snakepit.Pool do
     case state.jobs[id] do
       %{member: ^pid, from: from} when not is_nil(from) ->
         GenServer.reply(from, {:ok, nil, state.executor, state.model.active[id], local})
-        {:noreply, update_in(state.jobs[id], &%{&1 | from: nil, granted: true, granted_at: System.monotonic_time(:millisecond)})}
+
+        {:noreply,
+         update_in(
+           state.jobs[id],
+           &%{&1 | from: nil, granted: true, granted_at: System.monotonic_time(:millisecond)}
+         )}
 
       _ ->
         {:noreply, state}
@@ -410,7 +436,11 @@ defmodule Snakepit.Pool do
         {:noreply, finish(next, id, reason)}
 
       _ ->
-        debt = if match?(%{ticket: ^id, member: ^pid}, state.debt[id]), do: Map.delete(state.debt, id), else: state.debt
+        debt =
+          if match?(%{ticket: ^id, member: ^pid}, state.debt[id]),
+            do: Map.delete(state.debt, id),
+            else: state.debt
+
         {:noreply, %{state | debt: debt}}
     end
   end
@@ -502,16 +532,29 @@ defmodule Snakepit.Pool do
 
   defp schedule_retry(%{retry_timer: nil} = state),
     do: %{state | retry_timer: Process.send_after(self(), :retry_members, 10)}
+
   defp schedule_retry(state), do: state
 
   defp reject_excluded(state) do
-    Enum.reduce(Model.unavailable_scopes(state.model), state,
-      fn id, next -> finish(next, id, :scope_worker_unavailable) end)
+    Enum.reduce(Model.unavailable_scopes(state.model), state, fn id, next ->
+      finish(next, id, :scope_worker_unavailable)
+    end)
   end
+
   defp record_debt(state, id, job, cause) do
-    proof = %{ticket: id, member: job.member, target: state.model.active[id],
-      request: job.request, key: job.key, deadline: job.deadline, scope: job.scope,
-      granted_at: job.granted_at, observed_at: System.monotonic_time(:millisecond), cause: cause}
+    proof = %{
+      ticket: id,
+      member: job.member,
+      target: state.model.active[id],
+      request: job.request,
+      key: job.key,
+      deadline: job.deadline,
+      scope: job.scope,
+      granted_at: job.granted_at,
+      observed_at: System.monotonic_time(:millisecond),
+      cause: cause
+    }
+
     %{state | debt: Map.put(state.debt, id, proof)}
   end
 

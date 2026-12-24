@@ -7,9 +7,17 @@ defmodule Snakepit.Core.GuestMessage do
     encode_value(value)
   end
 
-  defp encode_value(%Snakepit.Core.Handle{} = h), do: tagged("handle", Snakepit.Core.Handle.to_map(h))
+  defp encode_value(%Snakepit.Core.Handle{} = h),
+    do: tagged("handle", Snakepit.Core.Handle.to_map(h))
+
   defp encode_value(%Snakepit.Core.Value.Extension{} = v),
-    do: %{"type" => "extension", "namespace" => v.namespace, "name" => v.name, "value" => encode_value(v.value)}
+    do: %{
+      "type" => "extension",
+      "namespace" => v.namespace,
+      "name" => v.name,
+      "value" => encode_value(v.value)
+    }
+
   defp encode_value(nil), do: %{"type" => "null"}
   defp encode_value(%Bytes{data: b}), do: tagged("bytes", b)
   defp encode_value(i) when is_integer(i), do: tagged("integer", Integer.to_string(i))
@@ -17,8 +25,10 @@ defmodule Snakepit.Core.GuestMessage do
   defp encode_value(b) when is_boolean(b), do: tagged("boolean", b)
   defp encode_value(s) when is_binary(s), do: tagged("string", s)
   defp encode_value(l) when is_list(l), do: tagged("list", Enum.map(l, &encode_value/1))
+
   defp encode_value(m) when is_map(m) and not is_struct(m),
     do: tagged("map", for({k, v} <- Enum.sort(m), do: [k, encode_value(v)]))
+
   defp tagged(t, v), do: %{"type" => t, "value" => v}
 
   @doc "Validate a guest value using the neutral semantic budgets."
@@ -32,10 +42,14 @@ defmodule Snakepit.Core.GuestMessage do
   end
 
   defp portable(_, depth) when depth > 64, do: raise(ArgumentError, "value depth")
-  defp portable(%{"type" => "bytes", "value" => bytes} = value, _) when map_size(value) == 2 and is_binary(bytes),
-    do: %{value | "value" => Base.encode64(bytes)}
+
+  defp portable(%{"type" => "bytes", "value" => bytes} = value, _)
+       when map_size(value) == 2 and is_binary(bytes),
+       do: %{value | "value" => Base.encode64(bytes)}
+
   defp portable(value, depth) when is_map(value),
     do: Map.new(value, fn {key, child} -> {key, portable(child, depth + 1)} end)
+
   defp portable(value, depth) when is_list(value), do: Enum.map(value, &portable(&1, depth + 1))
   defp portable(value, _), do: value
 
@@ -73,17 +87,39 @@ defmodule Snakepit.Core.GuestMessage do
   end
 
   def reply(
-        %{"protocol" => 2, "kind" => "reply", "method" => method,
-          "status" => "ok", "call_id" => id, "body" => body} = message,
+        %{
+          "protocol" => 2,
+          "kind" => "reply",
+          "method" => method,
+          "status" => "ok",
+          "call_id" => id,
+          "body" => body
+        } = message,
         %{"method" => method, "call_id" => id}
-      ) when map_size(message) == 6 and is_map(body), do: {:ok, body}
+      )
+      when map_size(message) == 6 and is_map(body), do: {:ok, body}
+
   def reply(_, _), do: :error
 
-  def settle(r, definition, sent,
-        %{"status" => "completed", "result_validity" => "unchecked",
-          "resource_safety" => "unassessed", "worker" => nil,
-          "value" => value, "error" => error} = out) when map_size(out) == 9 do
-    with true <- Enum.all?(~w(request_id attempt_id trace), &(Map.fetch(out, &1) == Map.fetch(sent, &1))),
+  def settle(
+        r,
+        definition,
+        sent,
+        %{
+          "status" => "completed",
+          "result_validity" => "unchecked",
+          "resource_safety" => "unassessed",
+          "worker" => nil,
+          "value" => value,
+          "error" => error
+        } = out
+      )
+      when map_size(out) == 9 do
+    with true <-
+           Enum.all?(
+             ~w(request_id attempt_id trace),
+             &(Map.fetch(out, &1) == Map.fetch(sent, &1))
+           ),
          {:ok, value} <- unwrap(value),
          {:ok, receipt} <- receipt(r, value, error),
          :ok <- Outcome.validate(receipt) do
@@ -95,10 +131,16 @@ defmodule Snakepit.Core.GuestMessage do
       _ -> :error
     end
   end
+
   def settle(_, _, _, _), do: :error
 
   defp receipt(request, value, nil), do: {:ok, Outcome.completed(request, value)}
-  defp receipt(request, nil, %{"code" => code, "message" => message, "details" => details} = error)
+
+  defp receipt(
+         request,
+         nil,
+         %{"code" => code, "message" => message, "details" => details} = error
+       )
        when map_size(error) == 3 and is_binary(code) and is_binary(message) do
     with {:ok, details} <- unwrap(details),
          true <- is_map(details) and not is_struct(details) do
@@ -108,5 +150,6 @@ defmodule Snakepit.Core.GuestMessage do
       _ -> :error
     end
   end
+
   defp receipt(_, _, _), do: :error
 end

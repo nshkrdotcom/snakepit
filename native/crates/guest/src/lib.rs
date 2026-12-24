@@ -101,7 +101,9 @@ use std::io::Write;
 fn id() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "random")?;
-    if bytes == [0; 16] { return Err("random identity"); }
+    if bytes == [0; 16] {
+        return Err("random identity");
+    }
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
@@ -116,11 +118,24 @@ struct Owned<H: Handler> {
     closed: bool,
 }
 impl<H: Handler> Owned<H> {
-    fn new(handler: H) -> Self { Self { handler, provisional: false, closed: false } }
-    fn invoke(&mut self, request: &Value, raw: &[u8], budget: u64) -> Result<HandlerResult<(Value, Vec<u8>)>> {
+    fn new(handler: H) -> Self {
+        Self {
+            handler,
+            provisional: false,
+            closed: false,
+        }
+    }
+    fn invoke(
+        &mut self,
+        request: &Value,
+        raw: &[u8],
+        budget: u64,
+    ) -> Result<HandlerResult<(Value, Vec<u8>)>> {
         self.provisional = true;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.invoke(request, raw, budget)))
-            .map_err(|_| "handler panic")
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.handler.invoke(request, raw, budget)
+        }))
+        .map_err(|_| "handler panic")
     }
     fn commit(&mut self) -> Result<()> {
         if self.provisional {
@@ -139,7 +154,9 @@ impl<H: Handler> Owned<H> {
         Ok(())
     }
     fn close(&mut self) -> Result<()> {
-        if self.closed { return Ok(()); }
+        if self.closed {
+            return Ok(());
+        }
         self.closed = true;
         let abort = self.abort();
         let close = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.close()))
@@ -152,14 +169,21 @@ impl<H: Handler> Owned<H> {
     }
 }
 impl<H: Handler> Drop for Owned<H> {
-    fn drop(&mut self) { let _ = self.close(); }
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
 }
 fn failure(code: &str, mut message: String) -> (Value, Vec<u8>, Value) {
     let mut end = message.len().min(4096);
-    while !message.is_char_boundary(end) { end -= 1; }
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
     message.truncate(end);
-    (json!({"type":"null"}), vec![],
-     json!({"code":code,"message":message,"details":{"type":"map","value":[]}}))
+    (
+        json!({"type":"null"}),
+        vec![],
+        json!({"code":code,"message":message,"details":{"type":"map","value":[]}}),
+    )
 }
 /// Serve one serial guest; terminal cleanup owns the entire constructed handler.
 pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<()> {
@@ -167,8 +191,14 @@ pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<(
     let result = match streams::open() {
         Ok((mut input, mut sink, prefix)) => {
             let clock = std::time::Instant::now();
-            run(release, deployment, &mut prefix.as_slice().chain(&mut input), &mut sink,
-                &mut handler, || clock.elapsed().as_millis() as u64)
+            run(
+                release,
+                deployment,
+                &mut prefix.as_slice().chain(&mut input),
+                &mut sink,
+                &mut handler,
+                || clock.elapsed().as_millis() as u64,
+            )
         }
         Err(_) => Err("guest channel"),
     };
@@ -184,7 +214,9 @@ fn run(
     now: impl Fn() -> u64,
 ) -> Result<()> {
     let (p, raw) = read_frame(input)?;
-    if !raw.is_empty() { return Err("hello tail"); }
+    if !raw.is_empty() {
+        return Err("hello tail");
+    }
     let h = &p["body"];
     if !fields(h,"client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities")
         || !["authority_epoch","domain_epoch","client_id"].iter().all(|k|valid_id(&h[*k],32))
@@ -233,7 +265,9 @@ fn run(
         let mut body = p["body"].clone();
         let r = body.as_object_mut().ok_or("body")?.remove("request");
         if p["method"] == "renew" && p["kind"] == "request" && r.is_none() {
-            if !raw.is_empty() { return Err("renew tail"); }
+            if !raw.is_empty() {
+                return Err("renew tail");
+            }
             let seq = body
                 .as_object_mut()
                 .unwrap()
@@ -260,7 +294,9 @@ fn run(
         }
         match p["method"].as_str() {
             Some("close") if r.is_none() => {
-                if !raw.is_empty() { return Err("close tail"); }
+                if !raw.is_empty() {
+                    return Err("close tail");
+                }
                 handler.close()?;
                 body["closing"] = true.into();
                 return send(&reply(&p, body, &[])?);

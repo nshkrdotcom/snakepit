@@ -42,18 +42,36 @@ defmodule Snakepit.Core.FrameTest do
 
   test "error details charge aggregate nodes and raw bytes" do
     failure = fn details ->
-      %{"protocol" => 2, "kind" => "reply", "method" => "invoke",
-        "call_id" => String.duplicate("1", 32), "status" => "unknown",
-        "error" => %{"code" => "test", "message" => "", "details" => details}}
+      %{
+        "protocol" => 2,
+        "kind" => "reply",
+        "method" => "invoke",
+        "call_id" => String.duplicate("1", 32),
+        "status" => "unknown",
+        "error" => %{"code" => "test", "message" => "", "details" => details}
+      }
     end
-    nodes = %{"type" => "map", "value" =>
-      for(n <- 1..5000, do: [Integer.to_string(n), %{"type" => "null"}])}
+
+    nodes = %{
+      "type" => "map",
+      "value" => for(n <- 1..5000, do: [Integer.to_string(n), %{"type" => "null"}])
+    }
+
     assert_raise MatchError, fn -> Frame.encode(failure.(nodes)) end
-    bytes = %{"type" => "map", "value" =>
-      for(k <- ["a", "b"], do: [k, %{"type" => "bytes", "value" => :binary.copy("x", 524_288)}])}
+
+    bytes = %{
+      "type" => "map",
+      "value" =>
+        for(k <- ["a", "b"], do: [k, %{"type" => "bytes", "value" => :binary.copy("x", 524_288)}])
+    }
+
     assert_raise MatchError, fn -> Frame.encode(failure.(bytes)) end
-    boundary = %{"type" => "map", "value" =>
-      [["k", %{"type" => "bytes", "value" => :binary.copy("x", 1_048_575)}]]}
+
+    boundary = %{
+      "type" => "map",
+      "value" => [["k", %{"type" => "bytes", "value" => :binary.copy("x", 1_048_575)}]]
+    }
+
     expected = failure.(boundary)
     assert {:ok, ^expected} = Frame.decode(Frame.encode(expected))
   end
@@ -61,17 +79,23 @@ defmodule Snakepit.Core.FrameTest do
   test "maximum physical frame includes its length prefix" do
     build = fn build, last ->
       lengths = List.duplicate(1_048_576, 7) ++ [last]
-      {values, raw_size} = Enum.map_reduce(lengths, 0, fn length, offset ->
-        {%{"type" => "bytes", "value" => %{"offset" => offset, "length" => length}}, offset + length}
-      end)
+
+      {values, raw_size} =
+        Enum.map_reduce(lengths, 0, fn length, offset ->
+          {%{"type" => "bytes", "value" => %{"offset" => offset, "length" => length}},
+           offset + length}
+        end)
+
       metadata = JSON.encode!(%{"type" => "list", "value" => values})
       adjusted = 8_388_608 - 4 - byte_size(metadata) - 7 * 1_048_576
+
       if adjusted == last do
         <<8_388_608::32, byte_size(metadata)::32, metadata::binary, 0::size(raw_size * 8)>>
       else
         build.(build, adjusted)
       end
     end
+
     frame = build.(build, 1_047_552)
     assert byte_size(frame) == 8_388_612
     assert {:ok, message} = Frame.decode(frame)
@@ -82,9 +106,12 @@ defmodule Snakepit.Core.FrameTest do
   end
 
   test "bare integer tokens are bounded before conversion" do
-    json = "{\"protocol\":2,\"kind\":\"request\",\"method\":\"invoke\",\"call_id\":\"" <>
-      String.duplicate("1", 32) <> "\",\"body\":{\"n\":" <> String.duplicate("9", 100_000) <> "}}"
-    frame = <<(byte_size(json) + 4)::32, byte_size(json)::32, json::binary>>
+    json =
+      "{\"protocol\":2,\"kind\":\"request\",\"method\":\"invoke\",\"call_id\":\"" <>
+        String.duplicate("1", 32) <>
+        "\",\"body\":{\"n\":" <> String.duplicate("9", 100_000) <> "}}"
+
+    frame = <<byte_size(json) + 4::32, byte_size(json)::32, json::binary>>
     assert :error = Frame.decode(frame)
   end
 end

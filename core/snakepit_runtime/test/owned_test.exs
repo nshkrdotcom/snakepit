@@ -69,7 +69,18 @@ defmodule Snakepit.Worker.OwnedTest do
     def connect(opts) do
       {:present, incarnation} = Agent.get(opts[:store], & &1.workload)
       send(opts[:test], {:connected, incarnation})
-      {:ok, opts, %{worker_id: "owned-worker", incarnation_id: incarnation, capabilities: %{"serial" => true, "resources" => true, "capability_schema" => "snakepit.capabilities/1", "operations" => %{"example" => true, "snakepit.resource" => true}}}}
+
+      {:ok, opts,
+       %{
+         worker_id: "owned-worker",
+         incarnation_id: incarnation,
+         capabilities: %{
+           "serial" => true,
+           "resources" => true,
+           "capability_schema" => "snakepit.capabilities/1",
+           "operations" => %{"example" => true, "snakepit.resource" => true}
+         }
+       }}
     end
 
     def execute(_, request), do: Snakepit.Core.Outcome.completed(request, nil)
@@ -93,7 +104,8 @@ defmodule Snakepit.Worker.OwnedTest do
          name: endpoint,
          authority_id: "application",
          id: "owned-worker",
-         admission_mode: :trusted_dynamic, binding: Binding,
+         admission_mode: :trusted_dynamic,
+         binding: Binding,
          binding_options: [store: store, test: self()]
        ]}
     )
@@ -134,7 +146,8 @@ defmodule Snakepit.Worker.OwnedTest do
          endpoint: [
            authority_id: "application",
            id: "owned-worker",
-           admission_mode: :trusted_dynamic, binding: FailingBinding,
+           admission_mode: :trusted_dynamic,
+           binding: FailingBinding,
            binding_options: [test: self()]
          ]}
       )
@@ -186,7 +199,8 @@ defmodule Snakepit.Worker.OwnedTest do
          endpoint: [
            authority_id: "application",
            id: "owned-worker",
-           admission_mode: :trusted_dynamic, binding: Binding,
+           admission_mode: :trusted_dynamic,
+           binding: Binding,
            binding_options: [store: store, test: self()]
          ]}
       )
@@ -207,5 +221,4 @@ defmodule Snakepit.Worker.OwnedTest do
     assert Agent.get(store, & &1.generation) == 1
     refute_received {:connected, _}
   end
-
 end

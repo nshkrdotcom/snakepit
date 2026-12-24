@@ -10,7 +10,10 @@ defmodule Snakepit.Jobs do
   @enforce_keys [:directory]
   # Single application store. Never accept tenant identity as a submit option.
   # Multi-principal submission must partition keys and reattest on dispatch.
-  defstruct [:directory, principal: %Snakepit.Core.Principal{kind: :local_host, subject: "application"}]
+  defstruct [
+    :directory,
+    principal: %Snakepit.Core.Principal{kind: :local_host, subject: "application"}
+  ]
 
   def submit_intent(_, %Snakepit.Core.ExecutionProfile.DurableIntent{}),
     do: Snakepit.Core.Error.deferred("principal_bound_durable_admission")
@@ -43,7 +46,7 @@ defmodule Snakepit.Jobs do
   def open(directory) when is_binary(directory) do
     with true <- Path.type(directory) == :absolute,
          {:ok, %{type: :directory, mode: mode, uid: uid}} <- File.lstat(directory),
-         true <- private?(:os.type(),directory,mode,uid) do
+         true <- private?(:os.type(), directory, mode, uid) do
       store = %__MODULE__{directory: directory}
 
       with :ok <- connection(store, [:readwrite, :create], &initialize/1),
@@ -53,30 +56,39 @@ defmodule Snakepit.Jobs do
     end
   end
 
-    # Reject inherited access and junctions. The caller supplies a trusted local
-    # parent. Query ACLs only at open, without embedding a path in source text.
-    defp private?({:win32,_}, directory, _, _) do
-      script = """
-      $ErrorActionPreference = 'Stop'
-      $dir = Get-Item -Force -LiteralPath $env:SNAKEPIT_STORE
-      if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 1}
-      $acl = Get-Acl -LiteralPath $dir.FullName
-      $sid = [Security.Principal.SecurityIdentifier]
-      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-      $rules = $acl.GetAccessRules($true, $true, $sid)
-      if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $me -or
-          $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $me -or
-          $rules[0].AccessControlType -ne 'Allow' -or
-          $rules[0].InheritanceFlags -ne 3 -or $rules[0].PropagationFlags -ne 0) {exit 1}
-      """
-      exe = Path.join(System.fetch_env!("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe")
-      match?({_, 0}, System.cmd(exe, ["-NoProfile", "-NonInteractive", "-Command", script],
-        env: [{"SNAKEPIT_STORE", directory}], stderr_to_stdout: true))
-    rescue
-      _ -> false
-    end
-  defp private?({:unix,:linux}, _, mode, uid) do
-    with 0 <- Bitwise.band(mode,0o077),
+  # Reject inherited access and junctions. The caller supplies a trusted local
+  # parent. Query ACLs only at open, without embedding a path in source text.
+  defp private?({:win32, _}, directory, _, _) do
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $dir = Get-Item -Force -LiteralPath $env:SNAKEPIT_STORE
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 1}
+    $acl = Get-Acl -LiteralPath $dir.FullName
+    $sid = [Security.Principal.SecurityIdentifier]
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rules = $acl.GetAccessRules($true, $true, $sid)
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $me -or
+        $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $me -or
+        $rules[0].AccessControlType -ne 'Allow' -or
+        $rules[0].InheritanceFlags -ne 3 -or $rules[0].PropagationFlags -ne 0) {exit 1}
+    """
+
+    exe =
+      Path.join(System.fetch_env!("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe")
+
+    match?(
+      {_, 0},
+      System.cmd(exe, ["-NoProfile", "-NonInteractive", "-Command", script],
+        env: [{"SNAKEPIT_STORE", directory}],
+        stderr_to_stdout: true
+      )
+    )
+  rescue
+    _ -> false
+  end
+
+  defp private?({:unix, :linux}, _, mode, uid) do
+    with 0 <- Bitwise.band(mode, 0o077),
          {:ok, status} <- File.read("/proc/self/status"),
          [effective] <- Regex.run(~r/^Uid:\s+\d+\s+(\d+)/m, status, capture: :all_but_first) do
       uid == String.to_integer(effective)
@@ -84,7 +96,8 @@ defmodule Snakepit.Jobs do
       _ -> false
     end
   end
-  defp private?(_,_,_,_), do: false
+
+  defp private?(_, _, _, _), do: false
 
   defp initialize(db) do
     with :ok <- DB.execute(db, "BEGIN IMMEDIATE"),
@@ -108,7 +121,10 @@ defmodule Snakepit.Jobs do
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
   defp new_trace do
-    %Snakepit.Core.Trace{trace_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower), span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}
+    %Snakepit.Core.Trace{
+      trace_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
+      span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    }
   end
 
   @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."
@@ -120,16 +136,26 @@ defmodule Snakepit.Jobs do
          true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,
          :ok <- Operation.validate(operation),
          true <- operation.namespace != "snakepit.resource",
-         true <- is_nil(operation.ref), # Contract-bound durable admission is deferred.
+         # Contract-bound durable admission is deferred.
+         true <- is_nil(operation.ref),
          false <- live_resource?(operation.payload),
          {:ok, payload} <- Value.encode(operation.payload) do
       encoded =
-        JSON.encode!(%{namespace: operation.namespace, name: operation.name, ref: operation.ref, payload: payload})
+        JSON.encode!(%{
+          namespace: operation.namespace,
+          name: operation.name,
+          ref: operation.ref,
+          payload: payload
+        })
 
       transaction(store, fn db ->
-        case query(db, "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?", [
-               key
-             ]) do
+        case query(
+               db,
+               "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?",
+               [
+                 key
+               ]
+             ) do
           {:ok, [[id, ^release_id, ^encoded, ^budget_ms]]} ->
             {:ok, id}
 
@@ -157,16 +183,28 @@ defmodule Snakepit.Jobs do
   defp insert(db, key, release_id, encoded, budget_ms, trace) do
     id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
-    correlation = Snakepit.Core.Trace.correlation(%{trace: trace,
-      request_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
-      attempt_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)})
+    correlation =
+      Snakepit.Core.Trace.correlation(%{
+        trace: trace,
+        request_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
+        attempt_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+      })
+
     sql = """
     INSERT INTO jobs_v2(id,submission_key,release_id,operation,budget_ms,deadline_ms,correlation)
     SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM jobs_v2) < 1024
     RETURNING id
     """
 
-    case query(db, sql, [id, key, release_id, encoded, budget_ms, now() + budget_ms, JSON.encode!(correlation)]) do
+    case query(db, sql, [
+           id,
+           key,
+           release_id,
+           encoded,
+           budget_ms,
+           now() + budget_ms,
+           JSON.encode!(correlation)
+         ]) do
       {:ok, [[^id]]} -> {:ok, id}
       {:ok, []} -> {:error, :store_full}
       error -> error
@@ -189,9 +227,20 @@ defmodule Snakepit.Jobs do
   end
 
   def status(store, id) do
-    read(store, id, "state,incarnation,release_id,correlation", fn [state, incarnation, release_id, raw] ->
+    read(store, id, "state,incarnation,release_id,correlation", fn [
+                                                                     state,
+                                                                     incarnation,
+                                                                     release_id,
+                                                                     raw
+                                                                   ] ->
       with {:ok, correlation} <- stored_json(raw) do
-        {:ok, %{state: state, incarnation: incarnation, release_id: release_id, correlation: correlation}}
+        {:ok,
+         %{
+           state: state,
+           incarnation: incarnation,
+           release_id: release_id,
+           correlation: correlation
+         }}
       end
     end)
   end

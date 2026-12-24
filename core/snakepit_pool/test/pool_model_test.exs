@@ -19,8 +19,15 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "scope selects its endpoint without a pool affinity registry" do
-    scope = %Scope{authority_id: "host", authority_epoch: "epoch", domain_id: "b",
-      domain_epoch: "guest", id: "scope", owner_id: "owner"}
+    scope = %Scope{
+      authority_id: "host",
+      authority_epoch: "epoch",
+      domain_id: "b",
+      domain_epoch: "guest",
+      id: "scope",
+      owner_id: "owner"
+    }
+
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
     assert {:dispatch, _, target} = Model.offer(state, :request, scope)
     assert target == worker("b")
@@ -37,8 +44,15 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "a blocked scoped queue does not prevent an idle member receiving work" do
-    scope_a = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
-      domain_epoch: "g", id: "s", owner_id: "o"}
+    scope_a = %Scope{
+      authority_id: "host",
+      authority_epoch: "e",
+      domain_id: "a",
+      domain_epoch: "g",
+      id: "s",
+      owner_id: "o"
+    }
+
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 1)
     assert {:dispatch, state, _} = Model.offer(state, :active_a, scope_a)
     assert {:queued, state} = Model.offer(state, :queued_a, scope_a)
@@ -54,14 +68,29 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "a scope outside membership is rejected before dispatch" do
-    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "missing",
-      domain_epoch: "g", id: "s", owner_id: "o"}
+    scope = %Scope{
+      authority_id: "host",
+      authority_epoch: "e",
+      domain_id: "missing",
+      domain_epoch: "g",
+      id: "s",
+      owner_id: "o"
+    }
+
     state = Model.new([worker("a")], [])
     assert {:error, :scope_worker_unavailable, ^state} = Model.offer(state, :one, scope)
   end
+
   test "permanently excluded scoped work is discoverable and new offers fail immediately" do
-    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
-      domain_epoch: "g", id: "s", owner_id: "o"}
+    scope = %Scope{
+      authority_id: "host",
+      authority_epoch: "e",
+      domain_id: "a",
+      domain_epoch: "g",
+      id: "s",
+      owner_id: "o"
+    }
+
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
     {:dispatch, state, _} = Model.offer(state, :active, scope)
     {:queued, state} = Model.offer(state, :queued, scope)
@@ -86,10 +115,18 @@ defmodule Snakepit.Pool.ModelTest do
   test "unavailable queued operation does not block a different available operation" do
     target = worker("a")
     state = Model.new([target], max_queue: 2, observe?: true)
-    facts = %Snakepit.Core.Eligibility{authority_id: "host", worker_id: "a",
-      readiness: :workload_ready, admission: :available,
-      capabilities: %{"capability_schema" => "snakepit.capabilities/1",
-        "operations" => %{"available" => true}}}
+
+    facts = %Snakepit.Core.Eligibility{
+      authority_id: "host",
+      worker_id: "a",
+      readiness: :workload_ready,
+      admission: :available,
+      capabilities: %{
+        "capability_schema" => "snakepit.capabilities/1",
+        "operations" => %{"available" => true}
+      }
+    }
+
     state = Model.update_eligibility(state, target, facts)
     assert {:queued, state} = Model.offer(state, :unavailable, nil, {nil, "unavailable"})
     assert {:dispatch, next, ^target} = Model.offer(state, :available, nil, {nil, "available"})
@@ -97,8 +134,15 @@ defmodule Snakepit.Pool.ModelTest do
   end
 
   test "deferred scope keeps its order without holding a different free member" do
-    scope = %Scope{authority_id: "host", authority_epoch: "e", domain_id: "a",
-      domain_epoch: "g", id: "s", owner_id: "o"}
+    scope = %Scope{
+      authority_id: "host",
+      authority_epoch: "e",
+      domain_id: "a",
+      domain_epoch: "g",
+      id: "s",
+      owner_id: "o"
+    }
+
     state = Model.new([worker("a"), worker("b")], max_active: 2, max_queue: 2)
     {:dispatch, state, _} = Model.offer(state, :scoped, scope)
     {:queued, state} = Model.defer(state, :scoped, scope, nil)
@@ -107,5 +151,4 @@ defmodule Snakepit.Pool.ModelTest do
     assert target == worker("b")
     assert Enum.map(next.queue, &elem(&1, 0)) == [:scoped]
   end
-
 end

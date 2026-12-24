@@ -10,37 +10,67 @@ defmodule Contract.DirectTest do
   end
 
   property "P1 histories preserve routing, values, certainty and correlation", ctx do
-    leaf = one_of([integer(-9_223_372_036_854_775_808..9_223_372_036_854_775_807),
-                   string(:utf8, max_length: 32), boolean(), constant(nil),
-                   map(binary(max_length: 64), &%Value.Bytes{data: &1})])
-    value = one_of([leaf, list_of(leaf, max_length: 5),
-                    fixed_map(%{"type" => constant("handle"), "value" => list_of(leaf, max_length: 3)})])
+    leaf =
+      one_of([
+        integer(-9_223_372_036_854_775_808..9_223_372_036_854_775_807),
+        string(:utf8, max_length: 32),
+        boolean(),
+        constant(nil),
+        map(binary(max_length: 64), &%Value.Bytes{data: &1})
+      ])
+
+    value =
+      one_of([
+        leaf,
+        list_of(leaf, max_length: 5),
+        fixed_map(%{"type" => constant("handle"), "value" => list_of(leaf, max_length: 3)})
+      ])
+
     command = tuple({member_of(["a", "b"]), member_of(["echo", "fail", "deny"]), value})
-    check all commands <- list_of(command, min_length: 1, max_length: 20), max_runs: 100 do
+
+    check all(commands <- list_of(command, min_length: 1, max_length: 20), max_runs: 100) do
       # A fresh journal for every replay and shrink. Keep both clients warm.
       Agent.update(ctx.book, fn _ -> [] end)
-      expected = for {id, name, data} <- commands, reduce: [] do
-        history ->
-          req = request(name, data)
-          req = if name == "deny", do: %{req | requirements: %Requirements{approved_fences: []}}, else: req
-          call = if id == "a", do: ctx.a, else: ctx.b
-          result = call.(req)
-          assert {result.request_id, result.attempt_id, result.trace} ==
-                   {req.request_id, req.attempt_id, req.trace}
-          case name do
-            "echo" -> assert %Outcome{status: :completed, error: nil, value: ^data} = result
-            "fail" -> assert %Outcome{status: :completed, error: %{code: :domain_error}} = result
-            "deny" -> assert %Outcome{status: :rejected} = result
-          end
-          if name == "deny", do: history, else: [{id, req.attempt_id, data} | history]
-      end
+
+      expected =
+        for {id, name, data} <- commands, reduce: [] do
+          history ->
+            req = request(name, data)
+
+            req =
+              if name == "deny",
+                do: %{req | requirements: %Requirements{approved_fences: []}},
+                else: req
+
+            call = if id == "a", do: ctx.a, else: ctx.b
+            result = call.(req)
+
+            assert {result.request_id, result.attempt_id, result.trace} ==
+                     {req.request_id, req.attempt_id, req.trace}
+
+            case name do
+              "echo" ->
+                assert %Outcome{status: :completed, error: nil, value: ^data} = result
+
+              "fail" ->
+                assert %Outcome{status: :completed, error: %{code: :domain_error}} = result
+
+              "deny" ->
+                assert %Outcome{status: :rejected} = result
+            end
+
+            if name == "deny", do: history, else: [{id, req.attempt_id, data} | history]
+        end
+
       assert history(ctx.book) == Enum.reverse(expected)
     end
   end
 
   property "P2 either worker may stall without serializing its sibling", ctx do
-    check all {first, count, value} <- tuple({boolean(), integer(1..4), integer(-100..100)}),
-              max_runs: 20 do
+    check all(
+            {first, count, value} <- tuple({boolean(), integer(1..4), integer(-100..100)}),
+            max_runs: 20
+          ) do
       Agent.update(ctx.book, fn _ -> [] end)
       {a, b, left, right} = if first, do: {ctx.a, ctx.b, "a", "b"}, else: {ctx.b, ctx.a, "b", "a"}
       req = request("park", value)
@@ -50,9 +80,11 @@ defmodule Contract.DirectTest do
       contenders = for n <- 1..count, do: Task.async(fn -> a.(request("echo", n)) end)
       other = request("echo", value)
       assert %{status: :completed, value: ^value} = b.(other)
+
       for task <- contenders do
         assert %{status: :rejected, error: %{code: :busy}} = Task.await(task)
       end
+
       send(barrier, :reply)
       assert %{status: :completed, attempt_id: ^attempt, value: ^value} = Task.await(parked)
       assert history(ctx.book) == [{left, attempt, value}, {right, other.attempt_id, value}]
@@ -68,25 +100,45 @@ defmodule Contract.DirectTest do
   end
 
   test "P3 refuse invalid budgets, capabilities and oversized data before effects", ctx do
-    for req <- [request("echo", nil, 0), request("echo", String.duplicate("x", 1_048_577)),
-                %{request("echo", nil) | requirements: %Requirements{capabilities: %{"missing" => true}}}] do
+    for req <- [
+          request("echo", nil, 0),
+          request("echo", String.duplicate("x", 1_048_577)),
+          %{
+            request("echo", nil)
+            | requirements: %Requirements{capabilities: %{"missing" => true}}
+          }
+        ] do
       assert %{status: :rejected} = ctx.a.(req)
     end
+
     assert history(ctx.book) == []
   end
 
   test "P3 local resources cannot escape inside an ordinary copied argument", ctx do
     local = %Snakepit.Core.DataPlane.LocalResource{
-      domain: "a", epoch: 1, type_id: "frame", token: 42, owner_lane: "capture", release: :explicit
+      domain: "a",
+      epoch: 1,
+      type_id: "frame",
+      token: 42,
+      owner_lane: "capture",
+      release: :explicit
     }
+
     assert %{status: :rejected} = ctx.a.(request("echo", [%{"buffer" => local}]))
     assert history(ctx.book) == []
   end
 
   test "P3 completed work with a bad typed value is quarantined before reuse", ctx do
     checked = start("typed", ctx.book, :typed)
-    assert %{status: :completed, result_validity: :invalid, resource_safety: :quarantine,
-             value: nil, error: %{code: :invalid_foreign_result}} = checked.(request("echo", "bad"))
+
+    assert %{
+             status: :completed,
+             result_validity: :invalid,
+             resource_safety: :quarantine,
+             value: nil,
+             error: %{code: :invalid_foreign_result}
+           } = checked.(request("echo", "bad"))
+
     assert %{status: :rejected} = checked.(request("echo", 42))
     assert [{"typed", _, "bad"}] = history(ctx.book)
   end

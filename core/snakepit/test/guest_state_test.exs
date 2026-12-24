@@ -2,33 +2,65 @@ defmodule Snakepit.Worker.Guest.StateTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{GuestMessage, Invocation, OperationRef, Request, Target, Trace}
   alias Snakepit.Worker.Guest.State
+
   defp base do
-    State.new(%{id: "worker", containment: :group, ttl: nil, catalog: nil},
-      %{target: %Target{authority_id: "authority", selector: {:worker, "worker"}},
-        sid: <<1::128>>, hello: %{}}, 0)
+    State.new(
+      %{id: "worker", containment: :group, ttl: nil, catalog: nil},
+      %{
+        target: %Target{authority_id: "authority", selector: {:worker, "worker"}},
+        sid: <<1::128>>,
+        hello: %{}
+      },
+      0
+    )
   end
+
   defp step(state, event, time \\ 1) do
-    State.step(state, {:input, event, Enum.map(1..32, fn _ -> make_ref() end),
-      %{packet: String.duplicate("a", 32), scope: String.duplicate("b", 32), write: <<3::128>>}}, time)
+    State.step(
+      state,
+      {:input, event, Enum.map(1..32, fn _ -> make_ref() end),
+       %{packet: String.duplicate("a", 32), scope: String.duplicate("b", 32), write: <<3::128>>}},
+      time
+    )
   end
+
   defp request do
-    %Request{request_id: String.duplicate("1", 32), attempt_id: String.duplicate("2", 32),
+    %Request{
+      request_id: String.duplicate("1", 32),
+      attempt_id: String.duplicate("2", 32),
       trace: %Trace{trace_id: String.duplicate("3", 32), span_id: String.duplicate("4", 16)},
-      budget_ms: 1000, operation: %Invocation{ref: OperationRef.new("operation", "interface"), input: nil}}
+      budget_ms: 1000,
+      operation: %Invocation{ref: OperationRef.new("operation", "interface"), input: nil}
+    }
   end
+
   defp reading(channel, packet \\ nil) do
     token = make_ref()
-    state = %{base() | phase: :ready, packet: packet, acquired: true,
-      pending: %{token => %{command: {:read, channel, 0, 100}, accepted: true}},
-      reading: MapSet.new([channel])}
+
+    state = %{
+      base()
+      | phase: :ready,
+        packet: packet,
+        acquired: true,
+        pending: %{token => %{command: {:read, channel, 0, 100}, accepted: true}},
+        reading: MapSet.new([channel])
+    }
+
     {state, token}
   end
 
   test "zero-advance EOF terminates a stderr read without another read" do
     {state, token} = reading(:stderr)
     state = %{state | lane: true}
-    {next, effects} = step(state, {:custody, {:result, token, :read,
-      %{channel: :stderr, cursor: 0, next_cursor: 0, data: "", eof?: true, gap: nil}}})
+
+    {next, effects} =
+      step(
+        state,
+        {:custody,
+         {:result, token, :read,
+          %{channel: :stderr, cursor: 0, next_cursor: 0, data: "", eof?: true, gap: nil}}}
+      )
+
     assert MapSet.member?(next.eof, :stderr)
     assert :release_lane in effects
     refute Enum.any?(effects, &match?({:custody, _, {:read, _, _, _}, _, _}, &1))
@@ -37,8 +69,22 @@ defmodule Snakepit.Worker.Guest.StateTest do
   test "stderr gap is consumed and acknowledged, stdout gap retires custody" do
     for channel <- [:stderr, :stdout] do
       {state, token} = reading(channel)
-      {next, effects} = step(state, {:custody, {:result, token, :read,
-        %{channel: channel, cursor: 0, next_cursor: 4, data: "", eof?: false, gap: {0, 4, :truncated}}}})
+
+      {next, effects} =
+        step(
+          state,
+          {:custody,
+           {:result, token, :read,
+            %{
+              channel: channel,
+              cursor: 0,
+              next_cursor: 4,
+              data: "",
+              eof?: false,
+              gap: {0, 4, :truncated}
+            }}}
+        )
+
       if channel == :stderr do
         assert next.stderr == 4
         assert Enum.any?(effects, &match?({:custody, _, {:ack, :stderr, 4}, _, _}, &1))
@@ -52,8 +98,22 @@ defmodule Snakepit.Worker.Guest.StateTest do
   test "invalid cursor and zero-progress non-EOF cannot spin" do
     for {cursor, next_cursor, data} <- [{1, 2, "x"}, {0, 0, ""}, {0, 3, "x"}] do
       {state, token} = reading(:stderr)
-      {next, _} = step(state, {:custody, {:result, token, :read,
-        %{channel: :stderr, cursor: cursor, next_cursor: next_cursor, data: data, eof?: false, gap: nil}}})
+
+      {next, _} =
+        step(
+          state,
+          {:custody,
+           {:result, token, :read,
+            %{
+              channel: :stderr,
+              cursor: cursor,
+              next_cursor: next_cursor,
+              data: data,
+              eof?: false,
+              gap: nil
+            }}}
+        )
+
       assert next.phase == :closing
     end
   end
@@ -62,7 +122,13 @@ defmodule Snakepit.Worker.Guest.StateTest do
     {starting, _} = step(base(), :start)
     acquire = starting.acquire
     {closing, _} = step(starting, {:stop, {self(), make_ref()}})
-    facts = %{identity: %{id: starting.sid}, freshness: :authoritative, containment_actual: :group}
+
+    facts = %{
+      identity: %{id: starting.sid},
+      freshness: :authoritative,
+      containment_actual: :group
+    }
+
     {next, effects} = step(closing, {:custody, {:acquired, acquire, facts}})
     assert next.sid == starting.sid and next.acquired
     assert next.phase == :closing
@@ -72,11 +138,40 @@ defmodule Snakepit.Worker.Guest.StateTest do
 
   test "dead parked caller cannot cancel renewal or be resurrected" do
     monitor = make_ref()
-    caller = %{owner: self(), token: make_ref(), monitor: monitor, timer: make_ref(), request: request(), deadline: 100}
-    lease = %{seq: 1, pending: true, due: false, until: 200, hard: 1000, ttl: 300,
-      reserve: 10, sent_at: 0, renew_timer: make_ref(), expiry: make_ref()}
+
+    caller = %{
+      owner: self(),
+      token: make_ref(),
+      monitor: monitor,
+      timer: make_ref(),
+      request: request(),
+      deadline: 100
+    }
+
+    lease = %{
+      seq: 1,
+      pending: true,
+      due: false,
+      until: 200,
+      hard: 1000,
+      ttl: 300,
+      reserve: 10,
+      sent_at: 0,
+      renew_timer: make_ref(),
+      expiry: make_ref()
+    }
+
     packet = GuestMessage.request("renew", String.duplicate("a", 32), %{"renewal_seq" => "1"})
-    state = %{base() | phase: :ready, lease: lease, packet: packet, refreshing: caller, lane: true}
+
+    state = %{
+      base()
+      | phase: :ready,
+        lease: lease,
+        packet: packet,
+        refreshing: caller,
+        lane: true
+    }
+
     {dead, effects} = step(state, {:down, monitor, self()})
     assert dead.refreshing == nil and dead.packet == packet and dead.lease == lease
     refute Enum.any?(effects, &match?({:custody, _, :kill, _, _}, &1))
@@ -88,10 +183,26 @@ defmodule Snakepit.Worker.Guest.StateTest do
   test "unaccepted writes are canceled before a rejected caller releases its lane" do
     token = make_ref()
     timer = make_ref()
-    active = %{owner: self(), token: make_ref(), request: request(), monitor: make_ref(),
-      timer: timer, dispatched: false, stage: :preparing, deadline: 10}
-    state = %{base() | phase: :ready, active: active, lane: true,
-      pending: %{token => %{command: {:write, <<1::128>>, 0, "x"}, accepted: false}}}
+
+    active = %{
+      owner: self(),
+      token: make_ref(),
+      request: request(),
+      monitor: make_ref(),
+      timer: timer,
+      dispatched: false,
+      stage: :preparing,
+      deadline: 10
+    }
+
+    state = %{
+      base()
+      | phase: :ready,
+        active: active,
+        lane: true,
+        pending: %{token => %{command: {:write, <<1::128>>, 0, "x"}, accepted: false}}
+    }
+
     {next, effects} = step(state, {:timer, timer}, 10)
     refute State.pending?(next, token)
     assert Enum.count(effects, &match?({:deliver, _, _}, &1)) == 1
@@ -103,11 +214,27 @@ defmodule Snakepit.Worker.Guest.StateTest do
     token = make_ref()
     timer = make_ref()
     wake = make_ref()
-    active = %{owner: self(), token: make_ref(), request: request(), monitor: make_ref(),
-      timer: timer, dispatched: false, stage: :preparing, deadline: 10}
-    state = %{base() | phase: :ready, active: active, lane: true,
-      carrier: %{token: token, bytes: "frame", kind: :packet, deadline: 10, wake: wake},
-      pending: %{token => %{command: :carrier, accepted: false}}}
+
+    active = %{
+      owner: self(),
+      token: make_ref(),
+      request: request(),
+      monitor: make_ref(),
+      timer: timer,
+      dispatched: false,
+      stage: :preparing,
+      deadline: 10
+    }
+
+    state = %{
+      base()
+      | phase: :ready,
+        active: active,
+        lane: true,
+        carrier: %{token: token, bytes: "frame", kind: :packet, deadline: 10, wake: wake},
+        pending: %{token => %{command: :carrier, accepted: false}}
+    }
+
     {next, effects} = step(state, {:timer, timer}, 10)
     assert next.carrier == nil
     refute State.pending?(next, token)
@@ -120,9 +247,14 @@ defmodule Snakepit.Worker.Guest.StateTest do
 
   test "busy local packet retries exact bytes under its original deadline" do
     token = make_ref()
-    state = %{base() | phase: :ready,
-      carrier: %{token: token, bytes: "frame", kind: :packet, deadline: 30, wake: nil},
-      pending: %{token => %{command: :carrier, accepted: false}}}
+
+    state = %{
+      base()
+      | phase: :ready,
+        carrier: %{token: token, bytes: "frame", kind: :packet, deadline: 30, wake: nil},
+        pending: %{token => %{command: :carrier, accepted: false}}
+    }
+
     {busy, _} = step(state, {:carrier, token, :busy}, 1)
     {retry, effects} = step(busy, {:timer, busy.carrier.wake}, 11)
     assert {:carrier_send, token, "frame", 30} in effects

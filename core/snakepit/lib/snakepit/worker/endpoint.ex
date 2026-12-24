@@ -970,13 +970,22 @@ defmodule Snakepit.Worker.Endpoint do
   def handle_info({:snakepit_custody_lost, pid}, %{ownership: {:owned, custodian}} = state) do
     if GenServer.whereis(custodian) == pid do
       state = clear_publication(state)
-      state = %{state | eligibility: :quarantined, transport_state: :session_lost, custody_lost: true}
-      state = if state.active do
-        Task.shutdown(state.active.task, :brutal_kill)
-        settle(state, {:fail, :custody_lost})
-      else
+
+      state = %{
         state
-      end
+        | eligibility: :quarantined,
+          transport_state: :session_lost,
+          custody_lost: true
+      }
+
+      state =
+        if state.active do
+          Task.shutdown(state.active.task, :brutal_kill)
+          settle(state, {:fail, :custody_lost})
+        else
+          state
+        end
+
       Enum.each(state.scopes, fn {_, entry} -> Process.demonitor(entry.monitor, [:flush]) end)
       disconnect_async(state, state.connection)
 

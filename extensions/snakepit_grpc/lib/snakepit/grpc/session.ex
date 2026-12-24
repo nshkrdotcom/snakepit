@@ -93,7 +93,12 @@ defmodule Snakepit.GRPC.Session do
              fence: fence,
              expires_at: started + config.session_ttl_ms,
              timer: timer,
-             expiry_timer: Process.send_after(self(), {:lease_expired, started + config.session_ttl_ms}, max(0, started + config.session_ttl_ms - now())),
+             expiry_timer:
+               Process.send_after(
+                 self(),
+                 {:lease_expired, started + config.session_ttl_ms},
+                 max(0, started + config.session_ttl_ms - now())
+               ),
              renewal: nil,
              renewal_sequence: 0,
              lost: false
@@ -134,16 +139,30 @@ defmodule Snakepit.GRPC.Session do
 
   @impl true
   def handle_info(:renew, %{lost: true} = state), do: {:noreply, state}
-  def handle_info(:renew, %{renewal: renewal} = state) when not is_nil(renewal), do: {:noreply, state}
+
+  def handle_info(:renew, %{renewal: renewal} = state) when not is_nil(renewal),
+    do: {:noreply, state}
+
   def handle_info(:renew, state) do
     started = now()
     timeout = min(min(div(state.config.session_ttl_ms, 3), 1000), state.expires_at - started)
+
     if timeout > 0 do
       token = make_ref()
       owner = self()
-      {pid, monitor} = spawn_monitor(fn -> send(owner, {:renewed, token, renew(state, timeout)}) end)
-      renewal = %{token: token, pid: pid, monitor: monitor, started: started,
-        fence: state.fence, sequence: state.renewal_sequence + 1}
+
+      {pid, monitor} =
+        spawn_monitor(fn -> send(owner, {:renewed, token, renew(state, timeout)}) end)
+
+      renewal = %{
+        token: token,
+        pid: pid,
+        monitor: monitor,
+        started: started,
+        fence: state.fence,
+        sequence: state.renewal_sequence + 1
+      }
+
       {:noreply, %{state | renewal: renewal, renewal_sequence: renewal.sequence, timer: nil}}
     else
       {:noreply, lose(state)}
@@ -153,21 +172,33 @@ defmodule Snakepit.GRPC.Session do
   def handle_info({:renewed, token, result}, %{renewal: %{token: token} = renewal} = state) do
     Process.demonitor(renewal.monitor, [:flush])
     next = %{state | renewal: nil}
-    if result == :ok and not state.lost and now() < state.expires_at and renewal.fence == state.fence do
+
+    if result == :ok and not state.lost and now() < state.expires_at and
+         renewal.fence == state.fence do
       Process.cancel_timer(state.expiry_timer)
       expires = renewal.started + state.config.session_ttl_ms
       timer = Process.send_after(self(), :renew, div(max(0, expires - now()), 3))
-      expiry_timer = Process.send_after(self(), {:lease_expired, expires}, max(0, expires - now()))
+
+      expiry_timer =
+        Process.send_after(self(), {:lease_expired, expires}, max(0, expires - now()))
+
       {:noreply, %{next | expires_at: expires, timer: timer, expiry_timer: expiry_timer}}
     else
       {:noreply, lose(next)}
     end
   end
-  def handle_info({:lease_expired, expires}, %{expires_at: expires} = state), do: {:noreply, lose(state)}
+
+  def handle_info({:lease_expired, expires}, %{expires_at: expires} = state),
+    do: {:noreply, lose(state)}
+
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{owner_monitor: monitor} = state),
     do: {:stop, :normal, lose(state)}
-  def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{renewal: %{monitor: monitor}} = state),
-    do: {:noreply, lose(%{state | renewal: nil})}
+
+  def handle_info(
+        {:DOWN, monitor, :process, _pid, _reason},
+        %{renewal: %{monitor: monitor}} = state
+      ),
+      do: {:noreply, lose(%{state | renewal: nil})}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -280,6 +311,7 @@ defmodule Snakepit.GRPC.Session do
   end
 
   defp lose(%{lost: true} = state), do: state
+
   defp lose(state) do
     next = cancel_maintenance(state)
     send(state.owner, {:snakepit_binding_event, self(), {:session_lost, state.fence}})
@@ -291,25 +323,36 @@ defmodule Snakepit.GRPC.Session do
   defp cancel_maintenance(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     if state.expiry_timer, do: Process.cancel_timer(state.expiry_timer)
+
     if state.renewal do
       Process.demonitor(state.renewal.monitor, [:flush])
       Process.exit(state.renewal.pid, :kill)
     end
+
     %{state | timer: nil, expiry_timer: nil, renewal: nil}
   end
 
   defp close_state(state) do
     next = cancel_maintenance(state)
+
     if next.channel do
       spawn(fn ->
         if not next.lost do
           with {:ok, frame} <- Codec.frame(next.fence, next.config.max_frame_bytes) do
-            rpc(:close, next.channel, frame, next.metadata, min(1000, div(next.config.session_ttl_ms, 3)))
+            rpc(
+              :close,
+              next.channel,
+              frame,
+              next.metadata,
+              min(1000, div(next.config.session_ttl_ms, 3))
+            )
           end
         end
+
         disconnect_channel(next.channel)
       end)
     end
+
     %{next | lost: true, channel: nil, metadata: %{}}
   end
 

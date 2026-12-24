@@ -113,8 +113,9 @@ defmodule Snakepit.Core.Frame do
     do: is_binary(value) and byte_size(value) in minimum..maximum and String.valid?(value)
 
   defp identity?(value),
-    do: is_binary(value) and value != String.duplicate("0", 32) and
-      Regex.match?(~r/\A[0-9a-f]{32}\z/, value)
+    do:
+      is_binary(value) and value != String.duplicate("0", 32) and
+        Regex.match?(~r/\A[0-9a-f]{32}\z/, value)
 
   defp finite?(value) do
     <<_::1, exponent::11, _::52>> = <<value::float-64>>
@@ -133,15 +134,33 @@ defmodule Snakepit.Core.Frame do
   defp typed?(%{"type" => kind, "value" => child} = value, handles, depth) do
     fields?(value, ~w(type value)) and
       case kind do
-        "boolean" -> is_boolean(child)
-        "integer" -> text?(child, 4096, 1) and Regex.match?(~r/\A(?:0|-?[1-9][0-9]*)\z/, child)
-        "float" -> is_float(child) and finite?(child)
-        "string" -> text?(child, @meta, 0)
-        "bytes" -> is_binary(child) and byte_size(child) <= @meta
-        "list" -> is_list(child) and length(child) <= 10_000 and Enum.all?(child, &typed?(&1, handles, depth + 1))
-        "map" -> pairs?(child, handles, depth)
-        "handle" -> handles and handle?(child)
-        _ -> false
+        "boolean" ->
+          is_boolean(child)
+
+        "integer" ->
+          text?(child, 4096, 1) and Regex.match?(~r/\A(?:0|-?[1-9][0-9]*)\z/, child)
+
+        "float" ->
+          is_float(child) and finite?(child)
+
+        "string" ->
+          text?(child, @meta, 0)
+
+        "bytes" ->
+          is_binary(child) and byte_size(child) <= @meta
+
+        "list" ->
+          is_list(child) and length(child) <= 10_000 and
+            Enum.all?(child, &typed?(&1, handles, depth + 1))
+
+        "map" ->
+          pairs?(child, handles, depth)
+
+        "handle" ->
+          handles and handle?(child)
+
+        _ ->
+          false
       end
   end
 
@@ -170,21 +189,32 @@ defmodule Snakepit.Core.Frame do
 
   defp portable_budget(%{"type" => kind} = value, depth, state) do
     child = value["value"]
-    extra = case kind do
-      "boolean" -> 1
-      "float" -> 8
-      kind when kind in ["string", "integer", "bytes"] -> byte_size(child)
-      "extension" -> byte_size(value["namespace"]) + byte_size(value["name"])
-      _ -> 0
-    end
+
+    extra =
+      case kind do
+        "boolean" -> 1
+        "float" -> 8
+        kind when kind in ["string", "integer", "bytes"] -> byte_size(child)
+        "extension" -> byte_size(value["namespace"]) + byte_size(value["name"])
+        _ -> 0
+      end
+
     next = charge(depth, state, extra)
+
     case kind do
-      "extension" -> portable_budget(child, depth + 1, next)
-      "list" -> Enum.reduce(child, next, &portable_budget(&1, depth + 1, &2))
-      "map" -> Enum.reduce(child, next, fn [key, item], acc ->
-        portable_budget(item, depth + 1, charge(depth + 1, acc, byte_size(key)))
-      end)
-      _ -> next
+      "extension" ->
+        portable_budget(child, depth + 1, next)
+
+      "list" ->
+        Enum.reduce(child, next, &portable_budget(&1, depth + 1, &2))
+
+      "map" ->
+        Enum.reduce(child, next, fn [key, item], acc ->
+          portable_budget(item, depth + 1, charge(depth + 1, acc, byte_size(key)))
+        end)
+
+      _ ->
+        next
     end
   end
 
@@ -208,18 +238,25 @@ defmodule Snakepit.Core.Frame do
        when is_integer(protocol) and protocol == 2 and method in @methods do
     identity?(call) and
       case {value["kind"], value["status"]} do
-        {"request", nil} -> fields?(value, ~w(protocol kind method call_id body)) and is_map(value["body"])
-        {"reply", "ok"} -> fields?(value, ~w(protocol kind method call_id status body)) and is_map(value["body"])
+        {"request", nil} ->
+          fields?(value, ~w(protocol kind method call_id body)) and is_map(value["body"])
+
+        {"reply", "ok"} ->
+          fields?(value, ~w(protocol kind method call_id status body)) and is_map(value["body"])
+
         {"reply", status} when status in ["rejected", "unknown"] ->
           fields?(value, ~w(protocol kind method call_id status error)) and error?(value["error"])
-        _ -> false
+
+        _ ->
+          false
       end
   end
 
   defp root?(_), do: false
 
   defp context(%{"method" => "hello", "body" => body} = message, opts) do
-    ttl = Map.fetch!(body, if(message["kind"] == "request", do: "session_ttl_ms", else: "lease_ms"))
+    ttl =
+      Map.fetch!(body, if(message["kind"] == "request", do: "session_ttl_ms", else: "lease_ms"))
 
     case body["session_lifetime"] do
       "linked" -> true = opts[:linked] == true and is_nil(ttl)
@@ -227,10 +264,13 @@ defmodule Snakepit.Core.Frame do
     end
 
     if request = opts[:request] do
-      keys = ~w(worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime)
-      true = request["call_id"] == message["call_id"] and
-        Enum.all?(keys, &(Map.has_key?(body, &1) and Map.has_key?(request["body"], &1))) and
-        Map.take(request["body"], keys) == Map.take(body, keys)
+      keys =
+        ~w(worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime)
+
+      true =
+        request["call_id"] == message["call_id"] and
+          Enum.all?(keys, &(Map.has_key?(body, &1) and Map.has_key?(request["body"], &1))) and
+          Map.take(request["body"], keys) == Map.take(body, keys)
     end
 
     :ok
@@ -241,7 +281,8 @@ defmodule Snakepit.Core.Frame do
   def feed(buffer, chunk, opts \\ [])
 
   def feed(buffer, chunk, opts)
-      when is_binary(buffer) and is_binary(chunk) and byte_size(buffer) <= @cap + 4 and byte_size(chunk) <= @cap + 4,
+      when is_binary(buffer) and is_binary(chunk) and byte_size(buffer) <= @cap + 4 and
+             byte_size(chunk) <= @cap + 4,
       do: split(buffer <> chunk, opts, [])
 
   def feed(_, _, _), do: :error

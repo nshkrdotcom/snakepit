@@ -4,7 +4,13 @@ defmodule Contract.PlacementTest do
 
   test "a peer may spend time but cannot replace the authority of an in-flight request" do
     member = %{node: "west", authority_id: "service", authority_epoch: "term-7"}
-    target = %Target{node: member.node, authority_id: member.authority_id, selector: {:worker, "one"}}
+
+    target = %Target{
+      node: member.node,
+      authority_id: member.authority_id,
+      selector: {:worker, "one"}
+    }
+
     req = Contract.Client.request("echo", 12, 100)
     envelope = %Placement{target: target, authority_epoch: member.authority_epoch, request: req}
     assert {:ok, sent} = Placement.forward(envelope, member, 31)

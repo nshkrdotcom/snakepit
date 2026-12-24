@@ -72,7 +72,9 @@ fn stalled_output_has_a_progress_deadline() {
     runtime().block_on(async {
         let (tx, _rx) = mpsc::channel(1);
         let output = OutputOwner { tx };
-        let result = output.until(b"bound".to_vec(), tokio::time::Instant::now()).await;
+        let result = output
+            .until(b"bound".to_vec(), tokio::time::Instant::now())
+            .await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     });
 }
@@ -84,7 +86,9 @@ fn reject_wrong_proof_before_sending_credentials() {
         let (_tx, rx) = mpsc::channel(1);
         let (tx, _output) = mpsc::channel(1);
         client.write_all(&[1; 32]).await.unwrap();
-        let error = relay(&mut peer, &[2; 64], rx, &OutputOwner { tx }).await.unwrap_err();
+        let error = relay(&mut peer, &[2; 64], rx, &OutputOwner { tx })
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         drop(peer);
         assert_eq!(client.read(&mut [0]).await.unwrap(), 0);

@@ -12,47 +12,80 @@ defmodule Snakepit.Direct do
   @type t :: %__MODULE__{}
 
   def start_link(profile, %{provider: provider} = custody) do
-    with :ok <- launch_profile(profile), :ok <- provider(provider, :launch, 2),
+    with :ok <- launch_profile(profile),
+         :ok <- provider(provider, :launch, 2),
          :ok <- channel(Map.get(profile, :channel, :stdio)) do
       provider.launch(profile, Map.delete(custody, :provider))
     end
   end
+
   def start_link(_, _), do: {:error, Error.new(:invalid_custody)}
 
   def reclaim(%{provider: provider} = custody) do
     with :ok <- provider(provider, :reclaim, 1),
-      do: provider.reclaim(Map.delete(custody, :provider))
+         do: provider.reclaim(Map.delete(custody, :provider))
   end
+
   def reclaim(_), do: {:error, Error.new(:invalid_custody)}
 
   defp provider(module, callback, arity) do
     cond do
       not is_atom(module) or module in [nil, true, false] or not Code.ensure_loaded?(module) ->
         {:error, Error.new(:invalid_custody)}
+
       not function_exported?(module, callback, arity) ->
         {:error, Error.new(:unsupported, "Custody provider does not implement this operation")}
-      true -> :ok
+
+      true ->
+        :ok
     end
   end
-  defp launch_profile(%{id: id, exe: exe, argv: argv,
-         catalog: %Snakepit.Core.Catalog{} = catalog, digest: digest, release: release} = profile) do
+
+  defp launch_profile(
+         %{
+           id: id,
+           exe: exe,
+           argv: argv,
+           catalog: %Snakepit.Core.Catalog{} = catalog,
+           digest: digest,
+           release: release
+         } = profile
+       ) do
     env = Map.get(profile, :env, %{})
-    valid = Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel] == [] and
-      Snakepit.Core.Contract.id?(id) and (is_nil(exe) or text?(exe)) and
-      is_list(argv) and length(argv) <= 4096 and Enum.all?(argv, &text?/1) and
-      is_map(env) and map_size(env) <= 4096 and Enum.all?(env, fn {k, v} -> text?(k) and text?(v) end) and
-      digest?(digest) and digest?(release) and catalog.id == release and
-      match?({:ok, _}, Snakepit.Core.Catalog.new(catalog.id, catalog.deployment_id, Map.values(catalog.entries)))
+
+    valid =
+      Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel] == [] and
+        Snakepit.Core.Contract.id?(id) and (is_nil(exe) or text?(exe)) and
+        is_list(argv) and length(argv) <= 4096 and Enum.all?(argv, &text?/1) and
+        is_map(env) and map_size(env) <= 4096 and
+        Enum.all?(env, fn {k, v} -> text?(k) and text?(v) end) and
+        digest?(digest) and digest?(release) and catalog.id == release and
+        match?(
+          {:ok, _},
+          Snakepit.Core.Catalog.new(
+            catalog.id,
+            catalog.deployment_id,
+            Map.values(catalog.entries)
+          )
+        )
+
     if valid, do: :ok, else: {:error, Error.new(:invalid_profile)}
   end
+
   defp launch_profile(_), do: {:error, Error.new(:invalid_profile)}
   defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
-  defp text?(value), do: is_binary(value) and String.valid?(value) and not String.contains?(value, <<0>>)
+
+  defp text?(value),
+    do: is_binary(value) and String.valid?(value) and not String.contains?(value, <<0>>)
+
   defp channel(:stdio), do: :ok
+
   defp channel({:local, path}) when is_binary(path) do
-    if Path.type(path) == :absolute and File.regular?(path), do: :ok,
+    if Path.type(path) == :absolute and File.regular?(path),
+      do: :ok,
       else: {:error, Error.new(:invalid_channel)}
   end
+
   defp channel(_), do: {:error, Error.new(:invalid_channel)}
 
   defdelegate member(pid), to: Snakepit.Worker.Guest

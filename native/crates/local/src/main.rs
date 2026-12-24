@@ -44,26 +44,37 @@ impl OutputOwner {
         // during shutdown; main exiting closes all process handles.
         std::thread::spawn(move || {
             while let Some(Output { data, done }) = rx.blocking_recv() {
-                let result = writer.write_all(&(data.len() as u32).to_be_bytes())
+                let result = writer
+                    .write_all(&(data.len() as u32).to_be_bytes())
                     .and_then(|_| writer.write_all(&data))
                     .and_then(|_| writer.flush());
                 let failed = result.is_err();
                 let _ = done.send(result);
-                if failed { break; }
+                if failed {
+                    break;
+                }
             }
         });
         Self { tx }
     }
     async fn until(&self, data: Vec<u8>, deadline: tokio::time::Instant) -> io::Result<()> {
-        if data.is_empty() || data.len() > LIMIT { return Err(invalid()); }
+        if data.is_empty() || data.len() > LIMIT {
+            return Err(invalid());
+        }
         tokio::time::timeout_at(deadline, async {
             let (done, receipt) = oneshot::channel();
-            self.tx.send(Output { data, done }).await.map_err(|_| invalid())?;
+            self.tx
+                .send(Output { data, done })
+                .await
+                .map_err(|_| invalid())?;
             receipt.await.map_err(|_| invalid())?
-        }).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        })
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
     async fn write(&self, data: Vec<u8>) -> io::Result<()> {
-        self.until(data, tokio::time::Instant::now() + PROGRESS).await
+        self.until(data, tokio::time::Instant::now() + PROGRESS)
+            .await
     }
     async fn peer(&self, peer: &mut (impl AsyncRead + Unpin), data: Vec<u8>) -> io::Result<()> {
         // A serial guest has no unsolicited bytes while the previous reply is
@@ -76,9 +87,13 @@ impl OutputOwner {
     }
 }
 fn physical(frame: &[u8]) -> io::Result<()> {
-    if !(9..=LIMIT).contains(&frame.len()) { return Err(invalid()); }
+    if !(9..=LIMIT).contains(&frame.len()) {
+        return Err(invalid());
+    }
     let size = u32::from_be_bytes(frame[..4].try_into().map_err(|_| invalid())?) as usize;
-    if !(5..=FRAME_LIMIT).contains(&size) || size + 4 != frame.len() { return Err(invalid()); }
+    if !(5..=FRAME_LIMIT).contains(&size) || size + 4 != frame.len() {
+        return Err(invalid());
+    }
     Ok(())
 }
 
@@ -92,7 +107,8 @@ async fn accept(name: &str, pid: u32, output: &OutputOwner) -> io::Result<tokio:
     server.set_nonblocking(true)?;
     let server = tokio::net::UnixListener::from_std(server)?;
     output.write(b"bound".to_vec()).await?;
-    let (peer, _) = tokio::time::timeout(PROGRESS, server.accept()).await
+    let (peer, _) = tokio::time::timeout(PROGRESS, server.accept())
+        .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
     let cred = peer.peer_cred()?;
     // SAFETY: geteuid has no arguments or preconditions.
@@ -161,7 +177,8 @@ mod pipe {
             Server(result?)
         };
         output.write(b"bound".to_vec()).await?;
-        tokio::time::timeout(PROGRESS, server.0.connect()).await
+        tokio::time::timeout(PROGRESS, server.0.connect())
+            .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         let mut actual = 0;
         // SAFETY: the live server owns the handle and actual is writable.
@@ -175,11 +192,17 @@ mod pipe {
 }
 
 async fn serve(mut rx: mpsc::Receiver<Vec<u8>>, output: OutputOwner) -> io::Result<()> {
-    let setup = tokio::time::timeout(PROGRESS, rx.recv()).await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?.ok_or_else(invalid)?;
-    if setup.len() != 84 { return Err(invalid()); }
+    let setup = tokio::time::timeout(PROGRESS, rx.recv())
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        .ok_or_else(invalid)?;
+    if setup.len() != 84 {
+        return Err(invalid());
+    }
     let pid = u32::from_be_bytes(setup[..4].try_into().map_err(|_| invalid())?);
-    if pid == 0 || setup[4..20].iter().all(|byte| *byte == 0) { return Err(invalid()); }
+    if pid == 0 || setup[4..20].iter().all(|byte| *byte == 0) {
+        return Err(invalid());
+    }
     let name = format!(
         "snakepit-{:032x}",
         u128::from_be_bytes(setup[4..20].try_into().map_err(|_| invalid())?)
@@ -199,13 +222,19 @@ async fn relay(
     mut rx: mpsc::Receiver<Vec<u8>>,
     output: &OutputOwner,
 ) -> io::Result<()> {
-    if secrets.len() != 64 { return Err(invalid()); }
+    if secrets.len() != 64 {
+        return Err(invalid());
+    }
     tokio::time::timeout(PROGRESS, async {
         let mut proof = [0; 32];
         peer.read_exact(&mut proof).await?;
-        if proof != secrets[..32] { return Err(invalid()); }
+        if proof != secrets[..32] {
+            return Err(invalid());
+        }
         peer.write_all(&secrets[32..]).await
-    }).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
     output.peer(peer, b"connected".to_vec()).await?;
     loop {
         let command = match select(pin!(rx.recv()), pin!(peer.read_u8())).await {
@@ -214,7 +243,8 @@ async fn relay(
             _ => return Err(invalid()),
         };
         physical(&command)?;
-        tokio::time::timeout(PROGRESS, peer.write_all(&command)).await
+        tokio::time::timeout(PROGRESS, peer.write_all(&command))
+            .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         // The controller retains the original invocation deadline. A foreign
         // call may legitimately outlast the output progress budget. Controller
@@ -222,7 +252,9 @@ async fn relay(
         let mut prefix = [0; 4];
         peer.read_exact(&mut prefix).await?;
         let n = u32::from_be_bytes(prefix) as usize;
-        if !(5..=FRAME_LIMIT).contains(&n) { return Err(invalid()); }
+        if !(5..=FRAME_LIMIT).contains(&n) {
+            return Err(invalid());
+        }
         let mut result = vec![0; n + 4];
         result[..4].copy_from_slice(&prefix);
         peer.read_exact(&mut result[4..]).await?;
@@ -249,7 +281,9 @@ fn main() -> io::Result<()> {
             // A serial controller cannot have more than one queued packet.
             // Refuse excess traffic instead of blocking EOF observation on a
             // channel send while an output owner is stalled.
-            if tx.try_send(data).is_err() { break; }
+            if tx.try_send(data).is_err() {
+                break;
+            }
         }
         let _ = stop.send(());
     });

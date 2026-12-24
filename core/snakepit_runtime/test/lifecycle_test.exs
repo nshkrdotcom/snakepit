@@ -199,5 +199,4 @@ defmodule Snakepit.Worker.LifecycleTest do
     assert Agent.get(store, & &1.intent) == intent
     assert {:present, _} = Agent.get(store, & &1.workload)
   end
-
 end

@@ -39,6 +39,7 @@ defmodule Snakepit.Worker.Guest do
       true -> open_local(target, owner, opts)
     end
   end
+
   defp open_local(target, owner, opts) do
     case control(target, nil, "open_scope", owner, opts) do
       %Outcome{status: :completed, error: nil, value: v} ->
@@ -145,17 +146,40 @@ defmodule Snakepit.Worker.Guest do
   @impl GenServer
   def init({profile, adapter}) do
     target = %Target{authority_id: id(), selector: {:worker, profile.id}}
+
     hello = %{
-      "client_id" => id(), "worker_id" => profile.id,
-      "release_id" => profile.release, "deployment_sha256" => profile.digest,
-      "authority_epoch" => id(), "domain_epoch" => id(),
-      "session_ttl_ms" => profile.ttl, "max_frame_bytes" => 8_388_608,
+      "client_id" => id(),
+      "worker_id" => profile.id,
+      "release_id" => profile.release,
+      "deployment_sha256" => profile.digest,
+      "authority_epoch" => id(),
+      "domain_epoch" => id(),
+      "session_ttl_ms" => profile.ttl,
+      "max_frame_bytes" => 8_388_608,
       "required_capabilities" => @required,
       "session_lifetime" => if(profile.ttl, do: "lease", else: "linked")
     }
-    logical = State.new(profile, %{sid: :crypto.strong_rand_bytes(16), target: target, hello: hello}, now())
-    shell = %{state: logical, adapter: adapter, custody: nil, local: nil,
-      table: Inbox.new(1), timers: %{}, monitors: %{}, queue: :queue.new(), budget: 32, stopping: false}
+
+    logical =
+      State.new(
+        profile,
+        %{sid: :crypto.strong_rand_bytes(16), target: target, hello: hello},
+        now()
+      )
+
+    shell = %{
+      state: logical,
+      adapter: adapter,
+      custody: nil,
+      local: nil,
+      table: Inbox.new(1),
+      timers: %{},
+      monitors: %{},
+      queue: :queue.new(),
+      budget: 32,
+      stopping: false
+    }
+
     {:ok, enqueue(shell, [{:event, :start}]), {:continue, :drain}}
   end
 
@@ -166,192 +190,342 @@ defmodule Snakepit.Worker.Guest do
     send(self(), :drain_effects)
     {:noreply, %{shell | budget: 32}}
   end
+
   defp drain(shell) do
     case :queue.out(shell.queue) do
       {{:value, {:event, event}}, queue} ->
         next = transition(%{shell | queue: queue, budget: shell.budget - 1}, event)
         {:noreply, next, {:continue, :drain}}
+
       {{:value, {:effect, command}}, queue} ->
         next = effect(%{shell | queue: queue, budget: shell.budget - 1}, command)
         {:noreply, next, {:continue, :drain}}
+
       {:empty, _} ->
         if shell.stopping, do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
     end
   end
-  defp enqueue(shell, entries), do: %{shell | queue: Enum.reduce(entries, shell.queue, &:queue.in/2)}
-  defp prepend(shell, entries), do: %{shell | queue: :queue.join(:queue.from_list(entries), shell.queue)}
+
+  defp enqueue(shell, entries),
+    do: %{shell | queue: Enum.reduce(entries, shell.queue, &:queue.in/2)}
+
+  defp prepend(shell, entries),
+    do: %{shell | queue: :queue.join(:queue.from_list(entries), shell.queue)}
+
   defp react(shell, event), do: {:noreply, prepend(shell, [{:event, event}]), {:continue, :drain}}
+
   defp after_events(shell, effects) do
     {events, rest} = shell.queue |> :queue.to_list() |> Enum.split_while(&match?({:event, _}, &1))
     %{shell | queue: :queue.from_list(events ++ effects ++ rest)}
   end
+
   defp transition(shell, event) do
     tokens = for _ <- 1..32, do: make_ref()
     ids = %{packet: id(), scope: id(), write: :crypto.strong_rand_bytes(16)}
     {logical, effects} = State.step(shell.state, {:input, event, tokens, ids}, now())
     shell = %{shell | state: logical}
-    shell = if shell.local, do: %{shell | local: {elem(shell.local, 0), logical.local_phase}}, else: shell
+
+    shell =
+      if shell.local,
+        do: %{shell | local: {elem(shell.local, 0), logical.local_phase}},
+        else: shell
+
     after_events(shell, Enum.map(effects, &{:effect, &1}))
   end
 
   @impl GenServer
   def handle_call(:ready, from, shell), do: react(shell, {:ready, from})
   def handle_call(:stop, from, shell), do: react(shell, {:stop, from})
+
   def handle_call(:context, _, %{state: %{phase: :ready} = logical} = shell),
     do: {:reply, {:ok, logical.target, [gate: {self(), shell.table, logical.target}]}, shell}
+
   def handle_call(:member, _, %{state: %{phase: :ready} = logical} = shell) do
     catalog = logical.profile.catalog
-    eligibility = %Snakepit.Core.Eligibility{authority_id: logical.target.authority_id,
-      worker_id: logical.profile.id, readiness: :workload_ready, admission: :available,
-      catalog_id: catalog.id}
-    member = %{target: logical.target, executor: __MODULE__, pid: self(),
-      eligibility: eligibility, refs: MapSet.new(Map.keys(catalog.entries)),
-      bindings: Catalog.bindings(catalog), inbox: shell.table}
+
+    eligibility = %Snakepit.Core.Eligibility{
+      authority_id: logical.target.authority_id,
+      worker_id: logical.profile.id,
+      readiness: :workload_ready,
+      admission: :available,
+      catalog_id: catalog.id
+    }
+
+    member = %{
+      target: logical.target,
+      executor: __MODULE__,
+      pid: self(),
+      eligibility: eligibility,
+      refs: MapSet.new(Map.keys(catalog.entries)),
+      bindings: Catalog.bindings(catalog),
+      inbox: shell.table
+    }
+
     {:reply, {:ok, member}, shell}
   end
+
   def handle_call({:confirm_publication, token}, {owner, _} = from, shell),
     do: react(shell, {:confirm, token, owner, from, Process.alive?(owner)})
+
   def handle_call(_, _, shell), do: {:reply, {:error, Error.new(:unavailable)}, shell}
 
   @impl GenServer
   def handle_info(:drain_effects, shell), do: drain(%{shell | budget: 32})
+
   def handle_info({:guest_timer, token}, shell),
     do: react(%{shell | timers: Map.delete(shell.timers, token)}, {:timer, token})
+
   def handle_info({:inbox, slot, wake}, shell) do
     case Inbox.take(shell.table, slot, wake) do
       {owner, {:direct, token, request, deadline}} ->
         react(shell, {:offer, owner, token, request, deadline, Process.alive?(owner)})
+
       {pool, {:reserve, ticket, owner, key, deadline}} ->
         grant = :erlang.alias([:reply])
-        react(shell, {:reserve, pool, ticket, owner, key, deadline,
-          Process.alive?(owner) and Process.alive?(pool), grant})
-      nil -> {:noreply, shell}
-      _ -> Inbox.release(elem(shell.table, 0), slot); {:noreply, shell}
+
+        react(
+          shell,
+          {:reserve, pool, ticket, owner, key, deadline,
+           Process.alive?(owner) and Process.alive?(pool), grant}
+        )
+
+      nil ->
+        {:noreply, shell}
+
+      _ ->
+        Inbox.release(elem(shell.table, 0), slot)
+        {:noreply, shell}
     end
   end
+
   def handle_info({:claim, grant, owner, token, request, deadline}, shell),
     do: react(shell, {:claim, grant, owner, token, request, deadline, Process.alive?(owner)})
+
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
-  def handle_info({port, {:data, bytes}}, %{local: {port, _}} = shell), do: react(shell, {:local, bytes})
-  def handle_info({port, {:exit_status, _}}, %{local: {port, _}} = shell), do: react(shell, :local_lost)
+
+  def handle_info({port, {:data, bytes}}, %{local: {port, _}} = shell),
+    do: react(shell, {:local, bytes})
+
+  def handle_info({port, {:exit_status, _}}, %{local: {port, _}} = shell),
+    do: react(shell, :local_lost)
+
   def handle_info({:DOWN, actual, :process, pid, _} = message, shell) do
     case Map.pop(shell.monitors, actual) do
       {nil, _} -> adapter_message(shell, message)
       {token, monitors} -> react(%{shell | monitors: monitors}, {:down, token, pid})
     end
   end
+
   def handle_info(message, shell), do: adapter_message(shell, message)
 
   defp adapter_message(%{custody: nil} = shell, _), do: {:noreply, shell}
+
   defp adapter_message(shell, message) do
     case shell.adapter.message(shell.custody, message) do
-      :unmatched -> {:noreply, shell}
+      :unmatched ->
+        {:noreply, shell}
+
       {custody, events} ->
         next = %{shell | custody: custody}
-        {:noreply, prepend(next, Enum.map(events, &{:event, {:custody, &1}})), {:continue, :drain}}
+
+        {:noreply, prepend(next, Enum.map(events, &{:event, {:custody, &1}})),
+         {:continue, :drain}}
     end
   end
+
   defp returned(shell, custody, events) do
     # Install the newest effect state before any completion can trigger policy.
     prepend(%{shell | custody: custody}, Enum.map(events, &{:event, {:custody, &1}}))
   end
+
   defp effect(shell, {:begin, token, deadline}) do
     if State.pending?(shell.state, token) do
-      {custody, events} = shell.adapter.begin(shell.state.profile, shell.state.sid, deadline, token)
+      {custody, events} =
+        shell.adapter.begin(shell.state.profile, shell.state.sid, deadline, token)
+
       returned(shell, custody, events)
     else
       shell
     end
   end
+
   defp effect(shell, {:custody, token, command, deadline, trace}) do
     cond do
-      not State.pending?(shell.state, token) -> shell
-      match?({:write, _, _, _}, command) and dispatch_blocked?(shell) -> refuse_dispatch(shell)
+      not State.pending?(shell.state, token) ->
+        shell
+
+      match?({:write, _, _, _}, command) and dispatch_blocked?(shell) ->
+        refuse_dispatch(shell)
+
       true ->
         {custody, events} = shell.adapter.command(shell.custody, token, command, deadline, trace)
         returned(shell, custody, events)
     end
   end
+
   defp effect(shell, {:prepare, token, catalog, request, handles}) do
     if State.pending?(shell.state, token),
-      do: prepend(shell, [{:event, {:prepared, token, Authority.prepare(catalog, request, handles)}}]), else: shell
+      do:
+        prepend(shell, [
+          {:event, {:prepared, token, Authority.prepare(catalog, request, handles)}}
+        ]),
+      else: shell
   end
+
   defp effect(shell, {:assess, token, request, definition, receipt}) do
     if State.pending?(shell.state, token),
-      do: prepend(shell, [{:event, {:assessed, token, Authority.assess(request, definition, receipt)}}]), else: shell
+      do:
+        prepend(shell, [
+          {:event, {:assessed, token, Authority.assess(request, definition, receipt)}}
+        ]),
+      else: shell
   end
+
   defp effect(shell, {:encode, token, packet}) do
     if State.pending?(shell.state, token),
-      do: prepend(shell, [{:event, {:encoded, token, encode(packet)}}]), else: shell
+      do: prepend(shell, [{:event, {:encoded, token, encode(packet)}}]),
+      else: shell
   end
+
   defp effect(shell, {:local_open, token, path, pid}) do
     if State.pending?(shell.state, token) do
       case Local.open(path, pid) do
         {:ok, port, bootstrap, ^pid} ->
-          prepend(%{shell | local: {port, :binding}}, [{:event, {:local_opened, token, {:ok, bootstrap, pid}}}])
-        error -> prepend(shell, [{:event, {:local_opened, token, error}}])
+          prepend(%{shell | local: {port, :binding}}, [
+            {:event, {:local_opened, token, {:ok, bootstrap, pid}}}
+          ])
+
+        error ->
+          prepend(shell, [{:event, {:local_opened, token, error}}])
       end
     else
       shell
     end
   end
+
   defp effect(shell, {:carrier_send, token, bytes, deadline}) do
     cond do
-      not State.pending?(shell.state, token) -> shell
-      dispatch_blocked?(shell) -> refuse_dispatch(shell)
+      not State.pending?(shell.state, token) ->
+        shell
+
+      dispatch_blocked?(shell) ->
+        refuse_dispatch(shell)
+
       true ->
-        result = if now() < deadline and shell.local,
-          do: Local.send_frame(elem(shell.local, 0), bytes), else: :lost
+        result =
+          if now() < deadline and shell.local,
+            do: Local.send_frame(elem(shell.local, 0), bytes),
+            else: :lost
+
         prepend(shell, [{:event, {:carrier, token, result}}])
     end
   end
+
   defp effect(shell, {:timer, token, deadline}) do
     timer = Process.send_after(self(), {:guest_timer, token}, max(0, deadline - now()))
     %{shell | timers: Map.put(shell.timers, token, timer)}
   end
+
   defp effect(shell, {:cancel_timer, token}) do
     {timer, timers} = Map.pop(shell.timers, token)
     if timer, do: Process.cancel_timer(timer)
     %{shell | timers: timers}
   end
+
   defp effect(shell, {:monitor, token, pid}),
     do: %{shell | monitors: Map.put(shell.monitors, Process.monitor(pid), token)}
+
   defp effect(shell, {:demonitor, token}) do
     case Enum.find(shell.monitors, fn {_, logical} -> logical == token end) do
-      {actual, ^token} -> Process.demonitor(actual, [:flush]); %{shell | monitors: Map.delete(shell.monitors, actual)}
-      nil -> shell
+      {actual, ^token} ->
+        Process.demonitor(actual, [:flush])
+        %{shell | monitors: Map.delete(shell.monitors, actual)}
+
+      nil ->
+        shell
     end
   end
-  defp effect(shell, {:reply, from, result}), do: (GenServer.reply(from, result); shell)
-  defp effect(shell, {:deliver, token, result}), do: (send(token, {token, result}); shell)
+
+  defp effect(shell, {:reply, from, result}),
+    do:
+      (
+        GenServer.reply(from, result)
+        shell
+      )
+
+  defp effect(shell, {:deliver, token, result}),
+    do:
+      (
+        send(token, {token, result})
+        shell
+      )
+
   defp effect(shell, {:publication, token, owner, deadline, result, failure}) do
-    publication = %Publication{endpoint: self(), token: token, owner: owner,
-      deadline: deadline, result: result, failure: failure}
+    publication = %Publication{
+      endpoint: self(),
+      token: token,
+      owner: owner,
+      deadline: deadline,
+      result: result,
+      failure: failure
+    }
+
     send(token, {token, publication})
     shell
   end
+
   defp effect(shell, {:grant, pool, ticket, grant, deadline}) do
-    send(pool, {:grant, ticket, self(), [gate: {self(), shell.table, shell.state.target}, reservation: {grant, deadline}]})
+    send(
+      pool,
+      {:grant, ticket, self(),
+       [gate: {self(), shell.table, shell.state.target}, reservation: {grant, deadline}]}
+    )
+
     shell
   end
-  defp effect(shell, {:unalias, alias_ref}), do: (:erlang.unalias(alias_ref); shell)
+
+  defp effect(shell, {:unalias, alias_ref}),
+    do:
+      (
+        :erlang.unalias(alias_ref)
+        shell
+      )
+
   defp effect(shell, {:send, pid, {:disposition, ticket, :self, reason}}),
-    do: (send(pid, {:disposition, ticket, self(), reason}); shell)
-  defp effect(shell, :release_lane), do: (Inbox.release(elem(shell.table, 0), 0); shell)
+    do:
+      (
+        send(pid, {:disposition, ticket, self(), reason})
+        shell
+      )
+
+  defp effect(shell, :release_lane),
+    do:
+      (
+        Inbox.release(elem(shell.table, 0), 0)
+        shell
+      )
+
   defp effect(shell, {:refresh, token, owner}),
     do: prepend(shell, [{:event, {:refreshed, token, Process.alive?(owner)}}])
+
   defp effect(shell, {:diagnostic, code, facts}) do
     Logger.debug("guest stream diagnostic", code: code, diagnostic: facts)
     shell
   end
+
   defp effect(shell, :shutdown), do: %{shell | stopping: true}
 
   defp dispatch_blocked?(%{state: %{active: nil}}), do: false
+
   defp dispatch_blocked?(%{state: %{active: active}}),
     do: now() >= active.deadline or not Process.alive?(active.owner)
+
   defp refuse_dispatch(%{state: %{active: active}} = shell) do
-    event = if now() >= active.deadline, do: {:timer, active.timer},
-      else: {:down, active.monitor, active.owner}
+    event =
+      if now() >= active.deadline,
+        do: {:timer, active.timer},
+        else: {:down, active.monitor, active.owner}
+
     prepend(shell, [{:event, event}])
   end
 
