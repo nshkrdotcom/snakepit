@@ -9,7 +9,6 @@ Install Erlang/OTP and Elixir 1.18 or later, with compatible Hex and Rebar tools
 These scripts do not install system runtimes or bypass restricted networks.
 
 ```sh
-python3 scripts/check_toolchain.py source
 scripts/check.sh
 ```
 
@@ -29,9 +28,7 @@ mix test --warnings-as-errors
 ## Consumer qualification
 
 Use SnakeBridge's `scripts/check_consumer.sh` for the mixed sibling graph.
-Before publishing, resolve the same four roots from a signed isolated registry
-with `scripts/check_hex_consumer.sh URL PUBLIC_KEY ARCHIVE_DIRECTORY`. Require
-one owner per module and asset, matching archive bytes and a detached consumer
-without source paths. Check Direct alone separately for accidental Full edges.
-These are pending gates. No Hex producer or publication is enabled here.
-
+Check Direct alone for accidental Full edges. For a detached installation,
+verify one owner per module and asset, exact source and artifact identity, and
+only the selected package closure. Source consumer tests do not qualify an
+external registry. No registry server or publication tooling is shipped.
