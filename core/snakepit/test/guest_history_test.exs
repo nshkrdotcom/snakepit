@@ -1,5 +1,6 @@
 defmodule Snakepit.Worker.Guest.HistoryTest do
   use ExUnit.Case, async: true
+
   alias Snakepit.Core.{
     Definition,
     Frame,
@@ -12,6 +13,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     Target,
     Trace
   }
+
   alias Snakepit.Worker.Guest.State
 
   # Independent model labels map here to real reducer events:
@@ -183,6 +185,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       {known, effects} = step(state, receipt, 999)
       outcome = known.last_outcome
       assert %Outcome{status: :completed} = outcome
+
       assert [{:deliver, active.token, outcome}] ==
                Enum.filter(effects, &match?({:deliver, _, _}, &1))
 
@@ -224,6 +227,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   test "a terminal first observed at the deadline retains evidence without publishing success" do
     {state, receipt, active} = terminal_read("copied")
     {next, effects} = step(state, receipt, active.deadline)
+
     assert %Outcome{status: :completed, value: "copied", result_validity: :valid} =
              next.last_outcome
 

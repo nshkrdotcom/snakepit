@@ -1,6 +1,18 @@
 defmodule Snakepit.Worker.Guest.ReleaseTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Frame, GuestMessage, Handle, Operation, Outcome, Request, Scope, Target, Trace}
+
+  alias Snakepit.Core.{
+    Frame,
+    GuestMessage,
+    Handle,
+    Operation,
+    Outcome,
+    Request,
+    Scope,
+    Target,
+    Trace
+  }
+
   alias Snakepit.Worker.Guest.State
   defp hex(i), do: i |> Integer.to_string(16) |> String.pad_leading(32, "0")
 

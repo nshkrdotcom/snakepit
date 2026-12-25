@@ -46,6 +46,7 @@ defmodule Snakepit.GRPC.SessionTest do
     refute_receive {:hello_timeout, _}, 0
 
     started = System.monotonic_time(:millisecond)
+
     assert {:error, %GRPC.RPCError{status: 16}} =
              Session.hello_ready(call, started - 1000, started + 500)
 

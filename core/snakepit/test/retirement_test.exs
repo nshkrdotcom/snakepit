@@ -1,6 +1,17 @@
 defmodule Snakepit.RetirementTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Catalog, Definition, Invocation, Operation, OperationRef, Outcome, Request, Trace}
+
+  alias Snakepit.Core.{
+    Catalog,
+    Definition,
+    Invocation,
+    Operation,
+    OperationRef,
+    Outcome,
+    Request,
+    Trace
+  }
+
   alias Snakepit.Worker.{Guest, Publication}
   alias Snakepit.Inbox
 
@@ -372,9 +383,14 @@ defmodule Snakepit.RetirementTest do
 
       operation =
         case kind do
-          :copy -> %Invocation{ref: ref, input: "copied"}
-          :invalid -> %Invocation{ref: ref, input: nil}
-          :scope -> %Operation{namespace: "snakepit.resource", name: "open_scope", payload: "owner"}
+          :copy ->
+            %Invocation{ref: ref, input: "copied"}
+
+          :invalid ->
+            %Invocation{ref: ref, input: nil}
+
+          :scope ->
+            %Operation{namespace: "snakepit.resource", name: "open_scope", payload: "owner"}
         end
 
       request = %Request{
@@ -414,6 +430,7 @@ defmodule Snakepit.RetirementTest do
         :scope ->
           assert %Publication{result: %Outcome{status: :completed, value: scope}} = delivery
           assert scope["owner_id"] == "owner"
+
           assert %Outcome{status: :unknown, error: %{code: :resource_delivery_unknown}} =
                    Publication.accept(delivery)
       end
