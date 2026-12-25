@@ -81,22 +81,67 @@ defmodule Snakepit.Core.ContractTest do
   end
 
   test "wire duplicate keys and unsupported tags are rejected without atom creation" do
-    assert {:error, _} =
-             Value.decode(%{
-               "type" => "map",
-               "value" => [
-                 ["same", %{"type" => "null"}],
-                 ["same", %{"type" => "null"}]
-               ]
-             })
+    assert Value.decode(%{
+             "type" => "map",
+             "value" => [
+               ["same", %{"type" => "null"}],
+               ["same", %{"type" => "null"}]
+             ]
+           }) == {:error, Error.new(:invalid_value, "Duplicate or invalid map key")}
 
-    assert {:error, _} = Value.decode(%{"type" => "an-unregistered-type", "value" => 4})
+    assert Value.decode(%{"type" => "an-unregistered-type", "value" => 4}) ==
+             {:error, Error.new(:invalid_value, "Unknown or malformed wire value")}
   end
 
   test "depth, node and byte limits are checked before admission" do
-    assert {:error, _} = Value.validate([[[1]]], max_depth: 2)
-    assert {:error, _} = Value.validate([1, 2, 3], max_items: 3)
-    assert {:error, _} = Value.validate("four", max_bytes: 3)
+    value = %{
+      "x" => %Value.Extension{
+        namespace: "n",
+        name: "e",
+        value: [-12, %Value.Bytes{data: <<255>>}]
+      }
+    }
+
+    wire = %{
+      "type" => "map",
+      "value" => [
+        [
+          "x",
+          %{
+            "type" => "extension",
+            "namespace" => "n",
+            "name" => "e",
+            "value" => %{
+              "type" => "list",
+              "value" => [
+                %{"type" => "integer", "value" => "-12"},
+                %{"type" => "bytes", "value" => "/w=="}
+              ]
+            }
+          }
+        ]
+      ]
+    }
+
+    # Map, key, extension, list and its two leaves; seven decoded bytes.
+    exact = [max_depth: 3, max_items: 6, max_bytes: 7]
+    assert {:ok, ^value} = Value.decode(wire)
+
+    for limits <- [exact, [max_depth: 4, max_items: 7, max_bytes: 8]] do
+      assert :ok = Value.validate(value, limits)
+      assert {:ok, ^value} = Value.decode(wire, limits)
+    end
+
+    for {limit, message} <- [
+          max_depth: "Value exceeds nesting depth",
+          max_items: "Value exceeds node count",
+          max_bytes: "Value exceeds byte budget"
+        ] do
+      limits = Keyword.update!(exact, limit, &(&1 - 1))
+      expected = {:error, Error.new(:invalid_value, message)}
+      assert Value.validate(value, limits) == expected
+      assert Value.decode(wire, limits) == expected
+    end
   end
 
   test "outcome worker metadata cannot carry a local process or extra host state" do

@@ -45,9 +45,7 @@ defmodule Snakepit.Core.Value do
   def decode(wire, opts \\ []) do
     limits = bounds(opts)
 
-    with {:ok, value, _} <- from_wire(wire, 0, {0, 0}, limits),
-         :ok <- validate(value, opts),
-         do: {:ok, value}
+    with {:ok, value, _} <- from_wire(wire, 0, {0, 0}, limits), do: {:ok, value}
   end
 
   defp bounds(opts), do: Map.new(Keyword.merge(@defaults, opts))

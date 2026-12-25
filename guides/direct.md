@@ -12,7 +12,16 @@ The launch profile defaults to inherited stdio. For local clients, build `cargo 
 
 Include the optional `snakepit_sub_ind` adapter and SubInd source applications. `Snakepit.Direct.start_link(profile, custody)` uses the same Worker.Guest endpoint as the linked client. The trusted custody map contains a SubInd client, a 16-byte namespace, the target containment and an exclusive absolute record path in private persistent storage. For agent execution provide the approved profile name and TLS client configuration. See the [deployment example](https://github.com/nshkrdotcom/snakebridge/blob/main/guides/direct.md#independent-custody).
 
-The Independent adapter stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Separate custody and guest renewals use the configured lease (30 seconds by default). A blocked lane can expire. Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
+The Independent adapter stores the exact anchor, claim and sensitive launch intent before preparation. The endpoint binds once and submits START once. Native custody and guest execution use separate leases (30 seconds by default). Admission requires the remaining call budget plus reserve (500 ms by default) to fit strictly within the conservative joint grant. A refresh is bounded by one configured lease interval and the guardian hard deadline. A call that cannot fit returns `:insufficient_lease` before dispatch. Renewal shares the serial lane, so a blocked call can expire.
+
+Host and guest use their own monotonic clocks; the reserve is a margin for delay,
+not clock synchronization or a real-time stop guarantee. A timer may be handled
+after it is due. Before committing staged resources, the guest checks its
+execution lease. Expiry skips commit and attempts abort. A successful check is
+not an atomic commit deadline and cannot roll back effects already performed by
+foreign code.
+
+Stop requires native cleanup evidence. After fencing a lost controller, call `Snakepit.Direct.reclaim(custody)` to inspect and reclaim the original domain. An unavailable or unverifiable domain stays charged. Never restart, reuse a reference or infer the outcome of an interrupted call from an attachment receipt.
 
 ## Other profiles and outcomes
 
