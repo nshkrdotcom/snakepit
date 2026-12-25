@@ -1,6 +1,6 @@
 defmodule Snakepit.Worker.Guest.ReleaseTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Handle, Operation, Outcome, Request, Scope, Target, Trace}
+  alias Snakepit.Core.{Frame, GuestMessage, Handle, Operation, Outcome, Request, Scope, Target, Trace}
   alias Snakepit.Worker.Guest.State
   defp hex(i), do: i |> Integer.to_string(16) |> String.pad_leading(32, "0")
 
@@ -85,17 +85,54 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
       assert offered.handles == s.handles
       assert [{:encode, _, packet}] = Enum.filter(effects, &match?({:encode, _, _}, &1))
       assert length(packet["body"]["request"]["operation"]["payload"]["value"]) == count
+      sent = packet["body"]["request"]
+
+      outcome =
+        Map.take(sent, ~w(request_id attempt_id trace))
+        |> Map.merge(%{
+          "status" => "completed",
+          "worker" => nil,
+          "value" => GuestMessage.value(nil),
+          "error" => nil,
+          "result_validity" => "unchecked",
+          "resource_safety" => "unassessed"
+        })
+
+      bytes =
+        Frame.encode(
+          Map.merge(packet, %{
+            "kind" => "reply",
+            "status" => "ok",
+            "body" => Map.put(offered.session, "outcome", outcome)
+          })
+        )
+
       token = make_ref()
 
       terminal = %{
         offered
         | active: %{offered.active | dispatched: true},
-          packet: nil,
-          pending: %{token => %{command: :assess, accepted: false}}
+          reading: MapSet.new([:stdout]),
+          pending: %{token => %{command: {:read, :stdout, 0, 131_072}, accepted: true}}
       }
 
-      {done, _} = step(terminal, {:assessed, token, Outcome.completed(request, nil)})
+      {done, _} =
+        step(
+          terminal,
+          {:custody,
+           {:result, token, :read,
+            %{
+              channel: :stdout,
+              cursor: 0,
+              next_cursor: byte_size(bytes),
+              data: bytes,
+              eof?: false,
+              gap: nil
+            }}}
+        )
+
       assert map_size(done.handles) == 32 - count
+      assert %Outcome{status: :completed, value: nil} = done.last_outcome
     end
   end
 

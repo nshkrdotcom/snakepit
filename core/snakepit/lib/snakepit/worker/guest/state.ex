@@ -363,17 +363,6 @@ defmodule Snakepit.Worker.Guest.State do
     end
   end
 
-  defp event(s, {:assessed, token, receipt}) do
-    case s.pending[token] do
-      %{command: :assess} when not is_nil(s.active) ->
-        next = forget_token(s, token)
-        assessed(next, next.active, receipt)
-
-      _ ->
-        stale_or_fail(s, token)
-    end
-  end
-
   defp event(s, {:encoded, token, result}) do
     case s.pending[token] do
       %{command: :encode} ->
@@ -971,25 +960,17 @@ defmodule Snakepit.Worker.Guest.State do
     receipt =
       if Map.delete(body, "outcome") == s.session,
         do:
-          GuestMessage.settle(active.request, nil, s.packet["body"]["request"], body["outcome"]),
+          GuestMessage.settle(
+            active.request,
+            active.definition,
+            s.packet["body"]["request"],
+            body["outcome"]
+          ),
         else: :error
 
     case receipt do
       %Outcome{} = receipt ->
-        {token, next} = fresh(%{s | last_outcome: receipt, packet: nil})
-
-        %{
-          next
-          | pending:
-              Map.put(next.pending, token, %{
-                command: :assess,
-                accepted: false,
-                deadline: packet_deadline(s),
-                phase: s.phase,
-                session: s.sid
-              })
-        }
-        |> emit({:assess, token, active.request, active.definition, receipt})
+        settle_terminal(s, active, receipt)
 
       _ ->
         fail(s, :invalid_guest_outcome)
@@ -998,7 +979,7 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp terminal(s, _), do: fail(s, :unexpected_guest_reply)
 
-  defp assessed(s, active, %Outcome{} = receipt) do
+  defp settle_terminal(s, active, receipt) do
     identity = %{worker_id: s.profile.id, incarnation_id: s.session["incarnation_id"]}
 
     outcome =
@@ -1049,8 +1030,6 @@ defmodule Snakepit.Worker.Guest.State do
         end
     end
   end
-
-  defp assessed(s, _, _), do: fail(s, :invalid_guest_outcome)
 
   defp valid_scope?(_, %{scope: nil, operation: %Invocation{}}, _), do: true
 
@@ -1256,7 +1235,7 @@ defmodule Snakepit.Worker.Guest.State do
 
     next =
       Enum.reduce(next.pending, next, fn {token, pending}, acc ->
-        if pending.command in [:prepare, :encode, :assess] or
+        if pending.command in [:prepare, :encode] or
              (not pending.accepted and
                 (pending.command == :carrier or match?({:write, _, _, _}, pending.command))),
            do: forget_token(acc, token),

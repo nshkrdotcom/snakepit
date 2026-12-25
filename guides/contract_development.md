@@ -39,13 +39,17 @@ reducer is exercised without a live multiplexed carrier. Live multiplexing requi
 also requires an unaffected worker to remain callable on ambiguous custody.
 See [foundation decisions](foundations.md).
 
-## Linked custody on Linux
+## Linked custody on supported hosts
 
-From extensions/snakepit_sub run `mix deps.get --check-locked` then
-`CARGO_TARGET_DIR="$PWD/_build/native" mix test --seed 41`. The defining
-project also resolves optional SubInd. Its tests require GNU wc at
-/usr/bin/wc and exercise Linux group containment. This suite checks transport
-and custody separately from the language consumers.
+With locked dependencies and the native toolchain prepared, run
+`mix test --warnings-as-errors --seed 41` from extensions/snakepit_sub and
+repeat with seed 137. The adapter selects Sub and SubCore alongside Snakepit.
+Its real fixture uses /usr/bin/sort on Linux and
+SystemRoot/System32/sort.exe on native Windows. SubCore.Channel selects Linux
+process-group containment or a private Windows Job, and the tests require
+confirmed cleanup for that selected scope. Use the supported Sub source-build
+and Windows signing configuration for the running host. This suite checks
+transport and custody separately from the language consumers.
 
 Call Sub.spawn_async from the endpoint and match the returned ticket before
 passing the handle to Snakepit.Sub.Binding.bind/1. Keep the latest state from
@@ -66,4 +70,8 @@ Retention expiry never proves an unconfirmed domain safe.
 Declare snakepit_jobs explicitly to use Snakepit.Jobs. Its SQLite dependency
 is isolated from Full. From extensions/snakepit_jobs run
 `mix deps.get --check-locked` and `mix test --seed 41` to exercise the local
-store. These cases do not qualify durable guest execution.
+store. Reusing a submission key returns its original job ID only when the
+release, budget and canonical copied operation are identical. Map construction
+order does not change that identity; distinct values such as positive and
+negative floating zero conflict. A conflict leaves the original record and
+correlation unchanged. These cases do not qualify durable guest execution.

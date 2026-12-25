@@ -1,7 +1,7 @@
 defmodule Snakepit.Managed.Intent do
   @moduledoc """
   Exclusive recovery evidence in an operator-owned private directory. Exact
-  START bytes precede prepare; synced terminal proof precedes native forget.
+  START bytes precede prepare; synced terminal proof precedes local handle forget.
   Partial or invalid records remain fenced and are never silently discarded.
   """
   alias SubInd.Contract.{Handle, RecoveryAnchor}

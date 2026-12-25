@@ -1,7 +1,7 @@
 defmodule Snakepit.RetirementTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Catalog, Definition, Invocation, OperationRef, Outcome, Request, Trace}
-  alias Snakepit.Worker.Guest
+  alias Snakepit.Core.{Catalog, Definition, Invocation, Operation, OperationRef, Outcome, Request, Trace}
+  alias Snakepit.Worker.{Guest, Publication}
   alias Snakepit.Inbox
 
   defmodule DefinitionAdapter do
@@ -43,7 +43,8 @@ defmodule Snakepit.RetirementTest do
         output: "",
         method: nil,
         ack_barrier: profile.ack_barrier,
-        eof: Map.get(profile, :eof, false)
+        eof: Map.get(profile, :eof, false),
+        loss_after_terminal: Map.get(profile, :loss_after_terminal, false)
       }
 
       send(profile.observer, {:begun, self(), sid})
@@ -94,18 +95,28 @@ defmodule Snakepit.RetirementTest do
     defp run(state, token, {:read, :stdout, cursor, _}) do
       data = state.output
 
-      {%{state | output: ""},
-       [
-         {:result, token, :read,
-          %{
-            channel: :stdout,
-            cursor: cursor,
-            next_cursor: cursor + byte_size(data),
-            data: data,
-            eof?: state.eof and state.method == "invoke",
-            gap: nil
-          }}
-       ]}
+      receipt =
+        {:result, token, :read,
+         %{
+           channel: :stdout,
+           cursor: cursor,
+           next_cursor: cursor + byte_size(data),
+           data: data,
+           eof?: state.eof and state.method == "invoke",
+           gap: nil
+         }}
+
+      events =
+        if state.loss_after_terminal and state.method == "invoke" do
+          failure =
+            Snakepit.Custody.failure(:binding_lost, :possible, [token], state.facts.identity)
+
+          [receipt, {:lost, failure}]
+        else
+          [receipt]
+        end
+
+      {%{state | output: ""}, events}
     end
 
     defp run(%{method: "invoke", ack_barrier: true} = state, token, {:ack, :stdout, cursor}) do
@@ -323,6 +334,94 @@ defmodule Snakepit.RetirementTest do
     monitor = Process.monitor(endpoint)
     assert %Outcome{status: :completed, value: "copied"} = Guest.invoke(target, request, options)
     assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}, 1000
+  end
+
+  test "one adapter batch preserves assessed terminals while loss prevents resource publication" do
+    ref = OperationRef.new("operation", "interface")
+
+    definition = %Definition{
+      ref: ref,
+      binding_id: "binding",
+      adapter: DefinitionAdapter,
+      result: :copy,
+      spec: %{}
+    }
+
+    {:ok, catalog} = Catalog.new("catalog", "deployment", [definition])
+
+    for kind <- [:copy, :invalid, :scope] do
+      profile = %{
+        id: "worker",
+        catalog: catalog,
+        digest: String.duplicate("a", 64),
+        release: String.duplicate("b", 64),
+        containment: :group,
+        ttl: nil,
+        observer: self(),
+        ack_barrier: false,
+        loss_after_terminal: true
+      }
+
+      {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
+      assert :ok = Guest.await_ready(endpoint, 1000)
+      assert_receive {:begun, ^endpoint, original}
+      {:ok, target, options} = Guest.context(endpoint)
+      {^endpoint, inbox, ^target} = options[:gate]
+      monitor = Process.monitor(endpoint)
+      token = :erlang.alias()
+
+      operation =
+        case kind do
+          :copy -> %Invocation{ref: ref, input: "copied"}
+          :invalid -> %Invocation{ref: ref, input: nil}
+          :scope -> %Operation{namespace: "snakepit.resource", name: "open_scope", payload: "owner"}
+        end
+
+      request = %Request{
+        request_id: String.duplicate("3", 32),
+        attempt_id: String.duplicate("4", 32),
+        budget_ms: 1000,
+        trace: %Trace{trace_id: String.duplicate("5", 32), span_id: String.duplicate("6", 16)},
+        operation: operation
+      }
+
+      assert Inbox.post(
+               inbox,
+               {:direct, token, request, System.monotonic_time(:millisecond) + 1000}
+             )
+
+      assert_receive {^token, delivery}, 1000
+      assert_receive {:terminated, revision, ^original}, 1000
+      assert revision > 0
+      assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}, 1000
+
+      case kind do
+        :copy ->
+          assert %Outcome{status: :completed, value: "copied", result_validity: :valid} = delivery
+          assert_receive {:call_return, ^token}, 1000
+
+        :invalid ->
+          assert %Outcome{
+                   status: :completed,
+                   value: nil,
+                   error: %{code: :invalid_foreign_result},
+                   result_validity: :invalid,
+                   resource_safety: :quarantine
+                 } = delivery
+
+          assert_receive {:call_return, ^token}, 1000
+
+        :scope ->
+          assert %Publication{result: %Outcome{status: :completed, value: scope}} = delivery
+          assert scope["owner_id"] == "owner"
+          assert %Outcome{status: :unknown, error: %{code: :resource_delivery_unknown}} =
+                   Publication.accept(delivery)
+      end
+
+      refute_receive {^token, _}, 0
+      refute_receive {:call_return, ^token}, 0
+      :erlang.unalias(token)
+    end
   end
 
   defmodule AcquisitionBarrier do

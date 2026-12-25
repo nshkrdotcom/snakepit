@@ -7,8 +7,13 @@ effect per callback; it holds the actual custody adapter, port, aliases, monitor
 and timers. The [custody port](../../guides/custody_port.md) defines the adapter
 contract. The service endpoint below is a separate composition.
 
+The terminal transition validates correlation and assesses the result with the
+installed definition at the instant the receipt is observed. Assessment is a
+bounded pure decision in that transition. A later deadline, caller death or
+custody loss cannot discard a known receipt while waiting for another callback.
 A copied terminal receipt remains completed if a later read acknowledgment
-fails. A resource result remains staged until the original caller confirms it.
+fails. An invalid result remains completed with invalidity and quarantine. A
+resource result remains staged until the original caller confirms it.
 The terminal receipt and caller-return signal are separate.
 A healthy serial call returns after its admission cell is released, including
 required acknowledgment and renewal. A later custody failure or the original

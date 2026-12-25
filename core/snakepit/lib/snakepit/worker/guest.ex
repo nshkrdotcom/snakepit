@@ -407,15 +407,6 @@ defmodule Snakepit.Worker.Guest do
       else: shell
   end
 
-  defp effect(shell, {:assess, token, request, definition, receipt}) do
-    if State.pending?(shell.state, token),
-      do:
-        prepend(shell, [
-          {:event, {:assessed, token, Authority.assess(request, definition, receipt)}}
-        ]),
-      else: shell
-  end
-
   defp effect(shell, {:encode, token, packet}) do
     if State.pending?(shell.state, token),
       do: prepend(shell, [{:event, {:encoded, token, encode(packet)}}]),

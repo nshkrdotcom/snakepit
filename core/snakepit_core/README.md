@@ -37,7 +37,8 @@ as data. Python dictionaries with other key types use a Bridge extension. Defaul
 bounds are depth 32, 10,000 nodes and 1 MiB of value data; transport framing has its
 own bound. No wire string is turned into an atom.
 
-Run `mix test` from this directory for pure contract tests. Native execution was
-not available in the artifact-building environment; see the shared verification
-record. Source contracts and tests constitute the executable part of the design,
-not evidence that unrun gates passed.
+Run `mix test --warnings-as-errors --seed 41` from this directory with prepared
+dependencies for the contract and bounded Inbox tests. Native custody, serial
+SDKs and generated consumers have their own gates in the
+[verification guide](../../guides/verification.md). Source contracts and tests
+do not establish that any unrun gate passed.

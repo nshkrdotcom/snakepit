@@ -51,7 +51,12 @@ defmodule Snakepit.GRPC.Session do
 
       result =
         with {:ok, frame} <- Codec.frame(body, config.max_frame_bytes),
-             {:ok, reply, started} <- hello_ready(channel, frame, metadata, connect_deadline),
+             {:ok, reply, started} <-
+               hello_ready(
+                 fn timeout -> rpc(:hello, channel, frame, metadata, timeout) end,
+                 now(),
+                 connect_deadline
+               ),
              {:ok, decoded} <- Codec.unframe(reply, config.max_frame_bytes),
              :ok <- verify_launch(decoded, body, launch_secret),
              {:ok, hello, session_id} <-
@@ -281,21 +286,22 @@ defmodule Snakepit.GRPC.Session do
     end
   end
 
-  defp hello_ready(channel, frame, metadata, deadline) do
-    started = now()
-    remaining = deadline - started
+  @doc false
+  def hello_ready(call, started, deadline) do
+    remaining = deadline - now()
 
     if remaining > 0 do
-      case rpc(:hello, channel, frame, metadata, min(remaining, 1000)) do
+      case call.(min(remaining, 1000)) do
         {:ok, reply} ->
           {:ok, reply, started}
 
         {:error, %GRPC.RPCError{status: status}}
         when status in [4, 14, :unavailable, :deadline_exceeded] ->
-          # This frame retains one claim nonce; a duplicate live Hello returns
-          # the same session. Authentication/conflict/fence failures are final.
+          # The call retains one claim nonce. Its duplicate returns the original
+          # live lease, so every retry retains the first send's expiry origin.
+          # Authentication/conflict/fence failures are final.
           pause(deadline)
-          hello_ready(channel, frame, metadata, deadline)
+          hello_ready(call, started, deadline)
 
         error ->
           error

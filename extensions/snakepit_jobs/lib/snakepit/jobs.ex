@@ -127,7 +127,7 @@ defmodule Snakepit.Jobs do
     }
   end
 
-  @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical submissions retain their original job ID."
+  @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical canonical operation bytes, release and budget retain the original job ID."
   def submit(store, key, release_id, operation, budget_ms, trace \\ new_trace()) do
     with true <- store.principal == Snakepit.Core.Principal.local(),
          :ok <- Snakepit.Core.Trace.validate(trace),
@@ -158,11 +158,6 @@ defmodule Snakepit.Jobs do
              ) do
           {:ok, [[id, ^release_id, ^encoded, ^budget_ms]]} ->
             {:ok, id}
-
-          {:ok, [[id, ^release_id, previous, ^budget_ms]]} ->
-            if JSON.decode(previous) == JSON.decode(encoded),
-              do: {:ok, id},
-              else: {:error, :submission_conflict}
 
           {:ok, [[_, _, _, _]]} ->
             {:error, :submission_conflict}

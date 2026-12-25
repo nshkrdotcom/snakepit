@@ -1,6 +1,17 @@
 defmodule Snakepit.Worker.Guest.HistoryTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Frame, GuestMessage, Operation, Request, Target, Trace}
+  alias Snakepit.Core.{
+    Definition,
+    Frame,
+    GuestMessage,
+    Invocation,
+    Operation,
+    OperationRef,
+    Outcome,
+    Request,
+    Target,
+    Trace
+  }
   alias Snakepit.Worker.Guest.State
 
   # Independent model labels map here to real reducer events:
@@ -79,6 +90,149 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       expiry: make_ref(),
       renew_timer: make_ref()
     }
+  end
+
+  defmodule ResultDefinition do
+    def validate_result(_, value), do: if(is_binary(value), do: :ok, else: :error)
+  end
+
+  defp terminal_read(value) do
+    ref = OperationRef.new("operation", "interface")
+    request = %{request() | operation: %Invocation{ref: ref, input: value}}
+    operation = %Operation{namespace: "example", name: "echo", ref: ref, payload: value}
+
+    definition = %Definition{
+      ref: ref,
+      binding_id: "binding",
+      adapter: ResultDefinition,
+      result: :copy,
+      spec: %{}
+    }
+
+    active = %{
+      caller(:invoking)
+      | request: request,
+        operation: operation,
+        definition: definition,
+        dispatched: true
+    }
+
+    session = %{
+      "worker_id" => "worker",
+      "authority_epoch" => id("2"),
+      "domain_epoch" => id("3"),
+      "session_id" => id("5"),
+      "incarnation_id" => id("6")
+    }
+
+    sent = GuestMessage.invocation(request, operation, 1000)
+    packet = GuestMessage.request("invoke", id("4"), Map.put(session, "request", sent))
+
+    outcome =
+      Map.take(sent, ~w(request_id attempt_id trace))
+      |> Map.merge(%{
+        "status" => "completed",
+        "worker" => nil,
+        "value" => GuestMessage.value(value),
+        "error" => nil,
+        "result_validity" => "unchecked",
+        "resource_safety" => "unassessed"
+      })
+
+    bytes =
+      Frame.encode(
+        Map.merge(packet, %{
+          "kind" => "reply",
+          "status" => "ok",
+          "body" => Map.put(session, "outcome", outcome)
+        })
+      )
+
+    token = make_ref()
+
+    state = %{
+      base()
+      | phase: :ready,
+        acquired: true,
+        lane: true,
+        active: active,
+        packet: packet,
+        session: session,
+        reading: MapSet.new([:stdout]),
+        pending: %{token => %{command: {:read, :stdout, 0, 131_072}, accepted: true}}
+    }
+
+    event =
+      {:custody,
+       {:result, token, :read,
+        %{
+          channel: :stdout,
+          cursor: 0,
+          next_cursor: byte_size(bytes),
+          data: bytes,
+          eof?: false,
+          gap: nil
+        }}}
+
+    {state, event, active}
+  end
+
+  test "terminal assessment precedes later deadline, owner death and custody loss" do
+    for value <- ["copied", nil] do
+      {state, receipt, active} = terminal_read(value)
+      {known, effects} = step(state, receipt, 999)
+      outcome = known.last_outcome
+      assert %Outcome{status: :completed} = outcome
+      assert [{:deliver, active.token, outcome}] ==
+               Enum.filter(effects, &match?({:deliver, _, _}, &1))
+
+      assert known.active == nil
+      assert :release_lane not in effects
+
+      if is_binary(value) do
+        assert outcome.value == value and outcome.result_validity == :valid
+        assert known.phase == :ready
+      else
+        assert outcome.error.code == :invalid_foreign_result
+        assert outcome.result_validity == :invalid and outcome.resource_safety == :quarantine
+        assert known.phase == :closing
+        assert Enum.any?(effects, &match?({:custody, _, :kill, _, _}, &1))
+      end
+
+      failure = Snakepit.Custody.failure(:binding_lost, :possible, [], %{id: state.sid})
+
+      final =
+        Enum.reduce(
+          [
+            {:timer, active.timer},
+            {:down, active.monitor, active.owner},
+            {:custody, {:lost, failure}}
+          ],
+          known,
+          fn event, current ->
+            {next, effects} = step(current, event, 1001)
+            assert next.last_outcome == outcome
+            refute Enum.any?(effects, &match?({:deliver, _, _}, &1))
+            next
+          end
+        )
+
+      assert final.phase == :closed
+    end
+  end
+
+  test "a terminal first observed at the deadline retains evidence without publishing success" do
+    {state, receipt, active} = terminal_read("copied")
+    {next, effects} = step(state, receipt, active.deadline)
+    assert %Outcome{status: :completed, value: "copied", result_validity: :valid} =
+             next.last_outcome
+
+    assert [{:deliver, token, %Outcome{status: :unknown}}] =
+             Enum.filter(effects, &match?({:deliver, _, _}, &1))
+
+    assert token == active.token
+    assert next.phase == :closing
+    refute Enum.any?(effects, &match?({:publication, _, _, _, _, _}, &1))
   end
 
   test "busy carrier followed by unsent caller deadline cancels every retry" do

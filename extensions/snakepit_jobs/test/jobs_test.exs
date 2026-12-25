@@ -60,6 +60,28 @@ defmodule Snakepit.JobsTest do
   end
 
   @tag :tmp_dir
+  test "submission identity preserves signed zero and canonical map values", %{
+    store: store,
+    operation: op
+  } do
+    pairs = [{"zero", -0.0} | for(i <- 1..40, do: {"item-#{i}", i})]
+    original = %{op | payload: Map.new(pairs)}
+    reordered = %{op | payload: pairs |> Enum.reverse() |> Map.new()}
+    changed = %{op | payload: Map.put(original.payload, "zero", 0.0)}
+
+    assert {:ok, id} = Jobs.submit(store, "values", "A", original, 1_000)
+    assert {:ok, ^id} = Jobs.submit(store, "values", "A", reordered, 1_000)
+    assert {:ok, before_conflict} = Jobs.status(store, id)
+
+    assert {:error, :submission_conflict} =
+             Jobs.submit(store, "values", "A", changed, 1_000)
+
+    assert {:ok, ^before_conflict} = Jobs.status(store, id)
+    assert {:ok, ^id} = Jobs.lookup(store, "values")
+    assert {:ok, ^id} = Jobs.submit(store, "values", "A", original, 1_000)
+  end
+
+  @tag :tmp_dir
   test "reject scoped data before durable acceptance", %{store: store, operation: op} do
     handle =
       struct!(Handle, %{

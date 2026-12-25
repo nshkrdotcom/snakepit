@@ -1,11 +1,17 @@
 # gRPC channel contract
 
-This source application implements `Snakepit.Core.Binding` over real gRPC. It
+The optional `snakepit_grpc` source application implements
+`Snakepit.Core.Binding` over real gRPC. It
 depends on Core and transport libraries, and contains no Python interpreter,
 Python guest code, worker lifecycle authority or execution pool. A host starts a
 Worker endpoint with `binding: Snakepit.GRPC.Binding`; the endpoint owns one
-channel session. The published `snakepit` artifact includes this application’s
-modules and canonical protobuf asset in the surviving `:snakepit` application.
+channel session. The host explicitly includes this application in addition to
+`snakepit`. Its modules and canonical protobuf asset belong to
+`extensions/snakepit_grpc`; they are not folded into the worker package.
+
+This boundary connects to a separately supplied compatible service. The current
+Bridge guests and integration consumer use the serial stdio or local channel;
+they do not ship a Python gRPC service or TCP gRPC integration fixture.
 
 ## Configuration
 
@@ -69,7 +75,7 @@ Trace metadata and optional scope pool annotations use depth 4, 64 nodes and
 
 | Method | Request body | Response body |
 | --- | --- | --- |
-| Hello | `client_id`, expected `worker_id`, `session_ttl_ms`, `max_frame_bytes` | `worker_id`, `incarnation_id`, `session_id`, `lease_ms`, `max_frame_bytes`, tagged `capabilities` |
+| Hello | `client_id`, expected `worker_id`, `session_ttl_ms`, `max_frame_bytes`, `body_contract` | `worker_id`, `incarnation_id`, `session_id`, `lease_ms`, `max_frame_bytes`, `body_contract`, tagged `capabilities` |
 | Invoke | the three session fences plus `request` | the same three fences plus `outcome` |
 | Renew | `worker_id`, `incarnation_id`, `session_id` | the same three fences plus `lease_ms` |
 | Close | `worker_id`, `incarnation_id`, `session_id` | the same three fences plus `closing: true` |
@@ -78,8 +84,11 @@ Hello requires agreement on the configured frame size and lease duration; it
 does not silently reduce one side’s policy. Lease durations are 300–300,000 ms.
 The client generates one random claim nonce. Failed channel establishment and
 transport-unavailable/deadline Hello responses can be retried within the one
-connection budget. Repeating Hello with that same nonce returns and renews the
-same live session. Authentication, a different owner’s session, changed fences
+connection budget. Repeating Hello with that same nonce returns the same live
+session and its original lease; a duplicate does not renew it. The client retains
+the first Hello send instant across every retry and derives local expiry from
+that instant plus the agreed duration. Each RPC timeout uses the connection
+budget remaining at that attempt. Authentication, a different owner’s session, changed fences
 and expired/closing claims fail without queueing. Every new connection owner
 generates a new nonce. `Invoke` is never retried.
 
@@ -121,33 +130,31 @@ an invocation, recover an unknown outcome or make stale resources usable.
 
 Disconnect makes a bounded best-effort Close call, then closes only its channel.
 A Close acknowledgement means admission is closing. It does not prove physical
-quiescence or successful user finalizers. The guest serializes semantic
-execution globally and keeps its session lock separate from its execution lock,
-so Renew can run while Python is executing. Expiry and Close prevent new calls;
-cleanup starts only after the active call returns. Only a successful
-`Guest.close_all()` releases the exclusive session. Hung or failed execution or
-finalizers keep that guest unavailable. This binding never sends an OS kill.
+quiescence or successful user finalizers. A compatible service must serialize
+semantic execution while allowing renewal to progress independently. Expiry and
+Close must prevent new calls, and cleanup must wait for active execution to
+finish. Hung execution or failed finalizers cannot authorize reuse. This binding
+never sends an OS kill.
 An independent owned lifecycle custodian can reclaim its own containment unit;
 an attached endpoint cannot.
 
-The Python server has a bounded gRPC admission ceiling (32 concurrent RPCs by
-default, range 2–128), eight handler threads, one active guest call and at most
-one cleanup thread. It rejects another invocation as busy rather than adding a
-semantic work queue. Bounded transport pending work exists only within that
-explicit admission ceiling. A timeout at the host is an observation boundary,
-not cancellation evidence.
-
-Newly exported Python handles are staged by the semantic guest. The channel’s
-whole-frame encoder runs before those handles commit. The final bytes are sent
-only after commit; a send failure is consequently uncertain, never a reason to
-replay or reuse the guest as though the call had not happened.
+A service must declare and bound transport admission independently of its
+serial execution lane. This client does not configure a remote server's thread
+count or queue limits. A timeout at the host is an observation boundary, not
+cancellation evidence. Resource-producing responses still require confirmation
+by the original local caller; loss before confirmation cannot publish a usable
+scope or handle. A send failure after execution remains uncertain and never
+authorizes replay.
 
 ## Verification and generation
 
-From this source project, run `mix deps.get` before `mix test`. The integration
-fixture lives in the Bridge repository and exercises the public generated
-binding, Worker, optional pools and actual Python gRPC service over TCP. An
-in-memory codec probe is not a substitute for that fixture.
+With the locked dependencies already prepared, run
+`mix test --warnings-as-errors --seed 41` from `extensions/snakepit_grpc`.
+The existing tests cover strict codec bounds and shapes, authentication
+configuration, the actual Hello retry loop, and Session actor renewal/expiry.
+They do not qualify a remote gRPC service. A consumer supplying such a service
+must qualify its authentication, fences, admission and cleanup over the actual
+network boundary.
 
 Edit the frame and RPC declarations in `priv/proto/snakepit_channel.proto`.
 The checked-in Elixir modules under `lib/generated/` are the output of
@@ -158,11 +165,12 @@ regenerate into an empty directory with the following command.
 protoc -I priv/proto --elixir_out=plugins=grpc:"$output_dir" priv/proto/snakepit_channel.proto
 ```
 
-Use the entire output tree for `lib/generated/`. Before release, Bridge's
-`scripts/check_schema.sh ../snakepit` checks the generator version and compares
-that tree byte for byte, including file additions and removals. It also checks
-the Python descriptor, method paths, service metadata and cross-language wire
-vectors. The gRPC binding owns authentication, message limits and session fencing.
+Compare the entire output tree with `lib/generated/`, including additions and
+removals, before replacing the generated source. No Bridge schema-check script
+or generated Python gRPC server is part of the current tree. The gRPC binding
+owns client authentication, message limits and session fencing. Serial guest
+codec conformance has its own SDK and cross-language checks and does not prove
+this transport's interoperability.
 
 Primary library references: [gRPC 1.1.0 connection options](https://hex.pm/packages/grpc/1.1.0/files/lib/grpc/client/connection.ex),
 [client message limits](https://hex.pm/packages/grpc/1.1.0/files/lib/grpc/client/message_limit.ex),

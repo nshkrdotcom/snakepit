@@ -25,9 +25,12 @@ session ID. The deadline is an absolute local monotonic millisecond value.
 The shell installs logical pending state before each effect and commits the
 newest returned adapter state before processing all returned events. It executes
 one state or effect step per GenServer callback and yields to the mailbox after
-32 steps. Acquisition, native I/O, encoding, definition callbacks and publication
-are explicit effects. The reducer contains no ports, Sub handles, native tickets,
-clocks, random generation or process operations.
+32 steps. Acquisition, native I/O, encoding, definition preparation and caller
+publication are explicit effects. Terminal correlation, bounded pure result
+assessment and logical settlement occur together in the transition that consumes
+the receipt. A later event in the same adapter batch cannot cancel assessment or
+move the receipt's deadline observation. The reducer contains no ports, Sub
+handles, native tickets, clocks, random generation or process operations.
 
 ## Commands and completions
 
@@ -84,8 +87,11 @@ if a later connect or START command is definitely unsent. The adapter continues
 original cleanup without obtaining a new execution context.
 
 Retirement requires final cleanup for the requested containment. Independent
-retirement syncs matching local proof, forgets the native retention and only then
-removes the local intent. Reclaim inspects the original namespace, generation,
+retirement syncs matching local proof, forgets the local SubInd handle and
+registration, and only then removes the local intent. Forgetting that handle
+closes its local binding; the native terminal catalog record remains available
+until explicit native namespace retirement. Reclaim inspects the original
+namespace, generation,
 profile and session. An unlocked terminal record has no live anchor or attachment;
 it can prove `settled` or `never_started` only when all original fields match.
 Management reclaim reuses the persisted original operation identity before local

@@ -2,6 +2,58 @@ defmodule Snakepit.GRPC.SessionTest do
   use ExUnit.Case, async: true
   alias Snakepit.GRPC.Session
 
+  test "Hello retries retain the first send origin and the exact claim" do
+    observer = self()
+    sequence = make_ref()
+    frame = %Snakepit.Channel.Frame{protocol: 1, body: "one claim"}
+    metadata = %{"authorization" => "test credential"}
+    reply = %Snakepit.Channel.Frame{protocol: 1, body: "one live session"}
+    send(observer, {sequence, {:error, %GRPC.RPCError{status: 14}}})
+    send(observer, {sequence, {:error, %GRPC.RPCError{status: 4}}})
+    send(observer, {sequence, {:ok, reply}})
+
+    call = fn timeout ->
+      send(observer, {:hello_attempt, sequence, frame, metadata, timeout})
+
+      receive do
+        {^sequence, result} -> result
+      after
+        1000 -> flunk("unexpected Hello retry")
+      end
+    end
+
+    started = System.monotonic_time(:millisecond)
+    assert {:ok, ^reply, ^started} = Session.hello_ready(call, started, started + 5000)
+
+    for _ <- 1..3 do
+      assert_receive {:hello_attempt, ^sequence, ^frame, ^metadata, timeout}
+      assert timeout in 1..1000
+    end
+
+    refute_receive {:hello_attempt, ^sequence, _, _, _}, 0
+  end
+
+  test "Hello enforces the remaining connect budget and does not retry definitive refusal" do
+    observer = self()
+    now = System.monotonic_time(:millisecond)
+
+    call = fn timeout ->
+      send(observer, {:hello_timeout, timeout})
+      {:error, %GRPC.RPCError{status: 16}}
+    end
+
+    assert {:error, %{code: :connect_timeout}} = Session.hello_ready(call, now - 1000, now)
+    refute_receive {:hello_timeout, _}, 0
+
+    started = System.monotonic_time(:millisecond)
+    assert {:error, %GRPC.RPCError{status: 16}} =
+             Session.hello_ready(call, started - 1000, started + 500)
+
+    assert_receive {:hello_timeout, timeout}
+    assert timeout in 1..500
+    refute_receive {:hello_timeout, _}, 0
+  end
+
   defp blocked_session do
     owner = self()
     token = make_ref()

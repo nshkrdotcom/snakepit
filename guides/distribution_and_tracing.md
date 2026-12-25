@@ -22,13 +22,23 @@ A portable descriptor is not a promise that the referenced heap is transferable.
 
 ## Time budgets
 
-Only a bounded remaining duration crosses a process or wire boundary. Each effect shell captures its own local monotonic start/deadline. Queueing, connection work, and execution consume that budget. The forwarded budget never grows. Python uses its own monotonic clock and the smaller applicable gRPC/request budget.
+Only a bounded remaining duration crosses a wire boundary. Each effect shell
+captures its own local monotonic start and deadline. Queueing, connection work
+and execution consume that budget. The forwarded budget never grows. A guest
+uses its own monotonic clock; a compatible gRPC service must additionally use the
+smaller of its RPC and request budgets. Local handoffs may retain the original
+absolute deadline because they share the same clock domain.
 
 An expired unsent call is rejected. A timed-out dispatched call is unknown unless definitive settlement already won. Clock values are not compared between BEAM nodes or between BEAM and Python. A stale Context does not carry an absolute deadline from a process that created it minutes earlier.
 
 ## Causality
 
-`Core.Trace` is present on Request and Outcome. A supplied `trace_id` survives generated wrapper → Bridge lowering → executor → pool → endpoint → gRPC → guest → reply/error. Request and attempt IDs are preserved alongside it. Scope controls and cleanup retain their own causal trace; independent cleanup work must state its cause rather than pretending to be a successful original call.
+`Core.Trace` is present on Request and Outcome. A supplied `trace_id` survives
+the generated wrapper, Bridge lowering, executor, optional pool, endpoint,
+selected binding and guest response. Request and attempt IDs are preserved
+alongside it. Scope controls and cleanup retain their own causal trace;
+independent cleanup work must state its cause rather than pretending to be a
+successful original call.
 
 The composition's trace constructor emits conventional random hexadecimal trace/span IDs. Core accepts bounded opaque identifiers, so a host may supply its existing tracing context. Parent span and bounded metadata remain explicit. Bridge opens a fresh root per top-level call or a child span under an explicit context. The dispatch path preserves that span. Core.Trace.correlation/1 projects the same IDs for logs and durable jobs. Jobs.status/2 returns the stored projection. An OpenTelemetry integration may create child spans with the same root trace and explicit parent relationships. It must not silently replace the trace at each hop.
 
@@ -40,7 +50,12 @@ The composition's trace constructor emits conventional random hexadecimal trace/
 | Session/incarnation | Authority and live-resource fencing | A trace or a route to a replacement heap |
 | Owner ID | Opaque resource-owner identity | A serialized PID or user-supplied authorization proof |
 
-Do not log payloads, bearer tokens, TLS secrets, or object reprs as default trace attributes. Error/trace metadata is bounded by the contract. Exporting spans/metrics is an observer integration, not a second source of execution truth. Propagation is specified in the code and contract tests; Python-side checks ran, while native propagation remains unverified. A production tracing backend is not configured by the skeleton.
+Do not log payloads, bearer tokens, TLS secrets or object reprs as default trace
+attributes. Error and trace metadata are bounded by the contract. Exporting spans
+and metrics is an observer integration; it cannot establish execution truth.
+Contract tests and live consumers own propagation witnesses. Record their actual
+host results through the [verification gates](verification.md). The application
+selects its production tracing backend explicitly.
 
 ## What distribution work would add
 
