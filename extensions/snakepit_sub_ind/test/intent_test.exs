@@ -56,6 +56,66 @@ defmodule Snakepit.Managed.IntentTest do
   end
 
   @tag :tmp_dir
+  test "only a definitive first prepare refusal discards the persisted intent", %{tmp_dir: dir} do
+    intent = record()
+    assert {:ok, anchor} = Intent.anchor(intent)
+    identity = Snakepit.Custody.identity(anchor.handle)
+    acquire = make_ref()
+    ticket = make_ref()
+
+    refusal = %SubCore.Contract.Error{
+      code: :invalid_spec,
+      stage: :bootstrap,
+      retry: :never,
+      session_id: anchor.handle.id,
+      operation_id: anchor.operation_id,
+      detail: %{
+        effect: :not_reserved_by_attempt,
+        reason: "invalid_endpoint",
+        namespace: anchor.handle.namespace,
+        incarnation: anchor.handle.incarnation
+      }
+    }
+
+    for {error, phase, prepared?, effect} <- [
+          {refusal, :prepare, false, :not_applied},
+          {%{refusal | stage: :agent}, :prepare, false, :not_applied},
+          {SubCore.Contract.Error.new(:busy, :spawn, :safe), :prepare, false, :not_applied},
+          {%{refusal | operation_id: <<9::128>>}, :prepare, false, :possible},
+          {%{refusal | detail: %{}}, :prepare, false, :possible},
+          {SubCore.Contract.Error.new(:outcome_unknown, :agent, :reconcile), :prepare, false,
+           :possible},
+          {SubCore.Contract.Error.new(:busy, :spawn, :safe), :connect, true, :possible}
+        ] do
+      path = Path.join(dir, Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
+      assert :ok = Intent.reserve(path, intent)
+
+      state = %{
+        ticket: ticket,
+        phase: phase,
+        prepared?: prepared?,
+        acquire: acquire,
+        identity: identity,
+        anchor: anchor,
+        record: intent,
+        profile: %{store: Intent, custody: %{record: path}}
+      }
+
+      assert {_, [{:failed, ^acquire, failure}]} =
+               Snakepit.Sub.Independent.message(state, {:sub_reply, ticket, {:error, error}})
+
+      assert failure.effect == effect
+      assert failure.identity == identity
+
+      if effect == :not_applied do
+        refute File.exists?(path)
+      else
+        assert {:ok, ^intent} = Intent.load(path)
+      end
+    end
+  end
+
+  @tag :tmp_dir
   test "partial extra injected and nonmap records remain fenced", %{tmp_dir: dir} do
     path = Path.join(dir, "slot")
     valid = JSON.encode!(record())

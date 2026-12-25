@@ -224,7 +224,7 @@ defmodule Snakepit.Sub.Independent do
 
   defp advance(%{phase: :prepare, anchor: anchor} = state, {:ok, anchor}),
     do:
-      management(state, :connect, {:connect, anchor}, progress_deadline(state),
+      management(%{state | prepared?: true}, :connect, {:connect, anchor}, progress_deadline(state),
         attach_id: state.claim
       )
 
@@ -264,6 +264,21 @@ defmodule Snakepit.Sub.Independent do
   defp advance(%{phase: :plan} = state, {:error, error}),
     do: failed(state, state.acquire, error, :not_applied)
 
+  defp advance(
+         %{phase: :prepare, anchor: %{handle: %{id: sid, namespace: ns, incarnation: gen}, operation_id: op}} = state,
+         {:error,
+          %{
+            code: :invalid_spec,
+            stage: stage,
+            retry: :never,
+            session_id: sid,
+            operation_id: op,
+            detail: %{effect: :not_reserved_by_attempt, reason: "invalid_endpoint", namespace: ns, incarnation: gen}
+          } = error}
+       )
+       when stage in [:bootstrap, :agent],
+       do: failed(state, state.acquire, error, :not_applied)
+
   defp advance(state, {:error, error}),
     do: failed(state, state.acquire, error, Custody.effect(error))
 
@@ -272,8 +287,7 @@ defmodule Snakepit.Sub.Independent do
   defp management(state, phase, command, deadline, opts) do
     case SubInd.submit(state.profile.custody.client, command, [deadline: deadline] ++ opts) do
       {:ok, ticket} ->
-        {%{state | ticket: ticket, phase: phase, prepared?: state.prepared? or phase == :prepare},
-         []}
+        {%{state | ticket: ticket, phase: phase}, []}
 
       {:error, error} ->
         failed(state, state.acquire, error, Custody.effect(error))

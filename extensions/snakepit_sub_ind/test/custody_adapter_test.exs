@@ -8,7 +8,7 @@ defmodule Snakepit.Sub.Independent.CustodyAdapterTest do
     identity = %{id: <<1::128>>, incarnation: <<2::128>>, namespace: <<3::128>>, host: "original"}
     record = %{"raw" => "original bytes", "anchor" => %{"session_id" => "original"}}
 
-    for phase <- [:prepare, :connect, :start] do
+    for phase <- [:connect, :start] do
       state = %{
         ticket: ticket,
         phase: phase,
