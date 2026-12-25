@@ -21,9 +21,9 @@ The application supplies explicit supervision and policy. Choose a provider and 
 
 Core has no package dependencies. The worker and optional pool each consume
 Core. Keep Sub, gRPC, VM inspection, time and process effects outside Core's
-semantic modules. `Snakepit.Inbox` is explicitly impure shared OTP infrastructure
-for bounded admission, owned in the same package without changing those semantic
-boundaries. The optional `Protocol` behaviour describes deterministic transitions
+semantic modules. The internal Inbox module is explicitly impure shared OTP
+infrastructure for bounded admission, owned in the same package without changing
+those semantic boundaries. The optional `Protocol` behaviour describes deterministic transitions
 for new drivers. The existing gRPC stack owns its framing. Admission, session
 transport and OS cleanup remain separate.
 

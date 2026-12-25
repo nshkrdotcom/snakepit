@@ -14,7 +14,7 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
   }
 
   alias Snakepit.Worker.Guest.State
-  defp hex(i), do: i |> Integer.to_string(16) |> String.pad_leading(32, "0")
+  defp hex(i), do: Base.encode16(<<i::128>>, case: :lower)
 
   defp step(s, event),
     do:
