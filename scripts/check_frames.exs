@@ -75,15 +75,7 @@ defmodule FrameQualification do
             do: fail(row, "Elixir roundtrip")
         end
 
-        for {lang, outcomes} <- [{"Rust", rust_rows}, {"Python", python_rows}] do
-          reply = elem(outcomes, index)
-          unless reply["accepted"] == accepted, do: fail(row, lang <> " acceptance")
-
-          if accepted do
-            unless Frame.decode(Base.decode16!(reply["frame_hex"], case: :mixed), opts) === result,
-              do: fail(row, lang <> " roundtrip")
-          end
-        end
+        verify_probes(row, index, accepted, result, opts, rust_rows, python_rows)
       end
 
       IO.puts(
@@ -91,6 +83,17 @@ defmodule FrameQualification do
       )
     after
       File.rm!(path)
+    end
+  end
+
+  defp verify_probes(row, index, accepted, result, opts, rust_rows, python_rows) do
+    for {lang, outcomes} <- [{"Rust", rust_rows}, {"Python", python_rows}] do
+      reply = elem(outcomes, index)
+      unless reply["accepted"] == accepted, do: fail(row, lang <> " acceptance")
+
+      if accepted and
+           Frame.decode(Base.decode16!(reply["frame_hex"], case: :mixed), opts) !== result,
+         do: fail(row, lang <> " roundtrip")
     end
   end
 
@@ -120,27 +123,31 @@ defmodule FrameQualification do
     offset = offset - 1
 
     changed =
-      case action do
-        4 ->
-          frame <> <<value - 1>>
-
-        3 ->
-          binary_part(frame, 0, offset) <> <<value - 1>> <> binary_part(frame, offset, n - offset)
-
-        _ when n == 0 ->
-          <<value - 1>>
-
-        _ ->
-          <<head::binary-size(^offset), byte, tail::binary>> = frame
-
-          case action do
-            1 -> head <> <<bxor(byte, 1 <<< rem(value - 1, 8))>> <> tail
-            2 -> head <> tail
-            5 -> head <> <<value - 1>> <> tail
-          end
-      end
+      mutate_at(action, frame, offset, value, n)
 
     {changed, rng}
+  end
+
+  defp mutate_at(action, frame, offset, value, n) do
+    case action do
+      4 ->
+        frame <> <<value - 1>>
+
+      3 ->
+        binary_part(frame, 0, offset) <> <<value - 1>> <> binary_part(frame, offset, n - offset)
+
+      _ when n == 0 ->
+        <<value - 1>>
+
+      _ ->
+        <<head::binary-size(^offset), byte, tail::binary>> = frame
+
+        case action do
+          1 -> head <> <<bxor(byte, 1 <<< rem(value - 1, 8))>> <> tail
+          2 -> head <> tail
+          5 -> head <> <<value - 1>> <> tail
+        end
+    end
   end
 
   defp probe(exe, args, count, env \\ []) do

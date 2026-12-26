@@ -5,7 +5,7 @@ defmodule Snakepit.Sub.CLI do
   No scope, live references or session Hello. The codec receives portable
   values. It cannot choose the executable or override containment.
   """
-  alias Snakepit.Core.{Error, Operation, Value}
+  alias Snakepit.Core.{Error, Operation, Outcome, Value}
   @callback argv(Operation.t()) :: {:ok, [binary()]} | {:error, Error.t()}
   @callback decode(SubCore.Contract.Result.t(), binary()) ::
               {:ok, Value.t()} | {:error, Error.t()}
@@ -13,7 +13,7 @@ defmodule Snakepit.Sub.CLI do
   @behaviour Snakepit.Core.Executor
   def prepare(_, _), do: Error.deferred("cli.run_once")
   @impl true
-  def invoke(_, request, _), do: Snakepit.Core.Outcome.rejected(request, :not_implemented)
+  def invoke(_, request, _), do: Outcome.rejected(request, :not_implemented)
 
   # Cessation, output completeness and program-level success are distinct.
   def settle(%{output_complete?: true, cleanup: {:confirmed, _}} = result, stdout, codec)

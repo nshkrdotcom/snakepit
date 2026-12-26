@@ -70,8 +70,7 @@ defmodule Snakepit.Core.Request do
       with :ok <- validate_operation(request.operation),
            :ok <- Trace.validate(request.trace),
            :ok <- validate_scope(request.scope),
-           :ok <- Requirements.validate(request.requirements),
-           do: :ok
+           do: Requirements.validate(request.requirements)
     else
       Contract.error(:invalid_request, "Request needs identity and a positive remaining budget")
     end

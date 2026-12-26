@@ -1,6 +1,8 @@
 ExUnit.start()
 
 defmodule LifecycleBarrier do
+  alias Snakepit.Worker.Lifecycle
+
   def await(server, phase) do
     pid = GenServer.whereis(server)
     tag = make_ref()
@@ -17,13 +19,13 @@ defmodule LifecycleBarrier do
     :ok = :sys.install(pid, {observer, self()})
 
     try do
-      case Snakepit.Worker.Lifecycle.status(pid).phase do
+      case Lifecycle.status(pid).phase do
         ^phase ->
           phase
 
         _ ->
           receive do
-            ^tag -> Snakepit.Worker.Lifecycle.status(pid).phase
+            ^tag -> Lifecycle.status(pid).phase
           after
             2000 -> raise "missing lifecycle transition to #{phase}"
           end

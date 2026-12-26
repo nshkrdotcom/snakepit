@@ -3,11 +3,13 @@ defmodule Snakepit.Sub.Independent do
   Asynchronous Independent custody. Persist exact intent before prepare.
   Reconciliation grants cleanup authority only, never a new execution context.
   """
+  alias Snakepit.Core.Error
+  alias Snakepit.Worker.Guest
   alias SubInd.Contract.RecoveryAnchor
   @behaviour Snakepit.Custody
   alias Snakepit.Custody
-  alias SubCore.Channel, as: Binding
   alias Snakepit.Managed.Intent
+  alias SubCore.Channel, as: Binding
 
   def launch(profile, custody) do
     if valid?(custody) and
@@ -23,9 +25,9 @@ defmodule Snakepit.Sub.Independent do
           provider: __MODULE__
         })
 
-      Snakepit.Worker.Guest.start_link(p, __MODULE__)
+      Guest.start_link(p, __MODULE__)
     else
-      {:error, Snakepit.Core.Error.new(:invalid_custody)}
+      {:error, Error.new(:invalid_custody)}
     end
   end
 
@@ -48,15 +50,19 @@ defmodule Snakepit.Sub.Independent do
       is_integer(Map.get(c, :lease_ms, 30_000)) and Map.get(c, :lease_ms, 30_000) in 3000..300_000 and
       is_integer(Map.get(c, :reserve_ms, 500)) and
       Map.get(c, :reserve_ms, 500) in 1..(Map.get(c, :lease_ms, 30_000) - 1) and
-      if route == :local do
-        scope == Binding.containment() and not Map.has_key?(c, :profile)
-      else
-        scope in [:strong, :group] and is_map(route) and is_map(Map.get(route, :profiles)) and
-          Map.has_key?(route.profiles, c[:profile])
-      end
+      route?(c, route, scope)
   end
 
   def valid?(_), do: false
+
+  defp route?(c, route, scope) do
+    if route == :local do
+      scope == Binding.containment() and not Map.has_key?(c, :profile)
+    else
+      scope in [:strong, :group] and is_map(route) and is_map(Map.get(route, :profiles)) and
+        Map.has_key?(route.profiles, c[:profile])
+    end
+  end
 
   @impl true
   def begin(profile, sid, deadline, token) do
@@ -434,7 +440,7 @@ defmodule Snakepit.Sub.Independent do
       lease_ms: ttl,
       stdout: :capture,
       stderr: :capture,
-      output: %{bytes: 524_288, overflow: :block, retention_ms: 30000}
+      output: %{bytes: 524_288, overflow: :block, retention_ms: 30_000}
     ]
 
     {program, opts} =

@@ -6,10 +6,9 @@ defmodule Snakepit.Pool do
   """
   use GenServer
   @behaviour Snakepit.Core.Service
-  alias Snakepit.Pool.Observation
   alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Request, Scope}
-  alias Snakepit.Pool.Model
   alias Snakepit.Inbox
+  alias Snakepit.Pool.{Model, Observation}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
@@ -54,12 +53,7 @@ defmodule Snakepit.Pool do
           after
             # A claim consumes the endpoint alias. Only a return before
             # claim can deliver this withdrawal.
-            if pool do
-              GenServer.cast(pool, {:checkin, id, self()})
-            else
-              {grant, _} = Keyword.fetch!(local, :reservation)
-              send(grant, {:withdraw, grant})
-            end
+            withdraw(pool, id, local)
           end
 
         {:error, code} ->
@@ -71,6 +65,15 @@ defmodule Snakepit.Pool do
     end
   catch
     :exit, _ -> rejection(command, request(command, opts), Error.new(:target_unavailable))
+  end
+
+  defp withdraw(pool, id, local) do
+    if pool do
+      GenServer.cast(pool, {:checkin, id, self()})
+    else
+      {grant, _} = Keyword.fetch!(local, :reservation)
+      send(grant, {:withdraw, grant})
+    end
   end
 
   defp admit(server, id, {_, _, deadline} = offer) do
@@ -125,41 +128,7 @@ defmodule Snakepit.Pool do
     members = Keyword.get(opts, :members, [])
 
     opts =
-      case members do
-        [] ->
-          opts
-
-        [first | _] ->
-          true = Enum.all?(members, &(&1.executor == first.executor))
-
-          evidence =
-            Enum.reduce(members, %{}, fn member, seen ->
-              id = member.eligibility.catalog_id
-              bindings = Map.get(member, :bindings)
-
-              unless is_binary(id) and is_map(bindings) and
-                       MapSet.new(Map.keys(bindings)) == member.refs,
-                     do:
-                       raise(
-                         ArgumentError,
-                         "fixed members require exact catalog binding evidence"
-                       )
-
-              case Map.fetch(seen, id) do
-                :error -> Map.put(seen, id, bindings)
-                {:ok, ^bindings} -> seen
-                _ -> raise ArgumentError, "conflicting binding evidence for one catalog ID"
-              end
-            end)
-
-          index = Map.new(evidence, fn {id, bindings} -> {id, MapSet.new(Map.keys(bindings))} end)
-
-          opts
-          |> Keyword.delete(:members)
-          |> Keyword.put(:workers, Enum.map(members, & &1.target))
-          |> Keyword.put(:executor, first.executor)
-          |> Keyword.put(:catalog_index, index)
-      end
+      member_options(opts, members)
 
     executor = Keyword.fetch!(opts, :executor)
 
@@ -169,24 +138,7 @@ defmodule Snakepit.Pool do
 
     observe? = Executor.check(executor.module_info(:exports), :eligibility) == :ok
 
-    keys = [
-      :id,
-      :name,
-      :workers,
-      :executor,
-      :executor_options,
-      :max_active,
-      :max_queue,
-      :policy,
-      :catalog_index,
-      :telemetry_sink
-    ]
-
-    unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
-             Enum.all?(Keyword.keys(opts), &(&1 in keys)) and is_atom(executor) and
-             executor not in [nil, true, false] and
-             Keyword.keyword?(Keyword.get(opts, :executor_options, [])),
-           do: raise(ArgumentError, "invalid pool configuration")
+    validate_options!(opts, executor)
 
     model = Model.new(Keyword.fetch!(opts, :workers), Keyword.put(opts, :observe?, observe?))
     fixed = Map.new(members, &{&1.target, &1})
@@ -215,6 +167,67 @@ defmodule Snakepit.Pool do
     {:ok, state, {:continue, :subscribe}}
   end
 
+  defp validate_options!(opts, executor) do
+    keys = [
+      :id,
+      :name,
+      :workers,
+      :executor,
+      :executor_options,
+      :max_active,
+      :max_queue,
+      :policy,
+      :catalog_index,
+      :telemetry_sink
+    ]
+
+    unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
+             Enum.all?(Keyword.keys(opts), &(&1 in keys)) and is_atom(executor) and
+             executor not in [nil, true, false] and
+             Keyword.keyword?(Keyword.get(opts, :executor_options, [])),
+           do: raise(ArgumentError, "invalid pool configuration")
+  end
+
+  defp member_options(opts, members) do
+    case members do
+      [] ->
+        opts
+
+      [first | _] ->
+        true = Enum.all?(members, &(&1.executor == first.executor))
+
+        evidence =
+          Enum.reduce(members, %{}, &catalog_evidence/2)
+
+        index = Map.new(evidence, fn {id, bindings} -> {id, MapSet.new(Map.keys(bindings))} end)
+
+        opts
+        |> Keyword.delete(:members)
+        |> Keyword.put(:workers, Enum.map(members, & &1.target))
+        |> Keyword.put(:executor, first.executor)
+        |> Keyword.put(:catalog_index, index)
+    end
+  end
+
+  defp catalog_evidence(member, seen) do
+    id = member.eligibility.catalog_id
+    bindings = Map.get(member, :bindings)
+
+    unless is_binary(id) and is_map(bindings) and
+             MapSet.new(Map.keys(bindings)) == member.refs,
+           do:
+             raise(
+               ArgumentError,
+               "fixed members require exact catalog binding evidence"
+             )
+
+    case Map.fetch(seen, id) do
+      :error -> Map.put(seen, id, bindings)
+      {:ok, ^bindings} -> seen
+      _ -> raise ArgumentError, "conflicting binding evidence for one catalog ID"
+    end
+  end
+
   @impl true
   def handle_continue(:subscribe, state), do: {:noreply, subscribe_missing(state)}
 
@@ -228,30 +241,7 @@ defmodule Snakepit.Pool do
         if Map.has_key?(acc.subscriptions, key) do
           acc
         else
-          case acc.executor.subscribe(target, self(), acc.executor_options) do
-            {:ok, token, pid, %Eligibility{} = snapshot}
-            when is_pid(pid) and is_reference(token) ->
-              if {snapshot.authority_id, snapshot.worker_id} != Model.identity(target) do
-                if function_exported?(acc.executor, :unsubscribe, 3),
-                  do: acc.executor.unsubscribe(target, token, acc.executor_options)
-
-                acc
-              else
-                %{
-                  acc
-                  | subscriptions:
-                      Map.put(acc.subscriptions, key, %{
-                        token: token,
-                        monitor: Process.monitor(pid),
-                        target: target
-                      }),
-                    model: Model.update_eligibility(acc.model, target, snapshot)
-                }
-              end
-
-            _ ->
-              acc
-          end
+          subscribe(acc, target, key)
         end
       end)
 
@@ -261,6 +251,37 @@ defmodule Snakepit.Pool do
         else: next
 
     dispatch_ready(next)
+  end
+
+  defp subscribe(acc, target, key) do
+    case acc.executor.subscribe(target, self(), acc.executor_options) do
+      {:ok, token, pid, %Eligibility{} = snapshot}
+      when is_pid(pid) and is_reference(token) ->
+        if {snapshot.authority_id, snapshot.worker_id} != Model.identity(target) do
+          unsubscribe(acc, target, token)
+        else
+          %{
+            acc
+            | subscriptions:
+                Map.put(acc.subscriptions, key, %{
+                  token: token,
+                  monitor: Process.monitor(pid),
+                  target: target
+                }),
+              model: Model.update_eligibility(acc.model, target, snapshot)
+          }
+        end
+
+      _ ->
+        acc
+    end
+  end
+
+  defp unsubscribe(acc, target, token) do
+    if function_exported?(acc.executor, :unsubscribe, 3),
+      do: acc.executor.unsubscribe(target, token, acc.executor_options)
+
+    acc
   end
 
   @impl true
@@ -292,7 +313,7 @@ defmodule Snakepit.Pool do
 
   defp checkout_offer(
          id,
-         {target, {request, _, scope, operation, requirements} = key, deadline},
+         {target, {_, _, _, operation, requirements} = key, deadline},
          {owner, _} = from,
          state
        ) do
@@ -316,37 +337,49 @@ defmodule Snakepit.Pool do
              {namespace, _} -> namespace
            end}
 
-        case Model.offer(state.model, id, scope, route) do
-          {:error, code, _} ->
-            {:reply, {:error, code}, state}
+        offer(state, id, key, route, deadline, remaining, from)
+    end
+  end
 
-          selection ->
-            job = %{
-              from: from,
-              owner: owner,
-              monitor: Process.monitor(owner),
-              scope: scope,
-              request: request,
-              key: key,
-              deadline: deadline,
-              route: route,
-              timer: Process.send_after(self(), {:deadline, id}, remaining),
-              granted: false,
-              granted_at: nil,
-              member: nil
-            }
+  defp offer(
+         state,
+         id,
+         {request, _, scope, _, _} = key,
+         route,
+         deadline,
+         remaining,
+         {owner, _} = from
+       ) do
+    case Model.offer(state.model, id, scope, route) do
+      {:error, code, _} ->
+        {:reply, {:error, code}, state}
 
-            next = %{state | model: elem(selection, 1), jobs: Map.put(state.jobs, id, job)}
+      selection ->
+        job = %{
+          from: from,
+          owner: owner,
+          monitor: Process.monitor(owner),
+          scope: scope,
+          request: request,
+          key: key,
+          deadline: deadline,
+          route: route,
+          timer: Process.send_after(self(), {:deadline, id}, remaining),
+          granted: false,
+          granted_at: nil,
+          member: nil
+        }
 
-            case selection do
-              {:queued, _} -> {:noreply, next}
-              {:dispatch, _, member} -> {:noreply, dispatch(next, id, member)}
-            end
+        next = %{state | model: elem(selection, 1), jobs: Map.put(state.jobs, id, job)}
+
+        case selection do
+          {:queued, _} -> {:noreply, next}
+          {:dispatch, _, member} -> {:noreply, dispatch(next, id, member)}
         end
     end
   end
 
-  defp dispatch(state, id, target, tried \\ MapSet.new()) do
+  defp dispatch(state, id, target, tried \\ nil) do
     job = Map.fetch!(state.jobs, id)
 
     member = state.fixed[target]
@@ -368,32 +401,39 @@ defmodule Snakepit.Pool do
             put_in(state.jobs[id].member, member.pid)
 
           status ->
-            next =
-              if status == :unavailable,
-                do: reject_excluded(%{state | model: Model.exclude_member(state.model, target)}),
-                else: state
-
-            if status == :unavailable and not is_nil(job.scope) do
-              finish(next, id, :scope_worker_unavailable)
-            else
-              if not Map.has_key?(next.jobs, id) do
-                next
-              else
-                tried = MapSet.put(tried, Model.key(target))
-
-                case is_nil(job.scope) && Model.reselect(next.model, id, job.route, tried) do
-                  {:ok, model, other} ->
-                    dispatch(%{next | model: model}, id, other, tried)
-
-                  _ ->
-                    case Model.defer(next.model, id, job.scope, job.route) do
-                      {:queued, model} -> schedule_retry(%{next | model: model})
-                      {:error, reason, _} -> finish(next, id, reason)
-                    end
-                end
-              end
-            end
+            retry_member(state, id, job, target, tried, status)
         end
+    end
+  end
+
+  defp retry_member(state, id, job, target, tried, status) do
+    state =
+      if status == :unavailable,
+        do: reject_excluded(%{state | model: Model.exclude_member(state.model, target)}),
+        else: state
+
+    cond do
+      match?({:unavailable, scope} when not is_nil(scope), {status, job.scope}) ->
+        finish(state, id, :scope_worker_unavailable)
+
+      not Map.has_key?(state.jobs, id) ->
+        state
+
+      true ->
+        key = Model.key(target)
+        tried = if tried, do: MapSet.put(tried, key), else: MapSet.new([key])
+
+        case is_nil(job.scope) && Model.reselect(state.model, id, job.route, tried) do
+          {:ok, model, other} -> dispatch(%{state | model: model}, id, other, tried)
+          _ -> defer(state, id, job)
+        end
+    end
+  end
+
+  defp defer(state, id, job) do
+    case Model.defer(state.model, id, job.scope, job.route) do
+      {:queued, model} -> schedule_retry(%{state | model: model})
+      {:error, reason, _} -> finish(state, id, reason)
     end
   end
 
@@ -459,7 +499,7 @@ defmodule Snakepit.Pool do
 
   def handle_info({:snakepit_eligibility, token, %Eligibility{} = snapshot}, state) do
     case Enum.find_value(state.subscriptions, fn {_key, sub} ->
-           if sub.token == token, do: sub.target
+           sub.token == token && sub.target
          end) do
       nil ->
         {:noreply, state}
@@ -492,36 +532,10 @@ defmodule Snakepit.Pool do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     case Map.pop(state.monitors, ref) do
       {nil, _} ->
-        case Enum.find(state.subscriptions, fn {_, sub} -> sub.monitor == ref end) do
-          {key, sub} ->
-            {:noreply,
-             schedule_resubscribe(%{
-               state
-               | subscriptions: Map.delete(state.subscriptions, key),
-                 model: Model.update_eligibility(state.model, sub.target, nil)
-             })}
-
-          nil ->
-            id = Enum.find_value(state.jobs, fn {id, job} -> job.monitor == ref && id end)
-            {:noreply, abandon(state, id, :caller_down)}
-        end
+        subscriber_down(state, ref)
 
       {member, monitors} ->
-        model = Model.update_eligibility(state.model, member, nil) |> Model.exclude_member(member)
-        next = %{state | monitors: monitors, model: model}
-
-        next =
-          Enum.reduce(state.jobs, next, fn {id, job}, acc ->
-            if job.member == state.fixed[member].pid do
-              # DOWN cannot prove containment cleanup after a grant.
-              acc = if job.granted, do: record_debt(acc, id, job, :member_down), else: acc
-              finish(acc, id, :target_unavailable)
-            else
-              acc
-            end
-          end)
-
-        {:noreply, dispatch_ready(reject_excluded(next))}
+        member_down(state, member, monitors)
     end
   end
 
@@ -529,6 +543,44 @@ defmodule Snakepit.Pool do
     do: {:noreply, dispatch_ready(%{state | retry_timer: nil})}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp member_down(state, member, monitors) do
+    model = Model.update_eligibility(state.model, member, nil) |> Model.exclude_member(member)
+    next = %{state | monitors: monitors, model: model}
+
+    next =
+      Enum.reduce(state.jobs, next, fn {id, job}, acc ->
+        if job.member == state.fixed[member].pid do
+          fail_member_job(acc, id, job)
+        else
+          acc
+        end
+      end)
+
+    {:noreply, dispatch_ready(reject_excluded(next))}
+  end
+
+  defp fail_member_job(acc, id, job) do
+    # DOWN cannot prove containment cleanup after a grant.
+    acc = if job.granted, do: record_debt(acc, id, job, :member_down), else: acc
+    finish(acc, id, :target_unavailable)
+  end
+
+  defp subscriber_down(state, ref) do
+    case Enum.find(state.subscriptions, fn {_, sub} -> sub.monitor == ref end) do
+      {key, sub} ->
+        {:noreply,
+         schedule_resubscribe(%{
+           state
+           | subscriptions: Map.delete(state.subscriptions, key),
+             model: Model.update_eligibility(state.model, sub.target, nil)
+         })}
+
+      nil ->
+        id = Enum.find_value(state.jobs, fn {id, job} -> job.monitor == ref && id end)
+        {:noreply, abandon(state, id, :caller_down)}
+    end
+  end
 
   defp schedule_retry(%{retry_timer: nil} = state),
     do: %{state | retry_timer: Process.send_after(self(), :retry_members, 10)}

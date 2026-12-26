@@ -55,7 +55,7 @@ defmodule Reference.SessionTest do
       representations: ["copied"],
       attachments: ["raw"],
       max_frame_bytes: 1024,
-      max_pending_bytes: 16384,
+      max_pending_bytes: 16_384,
       max_items: 8,
       control_bytes: 512
     }

@@ -55,6 +55,6 @@ for {app, required} <- expected do
         )
     end
 
-    IO.inspect({app, selected, opts ++ extras})
+    IO.puts(inspect({app, selected, opts ++ extras}))
   end)
 end

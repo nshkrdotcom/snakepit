@@ -1,16 +1,16 @@
 defmodule Snakepit.Core.GuestMessage do
   @moduledoc "Linked serial guest message projections."
-  alias Snakepit.Core.{Authority, Error, Outcome, Value.Bytes}
+  alias Snakepit.Core.{Authority, Error, Handle, Outcome, Scope, Value, Value.Bytes}
 
   def value(value) do
-    :ok = Snakepit.Core.Value.validate(value)
+    :ok = Value.validate(value)
     encode_value(value)
   end
 
-  defp encode_value(%Snakepit.Core.Handle{} = h),
-    do: tagged("handle", Snakepit.Core.Handle.to_map(h))
+  defp encode_value(%Handle{} = h),
+    do: tagged("handle", Handle.to_map(h))
 
-  defp encode_value(%Snakepit.Core.Value.Extension{} = v),
+  defp encode_value(%Value.Extension{} = v),
     do: %{
       "type" => "extension",
       "namespace" => v.namespace,
@@ -33,7 +33,7 @@ defmodule Snakepit.Core.GuestMessage do
 
   @doc "Validate a guest value using the neutral semantic budgets."
   def unwrap(value) do
-    case Snakepit.Core.Value.decode(portable(value, 0)) do
+    case Value.decode(portable(value, 0)) do
       {:ok, decoded} -> {:ok, decoded}
       _ -> :error
     end
@@ -67,7 +67,7 @@ defmodule Snakepit.Core.GuestMessage do
       "request_id" => r.request_id,
       "attempt_id" => r.attempt_id,
       "budget_ms" => budget,
-      "scope" => if(r.scope, do: Snakepit.Core.Scope.to_map(r.scope)),
+      "scope" => if(r.scope, do: Scope.to_map(r.scope)),
       "requirements" => nil,
       "trace" => %{
         "trace_id" => r.trace.trace_id,

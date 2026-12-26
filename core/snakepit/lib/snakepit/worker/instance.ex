@@ -4,7 +4,7 @@ defmodule Snakepit.Worker.Instance do
   instance only. Store no default worker. A restarted instance needs a fresh pin.
   """
   alias Snakepit.Core.{Deployment, Error, Target}
-  alias Snakepit.Worker.{Direct, Endpoint}
+  alias Snakepit.Worker.{Direct, Endpoint, Transport}
 
   def child_spec({%Deployment{} = plan, opts}) do
     %{
@@ -22,12 +22,12 @@ defmodule Snakepit.Worker.Instance do
     adapter = Keyword.get(opts, :owner)
 
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
-      do: apply(adapter, :start_link, [plan, opts]),
+      do: adapter.start_link(plan, opts),
       else: Error.deferred("sub_owner")
   end
 
   def endpoint_options(plan, opts) do
-    with {:ok, base} <- Snakepit.Worker.Transport.endpoint(plan.id, plan.transport, opts) do
+    with {:ok, base} <- Transport.endpoint(plan.id, plan.transport, opts) do
       {:ok, Keyword.merge(base, authority_id: plan.authority, ownership: :attached)}
     end
   end

@@ -53,14 +53,7 @@ defmodule Snakepit.Managed.Intent do
             :ok
 
           :error ->
-            suffix = ["\n", JSON.encode!(label)]
-
-            with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-                 true <- size + IO.iodata_length(suffix) <= @cap do
-              File.write(path, suffix, [:append, :sync])
-            else
-              _ -> {:error, :unverified_intent}
-            end
+            append_confirmation(path, label)
 
           _ ->
             {:error, :unverified_intent}
@@ -72,6 +65,17 @@ defmodule Snakepit.Managed.Intent do
   end
 
   def confirm(_, _, _), do: {:error, :unverified_intent}
+
+  defp append_confirmation(path, label) do
+    suffix = ["\n", JSON.encode!(label)]
+
+    with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
+         true <- size + IO.iodata_length(suffix) <= @cap do
+      File.write(path, suffix, [:append, :sync])
+    else
+      _ -> {:error, :unverified_intent}
+    end
+  end
 
   defp decode(bytes) do
     case :binary.split(bytes, "\n", [:global]) do

@@ -1,6 +1,7 @@
 defmodule Snakepit.DirectProfileTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Catalog, Definition, OperationRef}
+  alias Snakepit.Worker.Guest
 
   defmodule Provider do
     def launch(profile, %{observer: observer}) do
@@ -72,10 +73,10 @@ defmodule Snakepit.DirectProfileTest do
 
   test "scope owners retain public labels and reject invalid identities before effects" do
     assert {:error, %{code: :invalid_target}} =
-             Snakepit.Worker.Guest.open_scope(nil, "generic-core-id", [])
+             Guest.open_scope(nil, "generic-core-id", [])
 
     for owner <- ["", String.duplicate("x", 257), <<255>>] do
-      assert {:error, %{code: :invalid_scope}} = Snakepit.Worker.Guest.open_scope(nil, owner, [])
+      assert {:error, %{code: :invalid_scope}} = Guest.open_scope(nil, owner, [])
     end
   end
 end

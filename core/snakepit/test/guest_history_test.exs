@@ -34,7 +34,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     }
 
     State.new(
-      %{id: "worker", containment: :group, ttl: ttl, hard_ms: 20000, reserve_ms: 10},
+      %{id: "worker", containment: :group, ttl: ttl, hard_ms: 20_000, reserve_ms: 10},
       %{
         target: %Target{authority_id: "authority", selector: {:worker, "worker"}},
         sid: <<1::128>>,
@@ -82,8 +82,8 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   defp lease do
     %{
       seq: 1,
-      until: 10000,
-      hard: 20000,
+      until: 10_000,
+      hard: 20_000,
       ttl: 3000,
       reserve: 10,
       pending: true,
@@ -744,22 +744,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         s
 
       true ->
-        w = elem(s.members, m)
-
-        if w.job != j or (event == :withdraw and w.lane != :reserved) do
-          s
-        else
-          next =
-            lane_job(s, j, %{
-              live: job.live and event != :death,
-              stage: :canceled,
-              replied: job.replied or event != :death
-            })
-
-          if job.sent or w.lane == :publishing,
-            do: lane_retire(next, j, m),
-            else: lane_release(next, m)
-        end
+        withdraw_job(s, job, event, j, m)
     end
   end
 
@@ -770,77 +755,112 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     if job.member != m or w.job != j do
       s
     else
-      case event do
-        :claim when w.lane == :reserved and job.live ->
-          s |> lane_job(j, %{stage: :claimed}) |> lane_member(m, %{lane: :claimed})
+      lane_event(event, s, j, m, job, w)
+    end
+  end
 
-        :native_renew when w.lane in [:claimed, :executing, :publishing] and not w.renewing ->
-          lane_member(s, m, %{
-            renewing: true,
-            lane: if(w.lane == :claimed, do: :refreshing, else: w.lane)
-          })
+  defp lane_event(:claim, s, j, m, job, w) when w.lane == :reserved and job.live do
+    s |> lane_job(j, %{stage: :claimed}) |> lane_member(m, %{lane: :claimed})
+  end
 
-        :guest_renew when w.renewing and w.lane != :retiring ->
-          next =
-            lane_member(s, m, %{
-              renewing: false,
-              lane: if(job.stage == :claimed, do: :claimed, else: w.lane)
-            })
+  defp lane_event(:native_renew, s, _, m, _, w)
+       when w.lane in [:claimed, :executing, :publishing] and not w.renewing do
+    lane_member(s, m, %{
+      renewing: true,
+      lane: if(w.lane == :claimed, do: :refreshing, else: w.lane)
+    })
+  end
 
-          if job.stage in [:canceled, :completed], do: lane_release(next, m), else: next
+  defp lane_event(:guest_renew, s, _, m, job, w) when w.renewing and w.lane != :retiring do
+    next =
+      lane_member(s, m, %{
+        renewing: false,
+        lane: if(job.stage == :claimed, do: :claimed, else: w.lane)
+      })
 
-        :send_accepted when w.lane == :claimed and job.live and not w.renewing and not job.sent ->
-          next =
-            s
-            |> lane_job(j, %{sent: true, stage: :executing})
-            |> lane_member(m, %{lane: :executing})
+    if job.stage in [:canceled, :completed], do: lane_release(next, m), else: next
+  end
 
-          %{next | dispatch: [{j, m} | s.dispatch]}
+  defp lane_event(:send_accepted, s, j, m, job, w)
+       when w.lane == :claimed and job.live and not w.renewing and not job.sent do
+    next =
+      s
+      |> lane_job(j, %{sent: true, stage: :executing})
+      |> lane_member(m, %{lane: :executing})
 
-        :send_unsent when w.lane == :claimed and not job.sent ->
-          s |> lane_job(j, %{stage: :rejected, replied: true}) |> lane_release(m)
+    %{next | dispatch: [{j, m} | s.dispatch]}
+  end
 
-        :terminal_copy when w.lane == :executing and is_nil(job.receipt) ->
-          s
-          |> lane_job(j, %{receipt: :copy, stage: :completed, replied: true})
-          |> lane_member(m, %{ack: true})
+  defp lane_event(:send_unsent, s, j, m, job, w) when w.lane == :claimed and not job.sent do
+    s |> lane_job(j, %{stage: :rejected, replied: true}) |> lane_release(m)
+  end
 
-        :terminal_handle when w.lane == :executing and is_nil(job.receipt) ->
-          s
-          |> lane_job(j, %{receipt: :handle, stage: :publishing})
-          |> lane_member(m, %{lane: :publishing, ack: true})
+  defp lane_event(:terminal_copy, s, j, m, job, w)
+       when w.lane == :executing and is_nil(job.receipt) do
+    s
+    |> lane_job(j, %{receipt: :copy, stage: :completed, replied: true})
+    |> lane_member(m, %{ack: true})
+  end
 
-        :publish when w.lane == :publishing and job.live and job.receipt == :handle ->
-          s
-          |> lane_job(j, %{stage: :completed, replied: true, published: true})
-          |> lane_release(m)
+  defp lane_event(:terminal_handle, s, j, m, job, w)
+       when w.lane == :executing and is_nil(job.receipt) do
+    s
+    |> lane_job(j, %{receipt: :handle, stage: :publishing})
+    |> lane_member(m, %{lane: :publishing, ack: true})
+  end
 
-        :ack when w.ack ->
-          next = lane_member(s, m, %{ack: false})
-          if job.stage == :completed, do: lane_release(next, m), else: next
+  defp lane_event(:publish, s, j, m, job, w)
+       when w.lane == :publishing and job.live and job.receipt == :handle do
+    s
+    |> lane_job(j, %{stage: :completed, replied: true, published: true})
+    |> lane_release(m)
+  end
 
-        :ack_fail when w.ack ->
-          lane_retire(s, j, m)
+  defp lane_event(:ack, s, _, m, job, w) when w.ack do
+    next = lane_member(s, m, %{ack: false})
+    if job.stage == :completed, do: lane_release(next, m), else: next
+  end
 
-        event when event in [:retire_proof, :retire_unresolved] and w.lane == :retiring ->
-          proof = event == :retire_proof
+  defp lane_event(:ack_fail, s, j, m, _, w) when w.ack do
+    lane_retire(s, j, m)
+  end
 
-          next =
-            s
-            |> lane_job(j, %{stage: :retired})
-            |> lane_member(m, %{
-              lane: :idle,
-              job: nil,
-              ack: false,
-              renewing: false,
-              cleanup: if(proof, do: :confirmed, else: :unresolved)
-            })
+  defp lane_event(event, s, j, m, _, w)
+       when event in [:retire_proof, :retire_unresolved] and w.lane == :retiring do
+    proof = event == :retire_proof
 
-          if proof, do: %{next | debt: MapSet.delete(s.debt, {j, m})}, else: next
+    next =
+      s
+      |> lane_job(j, %{stage: :retired})
+      |> lane_member(m, %{
+        lane: :idle,
+        job: nil,
+        ack: false,
+        renewing: false,
+        cleanup: if(proof, do: :confirmed, else: :unresolved)
+      })
 
-        _ ->
-          s
-      end
+    if proof, do: %{next | debt: MapSet.delete(s.debt, {j, m})}, else: next
+  end
+
+  defp lane_event(_, s, _, _, _, _), do: s
+
+  defp withdraw_job(s, job, event, j, m) do
+    w = elem(s.members, m)
+
+    if w.job != j or (event == :withdraw and w.lane != :reserved) do
+      s
+    else
+      next =
+        lane_job(s, j, %{
+          live: job.live and event != :death,
+          stage: :canceled,
+          replied: job.replied or event != :death
+        })
+
+      if job.sent or w.lane == :publishing,
+        do: lane_retire(next, j, m),
+        else: lane_release(next, m)
     end
   end
 
@@ -865,13 +885,17 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         assert before.receipt == :handle
       end
 
-      if after_job.sent and not before.sent do
-        assert event == :send_accepted and before.live and before.stage == :claimed
-        assert %{lane: :claimed, job: ^j, renewing: false} = elem(previous.members, before.member)
-      end
+      assert_dispatch(previous, event, j, before, after_job)
     end
 
     lane_invariant(s)
+  end
+
+  defp assert_dispatch(previous, event, j, before, after_job) do
+    if after_job.sent and not before.sent do
+      assert event == :send_accepted and before.live and before.stage == :claimed
+      assert %{lane: :claimed, job: ^j, renewing: false} = elem(previous.members, before.member)
+    end
   end
 
   defp lane_invariant(s) do

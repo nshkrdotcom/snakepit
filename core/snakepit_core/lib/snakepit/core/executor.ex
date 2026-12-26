@@ -21,7 +21,7 @@ defmodule Snakepit.Core.Executor do
   metadata preserves the original owner across forwarding tasks; it is not
   portable data, authorization against same-VM code, or a serialized PID.
   """
-  alias Snakepit.Core.{Error, Handle, Outcome, Request, Scope, Target}
+  alias Snakepit.Core.{Authority, Error, Handle, Outcome, Request, Scope, Target}
   @callback invoke(Target.t(), Request.t(), keyword()) :: Outcome.t()
   @callback open_scope(Target.t(), binary(), keyword()) :: {:ok, Scope.t()} | {:error, Error.t()}
   @callback close_scope(Target.t(), Scope.t(), keyword()) :: Outcome.t()
@@ -44,7 +44,7 @@ defmodule Snakepit.Core.Executor do
       match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) ->
         check(exports, :resources)
 
-      Snakepit.Core.Authority.contains_handle?(Request.input(op)) ->
+      Authority.contains_handle?(Request.input(op)) ->
         {:error, Error.new(:scope_required)}
 
       true ->

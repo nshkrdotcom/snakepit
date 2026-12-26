@@ -1,7 +1,7 @@
 defmodule Snakepit.CustodyTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Custody
   alias Snakepit.Core.Trace
+  alias Snakepit.Custody
 
   test "serial custody context preserves IDs without leaking trace metadata" do
     trace = %Trace{

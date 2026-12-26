@@ -36,6 +36,9 @@ defmodule Snakepit.Worker.ClientRoute do
   authority, release, catalog and custody constraints on replacement. No replay,
   rebinding of resources, or automatic fallback to a different session profile.
   """
+  alias Snakepit.Core.Error
+  alias Snakepit.Worker.Transport
+
   defstruct [
     :target,
     :release_id,
@@ -50,7 +53,7 @@ defmodule Snakepit.Worker.ClientRoute do
   def connect(supervisor, plan, opts) do
     case Keyword.get(opts, :session_profile, :serial) do
       :multiplex ->
-        with {:ok, config} <- Snakepit.Worker.Transport.session(plan.id, plan.transport, opts),
+        with {:ok, config} <- Transport.session(plan.id, plan.transport, opts),
              do: start_route(supervisor, plan, config, Snakepit.Worker.SessionEndpoint)
 
       :serial ->
@@ -59,7 +62,7 @@ defmodule Snakepit.Worker.ClientRoute do
   end
 
   defp start_route(_supervisor, _plan, _config, _endpoint),
-    do: Snakepit.Core.Error.deferred("worker.client_route")
+    do: Error.deferred("worker.client_route")
 
-  def await_ready(_route, _timeout_ms), do: Snakepit.Core.Error.deferred("worker.readiness")
+  def await_ready(_route, _timeout_ms), do: Error.deferred("worker.readiness")
 end

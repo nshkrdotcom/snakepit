@@ -9,11 +9,13 @@ defmodule Snakepit.Core.Session do
   alias Snakepit.Core.Error
 
   defmodule Lane do
+    @moduledoc "Concurrency and cancellation bounds for one session lane."
     @enforce_keys [:id, :max_in_flight, :max_pending_bytes, :affinity, :on_cancel]
     defstruct @enforce_keys
   end
 
   defmodule Offer do
+    @moduledoc "Session capabilities and limits offered by one peer."
     @enforce_keys [
       :epoch,
       :release_id,
@@ -26,9 +28,11 @@ defmodule Snakepit.Core.Session do
       :control_bytes
     ]
     defstruct @enforce_keys ++ [initiators: [:host], attachments: []]
+    @type t :: %__MODULE__{}
   end
 
   defmodule Selection do
+    @moduledoc "Session capabilities and limits accepted by both peers."
     @enforce_keys [
       :epoch,
       :release_id,
@@ -43,15 +47,18 @@ defmodule Snakepit.Core.Session do
       :attachments
     ]
     defstruct @enforce_keys
+    @type t :: %__MODULE__{}
   end
 
   defmodule Key do
+    @moduledoc "Stream identity within an authenticated session epoch."
     @enforce_keys [:epoch, :initiator, :stream_id]
     defstruct @enforce_keys
     @type t :: %__MODULE__{epoch: binary(), initiator: :host | :guest, stream_id: pos_integer()}
   end
 
   defmodule Frame do
+    @moduledoc "Sequenced session message with its item and byte charges."
     @enforce_keys [:epoch, :initiator, :stream_id, :sequence, :kind]
     defstruct @enforce_keys ++ [:lane, :attempt_id, :payload, :attachment, items: 0, bytes: 0]
 
@@ -100,7 +107,7 @@ defmodule Snakepit.Core.Session do
           | {:isolate, Key.t() | :session}
           | {:settle_unknown, Key.t()}
 
-  @spec negotiate(%Offer{}, %Offer{}) :: {:ok, %Selection{}} | {:error, Error.t()}
+  @spec negotiate(Offer.t(), Offer.t()) :: {:ok, Selection.t()} | {:error, Error.t()}
   def negotiate(%Offer{} = a, %Offer{} = b) do
     common = fn xs, ys -> Enum.filter(xs, &(&1 in ys)) end
 
@@ -189,10 +196,7 @@ defmodule Snakepit.Core.Session do
       when is_integer(n) and is_integer(b) and n > 0 and b > 0 do
     change(s, key, fn x ->
       {items, bytes, lane_bytes} =
-        Enum.reduce(s.streams, {n, b, b}, fn {_, stream}, {i, total, lane} ->
-          {i + stream.items, total + stream.bytes,
-           if(stream.lane == x.lane, do: lane + stream.bytes, else: lane)}
-        end)
+        credit_totals(s, x, n, b)
 
       if x.phase == :open and items <= s.selection.max_items and
            bytes <= s.selection.max_pending_bytes and lane_bytes <= x.limit,
@@ -212,33 +216,48 @@ defmodule Snakepit.Core.Session do
       if f.attempt_id == x.attempt and f.sequence == x.sequence + 1 do
         x = %{x | sequence: f.sequence}
 
-        case f.kind do
-          :attachment when x.phase == :open and x.items > 0 and is_binary(f.payload) ->
-            a = f.attachment
-            n = byte_size(f.payload)
-
-            if a.offset == x.offset and n <= x.bytes and n <= s.selection.max_frame_bytes and
-                 a.representation in s.selection.attachments and
-                 a.offset + n <= a.total_bytes and a.final == (a.offset + n == a.total_bytes),
-               do: %{x | items: x.items - 1, bytes: x.bytes - n, offset: x.offset + n}
-
-          :cancel_ack when x.phase == :cancelling ->
-            %{x | phase: :acknowledged}
-
-          :terminal when x.phase != :terminal ->
-            %{x | phase: :terminal}
-
-          :quiescent when x.phase == :terminal ->
-            :release
-
-          _ ->
-            nil
-        end
+        receive_frame(x, f, s)
       end
     end)
   end
 
   def step(_, _), do: {:error, Error.new(:unsupported_event)}
+
+  defp credit_totals(s, x, n, b) do
+    Enum.reduce(s.streams, {n, b, b}, fn {_, stream}, {i, total, lane} ->
+      {i + stream.items, total + stream.bytes,
+       if(stream.lane == x.lane, do: lane + stream.bytes, else: lane)}
+    end)
+  end
+
+  defp receive_frame(x, f, s) do
+    case f.kind do
+      :attachment when x.phase == :open and x.items > 0 and is_binary(f.payload) ->
+        receive_attachment(x, f, s)
+
+      :cancel_ack when x.phase == :cancelling ->
+        %{x | phase: :acknowledged}
+
+      :terminal when x.phase != :terminal ->
+        %{x | phase: :terminal}
+
+      :quiescent when x.phase == :terminal ->
+        :release
+
+      _ ->
+        nil
+    end
+  end
+
+  defp receive_attachment(x, f, s) do
+    a = f.attachment
+    n = byte_size(f.payload)
+
+    if a.offset == x.offset and n <= x.bytes and n <= s.selection.max_frame_bytes and
+         a.representation in s.selection.attachments and
+         a.offset + n <= a.total_bytes and a.final == (a.offset + n == a.total_bytes),
+       do: %{x | items: x.items - 1, bytes: x.bytes - n, offset: x.offset + n}
+  end
 
   defp change(s, key, fun) do
     case Map.has_key?(s.streams, key) && fun.(s.streams[key]) do

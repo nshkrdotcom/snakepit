@@ -81,14 +81,7 @@ defmodule Snakepit.GRPC.Config do
         File.close(file)
 
         if is_binary(data) do
-          token = String.trim_trailing(data, "\n") |> String.trim_trailing("\r")
-
-          if byte_size(token) in 1..4096 and
-               Enum.all?(:binary.bin_to_list(token), &(&1 in 33..126)) do
-            {:ok, %{"authorization" => "Bearer " <> token}}
-          else
-            credential_error()
-          end
+          authorization(data)
         else
           credential_error()
         end
@@ -98,6 +91,17 @@ defmodule Snakepit.GRPC.Config do
     end
   rescue
     _ -> credential_error()
+  end
+
+  defp authorization(data) do
+    token = String.trim_trailing(data, "\n") |> String.trim_trailing("\r")
+
+    if byte_size(token) in 1..4096 and
+         Enum.all?(:binary.bin_to_list(token), &(&1 in 33..126)) do
+      {:ok, %{"authorization" => "Bearer " <> token}}
+    else
+      credential_error()
+    end
   end
 
   def connect_options(config) do
@@ -124,7 +128,7 @@ defmodule Snakepit.GRPC.Config do
     # configs and arbitrary URI schemes are not additional authority selectors.
     case URI.parse("//" <> value) do
       %URI{host: host, port: port, path: path, userinfo: nil, query: nil, fragment: nil}
-      when is_binary(host) and is_integer(port) and port in 1..65535 and path in [nil, ""] ->
+      when is_binary(host) and is_integer(port) and port in 1..65_535 and path in [nil, ""] ->
         if host != "" and not String.contains?(host, [" ", "\t", "\r", "\n"]),
           do: {:ok, host},
           else: invalid()

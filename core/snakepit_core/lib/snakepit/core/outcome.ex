@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Outcome do
   @moduledoc "Observed invocation result, independent of worker eligibility and physical reclamation."
-  alias Snakepit.Core.{Contract, Error, Request, Trace, Value}
+  alias Snakepit.Core.{Authority, Contract, Error, Request, Trace, Value}
   @enforce_keys [:status, :request_id, :attempt_id, :trace]
   defstruct [
     :status,
@@ -52,11 +52,7 @@ defmodule Snakepit.Core.Outcome do
 
         {status, %Error{code: code, message: message, details: details}}
         when status in [:rejected, :completed, :unknown] ->
-          ((is_atom(code) and not is_nil(code)) or Contract.id?(code)) and is_binary(message) and
-            byte_size(message) <= 4096 and String.valid?(message) and
-            is_map(details) and not is_struct(details) and
-            not Snakepit.Core.Authority.contains_handle?(details) and
-            Value.validate(details) == :ok and is_nil(outcome.value)
+          bounded_error?(code, message, details) and is_nil(outcome.value)
 
         _ ->
           false
@@ -66,14 +62,25 @@ defmodule Snakepit.Core.Outcome do
          Contract.fields(outcome, [:request_id, :attempt_id]) do
       with :ok <- Trace.validate(outcome.trace),
            :ok <- Value.validate(outcome.value),
-           :ok <- validate_worker(outcome.worker),
-           do: :ok
+           do: validate_worker(outcome.worker)
     else
       Contract.error(:invalid_outcome, "Outcome shape, identity or bounded error is invalid")
     end
   end
 
   def validate(_), do: Contract.error(:invalid_outcome, "Expected an Outcome")
+
+  defp bounded_error?(code, message, details) do
+    ((is_atom(code) and not is_nil(code)) or Contract.id?(code)) and is_binary(message) and
+      byte_size(message) <= 4096 and String.valid?(message) and
+      valid_details?(details)
+  end
+
+  defp valid_details?(details) do
+    is_map(details) and not is_struct(details) and
+      not Authority.contains_handle?(details) and
+      Value.validate(details) == :ok
+  end
 
   defp valid_assessment?(%{
          result_validity: :invalid,

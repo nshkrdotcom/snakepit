@@ -1,6 +1,8 @@
 defmodule Snakepit.Managed.IntentTest do
   use ExUnit.Case, async: true
   alias Snakepit.Managed.Intent
+  alias Snakepit.Sub.Independent
+  alias SubCore.Contract.Error
   alias SubInd.Contract.{Handle, RecoveryAnchor}
 
   setup %{tmp_dir: dir} do
@@ -63,7 +65,7 @@ defmodule Snakepit.Managed.IntentTest do
     acquire = make_ref()
     ticket = make_ref()
 
-    refusal = %SubCore.Contract.Error{
+    refusal = %Error{
       code: :invalid_spec,
       stage: :bootstrap,
       retry: :never,
@@ -80,12 +82,11 @@ defmodule Snakepit.Managed.IntentTest do
     for {error, phase, prepared?, effect} <- [
           {refusal, :prepare, false, :not_applied},
           {%{refusal | stage: :agent}, :prepare, false, :not_applied},
-          {SubCore.Contract.Error.new(:busy, :spawn, :safe), :prepare, false, :not_applied},
+          {Error.new(:busy, :spawn, :safe), :prepare, false, :not_applied},
           {%{refusal | operation_id: <<9::128>>}, :prepare, false, :possible},
           {%{refusal | detail: %{}}, :prepare, false, :possible},
-          {SubCore.Contract.Error.new(:outcome_unknown, :agent, :reconcile), :prepare, false,
-           :possible},
-          {SubCore.Contract.Error.new(:busy, :spawn, :safe), :connect, true, :possible}
+          {Error.new(:outcome_unknown, :agent, :reconcile), :prepare, false, :possible},
+          {Error.new(:busy, :spawn, :safe), :connect, true, :possible}
         ] do
       path = Path.join(dir, Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
       assert :ok = Intent.reserve(path, intent)
@@ -102,7 +103,7 @@ defmodule Snakepit.Managed.IntentTest do
       }
 
       assert {_, [{:failed, ^acquire, failure}]} =
-               Snakepit.Sub.Independent.message(state, {:sub_reply, ticket, {:error, error}})
+               Independent.message(state, {:sub_reply, ticket, {:error, error}})
 
       assert failure.effect == effect
       assert failure.identity == identity

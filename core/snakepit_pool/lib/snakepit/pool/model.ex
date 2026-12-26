@@ -95,50 +95,60 @@ defmodule Snakepit.Pool.Model do
   def offer(state, id, scope, requirements \\ nil, excluded \\ MapSet.new()) do
     affinity = hint(scope)
 
-    cond do
-      affinity != nil and
-          not Enum.any?(
-            state.workers,
-            &(identity(&1) == affinity and not MapSet.member?(state.excluded_members, key(&1)))
-          ) ->
-        {:error, :scope_worker_unavailable, state}
+    if affinity != nil and
+         not Enum.any?(
+           state.workers,
+           &(identity(&1) == affinity and not MapSet.member?(state.excluded_members, key(&1)))
+         ) do
+      {:error, :scope_worker_unavailable, state}
+    else
+      # finish/2 drains every earlier admissible job. Remaining queued jobs are
+      # blocked by capacity or affinity, so they must not hold an unrelated idle member.
+      admitted = %{
+        state
+        | orders: Map.put_new(state.orders, id, state.next_order),
+          next_order: state.next_order + 1
+      }
 
-      true ->
-        # finish/2 drains every earlier admissible job. Remaining queued jobs are
-        # blocked by capacity or affinity, so they must not hold an unrelated idle member.
-        admitted = %{
-          state
-          | orders: Map.put_new(state.orders, id, state.next_order),
-            next_order: state.next_order + 1
-        }
+      competing =
+        competing_members(state, excluded)
 
-        competing =
-          Enum.reduce(state.workers, excluded, fn target, unavailable ->
-            earlier =
-              Enum.any?(state.queue, fn {_, queued_affinity, queued_requirements, queued_excluded} ->
-                not MapSet.member?(queued_excluded, key(target)) and
-                  if(is_nil(queued_affinity),
-                    do: suitable?(state, target, queued_requirements),
-                    else: queued_affinity == identity(target)
-                  )
-              end)
+      selection = reserve(admitted, id, affinity, requirements, competing)
 
-            if earlier, do: MapSet.put(unavailable, key(target)), else: unavailable
-          end)
+      case selection do
+        {:ok, next, target} ->
+          {:dispatch, next, target}
 
-        selection = reserve(admitted, id, affinity, requirements, competing)
-
-        case selection do
-          {:ok, next, target} ->
-            {:dispatch, next, target}
-
-          :busy ->
-            case enqueue(admitted, id, affinity, requirements, excluded) do
-              {:error, reason, _} -> {:error, reason, state}
-              queued -> queued
-            end
-        end
+        :busy ->
+          queue_offer(state, admitted, id, affinity, requirements, excluded)
+      end
     end
+  end
+
+  defp queue_offer(state, admitted, id, affinity, requirements, excluded) do
+    case enqueue(admitted, id, affinity, requirements, excluded) do
+      {:error, reason, _} -> {:error, reason, state}
+      queued -> queued
+    end
+  end
+
+  defp competing_members(state, excluded) do
+    Enum.reduce(state.workers, excluded, fn target, unavailable ->
+      earlier =
+        earlier_job?(state, target)
+
+      if earlier, do: MapSet.put(unavailable, key(target)), else: unavailable
+    end)
+  end
+
+  defp earlier_job?(state, target) do
+    Enum.any?(state.queue, fn {_, queued_affinity, queued_requirements, queued_excluded} ->
+      not MapSet.member?(queued_excluded, key(target)) and
+        if(is_nil(queued_affinity),
+          do: suitable?(state, target, queued_requirements),
+          else: queued_affinity == identity(target)
+        )
+    end)
   end
 
   defp enqueue(state, id, affinity, requirements, excluded) do
@@ -151,21 +161,10 @@ defmodule Snakepit.Pool.Model do
        when map_size(state.active) < state.max_active do
     # Only exhausted targets enter the policy exclusion set. The endpoint
     # rechecks the negotiated lane and byte windows at dispatch.
-    used = Enum.frequencies_by(Map.values(state.active), &key/1)
-
-    busy =
-      for {member, count} <- used,
-          limit = (state.eligibility[member] || %Eligibility{}).max_in_flight,
-          count >= limit,
-          into: MapSet.new(),
-          do: member
+    busy = busy_members(state)
 
     candidates =
-      Enum.filter(state.workers, fn target ->
-        not MapSet.member?(excluded, key(target)) and
-          not MapSet.member?(state.excluded_members, key(target)) and
-          (not is_nil(affinity) or suitable?(state, target, requirements))
-      end)
+      candidates(state, excluded, affinity, requirements)
 
     selection =
       if candidates == [],
@@ -191,6 +190,24 @@ defmodule Snakepit.Pool.Model do
 
   # Static host index maps catalog ID to the supported pairs. Structural events
   # carry a single pin. Stale or absent facts cannot authorize dispatch.
+  defp candidates(state, excluded, affinity, requirements) do
+    Enum.filter(state.workers, fn target ->
+      not MapSet.member?(excluded, key(target)) and
+        not MapSet.member?(state.excluded_members, key(target)) and
+        (not is_nil(affinity) or suitable?(state, target, requirements))
+    end)
+  end
+
+  defp busy_members(state) do
+    used = Enum.frequencies_by(Map.values(state.active), &key/1)
+
+    for {member, count} <- used,
+        limit = (state.eligibility[member] || %Eligibility{}).max_in_flight,
+        count >= limit,
+        into: MapSet.new(),
+        do: member
+  end
+
   defp suitable?(state, target, {requirements, {:contract, ref}}) do
     with %Eligibility{catalog_id: id} = facts when is_binary(id) <- state.eligibility[key(target)],
          %MapSet{} = pairs <- state.catalog_index[id] do

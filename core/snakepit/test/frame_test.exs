@@ -107,9 +107,7 @@ defmodule Snakepit.Core.FrameTest do
 
   test "bare integer tokens are bounded before conversion" do
     json =
-      "{\"protocol\":2,\"kind\":\"request\",\"method\":\"invoke\",\"call_id\":\"" <>
-        String.duplicate("1", 32) <>
-        "\",\"body\":{\"n\":" <> String.duplicate("9", 100_000) <> "}}"
+      ~s({"protocol":2,"kind":"request","method":"invoke","call_id":"#{String.duplicate("1", 32)}","body":{"n":#{String.duplicate("9", 100_000)}}})
 
     frame = <<byte_size(json) + 4::32, byte_size(json)::32, json::binary>>
     assert :error = Frame.decode(frame)

@@ -1,10 +1,19 @@
 defmodule Reference.OperationTest do
   use ExUnit.Case, async: true
   @moduletag :consumer
-  alias Snakepit.Core.{Operation, Outcome, Request, Target, Trace}
+  alias Snakepit.Core.{
+    Deployment,
+    Executor,
+    Operation,
+    OperationRef,
+    Outcome,
+    Request,
+    Target,
+    Trace
+  }
 
   defmodule Copy do
-    @behaviour Snakepit.Core.Executor
+    @behaviour Executor
     def invoke(_, %{requirements: nil, scope: nil} = request, _) do
       Outcome.completed(request, request.operation.payload)
     end
@@ -23,7 +32,7 @@ defmodule Reference.OperationTest do
       operation: %Operation{namespace: "example", name: "copy", payload: 42}
     }
 
-    :ok = Snakepit.Core.Executor.check(Copy.module_info(:exports), :invoke)
+    :ok = Executor.check(Copy.module_info(:exports), :invoke)
     result = Copy.invoke(target, request, [])
     assert %Outcome{status: :completed, value: 42, worker: nil} = result
     assert Outcome.valid_for?(result, request)
@@ -36,7 +45,7 @@ defmodule Reference.OperationTest do
   test "same remote contract, independent authority, deployment and isolation decisions" do
     alias Snakepit.Core.{Admission, Requirements}
     authority = %{"authority_id" => "remote", "authority_epoch" => "e1"}
-    ref = Snakepit.Core.OperationRef.new("read", "typed")
+    ref = OperationRef.new("read", "typed")
 
     request = %Request{
       request_id: "r",
@@ -51,7 +60,7 @@ defmodule Reference.OperationTest do
       authority: authority,
       deployment_id: "release",
       isolation: :external,
-      bindings: %{ref => "rs", Snakepit.Core.OperationRef.new("read", "another") => "py"}
+      bindings: %{ref => "rs", OperationRef.new("read", "another") => "py"}
     }
 
     principal = %Snakepit.Core.Principal{
@@ -101,8 +110,8 @@ defmodule Reference.OperationTest do
     assert {:error, _} = Request.ingress(%{request | operation: dispatch})
     # Membership is over pairs. Independently matching each half is insufficient.
     crossed = [
-      Snakepit.Core.OperationRef.new("read", "different"),
-      Snakepit.Core.OperationRef.new("write", "typed")
+      OperationRef.new("read", "different"),
+      OperationRef.new("write", "typed")
     ]
 
     for invalid <- [[], crossed] do
@@ -130,7 +139,7 @@ defmodule Reference.OperationTest do
   end
 
   test "a new channel composes by guarantees without registering a technology in Core" do
-    alias Snakepit.Core.Deployment.{Transport, Custody}
+    alias Snakepit.Core.Deployment.{Custody, Transport}
 
     channel = %Transport{
       id: :example_channel,
@@ -148,15 +157,15 @@ defmodule Reference.OperationTest do
     }
 
     assert {:ok, %{shape: :endpoint}} =
-             Snakepit.Core.Deployment.plan("example", "local", channel, provider, %{})
+             Deployment.plan("example", "local", channel, provider, %{})
 
     for needs <- [%{resources: [:scope]}, %{representations: [:shared]}, %{isolation: :embedded}] do
       assert {:error, _} =
-               Snakepit.Core.Deployment.plan("example", "local", channel, provider, needs)
+               Deployment.plan("example", "local", channel, provider, needs)
     end
 
     assert {:error, _} =
-             Snakepit.Core.Deployment.plan(
+             Deployment.plan(
                "example",
                "local",
                channel,

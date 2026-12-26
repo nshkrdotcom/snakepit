@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Settlement do
   @moduledoc "Authority assessment precedes publication. Consumers can only correlate its decision."
-  alias Snakepit.Core.{Definition, Error, Invocation, Outcome}
+  alias Snakepit.Core.{Authority, Definition, Error, Invocation, Outcome}
 
   def resolve(request, {:ok, reply}) do
     cond do
@@ -24,7 +24,7 @@ defmodule Snakepit.Core.Settlement do
   def assess(%Outcome{status: :completed, error: nil} = receipt, %Definition{} = definition) do
     shape =
       case definition.result do
-        :copy -> not Snakepit.Core.Authority.contains_handle?(receipt.value)
+        :copy -> not Authority.contains_handle?(receipt.value)
         :handle -> is_struct(receipt.value, Snakepit.Core.Handle)
         :dynamic -> true
       end

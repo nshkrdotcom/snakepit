@@ -1,17 +1,19 @@
 defmodule Snakepit.Sub.Binding do
   @moduledoc "VM-bound guest custody, retaining the original session through terminal proof."
   @behaviour Snakepit.Custody
-  alias SubCore.Channel
+  alias Snakepit.Core.Error
   alias Snakepit.Custody
+  alias Snakepit.Worker.Guest
+  alias SubCore.Channel
 
   def launch(profile, settings) when settings == %{} do
     profile =
       Map.merge(profile, %{provider: __MODULE__, containment: Channel.containment(), ttl: nil})
 
-    Snakepit.Worker.Guest.start_link(profile, __MODULE__)
+    Guest.start_link(profile, __MODULE__)
   end
 
-  def launch(_, _), do: {:error, Snakepit.Core.Error.new(:invalid_custody)}
+  def launch(_, _), do: {:error, Error.new(:invalid_custody)}
 
   @impl true
   def begin(profile, sid, deadline, token) do

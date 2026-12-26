@@ -19,14 +19,15 @@ defmodule Snakepit.GRPC.Binding do
   without acquiring authority to terminate an attached operating-system process.
   """
   @behaviour Snakepit.Core.Binding
-  alias Snakepit.Core.{Error, Request}
-  alias Snakepit.GRPC.{Codec, Session}
   alias __MODULE__.Connection
+  alias Snakepit.Core.{Error, Request}
+  alias Snakepit.GRPC.{Codec, Config, Session}
+  alias Snakepit.Worker.Transport
 
-  def validate_options(opts), do: Snakepit.GRPC.Config.validate(opts)
+  def validate_options(opts), do: Config.validate(opts)
 
   def endpoint(id, opts),
-    do: Snakepit.Worker.Transport.endpoint(id, :grpc, Keyword.put(opts, :binding, __MODULE__))
+    do: Transport.endpoint(id, :grpc, Keyword.put(opts, :binding, __MODULE__))
 
   @impl true
   def connect(options), do: connect_session(options, nil)
@@ -95,9 +96,7 @@ defmodule Snakepit.GRPC.Binding do
            {:ok, body} <- Codec.unframe(reply, lease.max_frame_bytes),
            :ok <- Codec.fence(body, lease.fence),
            true <- Codec.keys?(body, ~w(worker_id incarnation_id session_id outcome)),
-           {:ok, outcome} <- Codec.outcome(body["outcome"], request, lease.hello) do
-        {:ok, outcome}
-      end
+           do: Codec.outcome(body["outcome"], request, lease.hello)
 
     case result do
       {:ok, outcome} ->

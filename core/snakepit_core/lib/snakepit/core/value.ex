@@ -123,24 +123,33 @@ defmodule Snakepit.Core.Value do
 
   defp walk(value, depth, state, limits) when is_map(value) do
     with {:ok, next} <- charge(depth, state, 0, limits) do
-      Enum.reduce_while(value, {:ok, next}, fn {key, item}, {:ok, current} ->
-        result =
-          if is_binary(key) and String.valid?(key) do
-            with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
-                 do: walk(item, depth + 1, after_key, limits)
-          else
-            invalid("Neutral map keys must be UTF-8 strings")
-          end
-
-        case result do
-          {:ok, updated} -> {:cont, {:ok, updated}}
-          error -> {:halt, error}
-        end
-      end)
+      walk_map(value, depth, next, limits)
     end
   end
 
   defp walk(_, _, _, _), do: invalid("Value contains a nonportable term")
+
+  defp walk_field(key, item, depth, current, limits) do
+    if is_binary(key) and String.valid?(key) do
+      with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
+           do: walk(item, depth + 1, after_key, limits)
+    else
+      invalid("Neutral map keys must be UTF-8 strings")
+    end
+  end
+
+  defp walk_map(value, depth, next, limits) do
+    Enum.reduce_while(value, {:ok, next}, fn {key, item}, {:ok, current} ->
+      result =
+        walk_field(key, item, depth, current, limits)
+
+      case result do
+        {:ok, updated} -> {:cont, {:ok, updated}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
   defp walk_list([], _depth, state, _limits), do: {:ok, state}
 
   defp walk_list([head | tail], depth, state, limits) do
@@ -215,15 +224,7 @@ defmodule Snakepit.Core.Value do
        when map_size(wire) == 2 and is_binary(value) do
     # Base64 adds at most one third plus padding; reject before allocating decoded bytes.
     if byte_size(value) <= div(limits.max_bytes * 4, 3) + 4 do
-      case Base.decode64(value) do
-        {:ok, bytes} ->
-          if Base.encode64(bytes) == value,
-            do: decoded(%Bytes{data: bytes}, depth, state, limits),
-            else: invalid("Noncanonical base64")
-
-        :error ->
-          invalid("Bytes must be valid base64")
-      end
+      decode_bytes(value, depth, state, limits)
     else
       invalid("Encoded bytes exceed budget")
     end
@@ -254,42 +255,63 @@ defmodule Snakepit.Core.Value do
   defp from_wire(%{"type" => "list", "value" => values} = wire, depth, state, limits)
        when map_size(wire) == 2 and is_list(values) do
     with {:ok, next} <- charge(depth, state, 0, limits) do
-      Enum.reduce_while(values, {:ok, [], next}, fn wire, {:ok, result, current} ->
-        case from_wire(wire, depth + 1, current, limits) do
-          {:ok, value, updated} -> {:cont, {:ok, [value | result], updated}}
-          error -> {:halt, error}
-        end
-      end)
-      |> reverse_list()
+      decode_list(values, next, depth, limits)
     end
   end
 
   defp from_wire(%{"type" => "map", "value" => pairs} = wire, depth, state, limits)
        when map_size(wire) == 2 and is_list(pairs) do
     with {:ok, next} <- charge(depth, state, 0, limits) do
-      Enum.reduce_while(pairs, {:ok, %{}, next}, fn
-        [key, wire], {:ok, result, current} when is_binary(key) ->
-          if Map.has_key?(result, key) or not String.valid?(key) do
-            {:halt, invalid("Duplicate or invalid map key")}
-          else
-            result_tuple =
-              with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
-                   {:ok, value, updated} <- from_wire(wire, depth + 1, after_key, limits),
-                   do: {:ok, Map.put(result, key, value), updated}
-
-            case result_tuple do
-              {:ok, _, _} = ok -> {:cont, ok}
-              error -> {:halt, error}
-            end
-          end
-
-        _, _ ->
-          {:halt, invalid("Map must contain string-key/value pairs")}
-      end)
+      decode_map(pairs, next, depth, limits)
     end
   end
 
   defp from_wire(_, _, _, _), do: invalid("Unknown or malformed wire value")
+
+  defp decode_bytes(value, depth, state, limits) do
+    case Base.decode64(value) do
+      {:ok, bytes} ->
+        if Base.encode64(bytes) == value,
+          do: decoded(%Bytes{data: bytes}, depth, state, limits),
+          else: invalid("Noncanonical base64")
+
+      :error ->
+        invalid("Bytes must be valid base64")
+    end
+  end
+
+  defp decode_list(values, next, depth, limits) do
+    Enum.reduce_while(values, {:ok, [], next}, fn wire, {:ok, result, current} ->
+      case from_wire(wire, depth + 1, current, limits) do
+        {:ok, value, updated} -> {:cont, {:ok, [value | result], updated}}
+        error -> {:halt, error}
+      end
+    end)
+    |> reverse_list()
+  end
+
+  defp decode_map(pairs, next, depth, limits) do
+    Enum.reduce_while(pairs, {:ok, %{}, next}, fn
+      [key, wire], {:ok, result, current} when is_binary(key) ->
+        if Map.has_key?(result, key) or not String.valid?(key) do
+          {:halt, invalid("Duplicate or invalid map key")}
+        else
+          decode_pair(key, wire, depth, current, limits, result)
+        end
+
+      _, _ ->
+        {:halt, invalid("Map must contain string-key/value pairs")}
+    end)
+  end
+
+  defp decode_pair(key, wire, depth, current, limits, result) do
+    with {:ok, after_key} <- charge(depth + 1, current, byte_size(key), limits),
+         {:ok, value, updated} <- from_wire(wire, depth + 1, after_key, limits) do
+      {:cont, {:ok, Map.put(result, key, value), updated}}
+    else
+      error -> {:halt, error}
+    end
+  end
 
   defp decoded(value, depth, state, limits) do
     with {:ok, updated} <- walk(value, depth, state, limits), do: {:ok, value, updated}

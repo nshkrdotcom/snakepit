@@ -4,7 +4,7 @@ defmodule Snakepit.Core.Placement do
   Construct only for remote placement. Local calls allocate no envelope.
   The host supplies authenticated membership and elapsed monotonic durations.
   """
-  alias Snakepit.Core.{Contract, Error, Outcome, Request, Target}
+  alias Snakepit.Core.{Contract, Error, Outcome, Request, Settlement, Target}
   @enforce_keys [:target, :authority_epoch, :request]
   defstruct [:target, :authority_epoch, :request, :delegation_ref, hops_left: 4]
 
@@ -36,7 +36,7 @@ defmodule Snakepit.Core.Placement do
   @doc "After possible dispatch, invalid or lost evidence cannot prove rejection."
   def settle(%__MODULE__{} = envelope, member, outcome) do
     if authorized?(envelope, member) and Outcome.valid_for?(outcome, envelope.request),
-      do: Snakepit.Core.Settlement.resolve(envelope.request, {:ok, outcome}),
+      do: Settlement.resolve(envelope.request, {:ok, outcome}),
       else: Outcome.unknown(envelope.request, :authority_settlement_unknown)
   end
 

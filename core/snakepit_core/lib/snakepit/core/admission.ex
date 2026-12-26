@@ -9,6 +9,7 @@ defmodule Snakepit.Core.Admission do
   alias Snakepit.Core.{Catalog, Contract, Error, OperationRef, Principal, Request, Requirements}
 
   defmodule Evidence do
+    @moduledoc "Facts used to decide admission for an invocation."
     @enforce_keys [:authority, :deployment_id, :bindings, :isolation]
     # Independently established host facts. No peer-supplied claims by default.
     defstruct @enforce_keys ++

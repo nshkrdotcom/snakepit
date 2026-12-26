@@ -16,14 +16,7 @@ defmodule Snakepit.Core.Trace do
   def validate(%__MODULE__{} = trace) do
     if Contract.id?(trace.trace_id) and Contract.id?(trace.span_id) and
          (is_nil(trace.parent_span_id) or Contract.id?(trace.parent_span_id)) and
-         is_map(trace.metadata) and not is_struct(trace.metadata) and
-         map_size(trace.metadata) <= 64 and
-         Enum.all?(trace.metadata, fn {key, label} ->
-           is_binary(key) and
-             (is_binary(label) or is_boolean(label) or
-                (is_integer(label) and
-                   label in -9_223_372_036_854_775_808..9_223_372_036_854_775_807))
-         end) do
+         valid_metadata?(trace) do
       Value.validate(trace.metadata, metadata_limits())
     else
       Contract.error(:invalid_trace, "Trace identifiers and bounded metadata are required")
@@ -31,6 +24,17 @@ defmodule Snakepit.Core.Trace do
   end
 
   def validate(_), do: Contract.error(:invalid_trace, "Expected a Trace")
+
+  defp valid_metadata?(trace) do
+    is_map(trace.metadata) and not is_struct(trace.metadata) and
+      map_size(trace.metadata) <= 64 and
+      Enum.all?(trace.metadata, fn {key, label} ->
+        is_binary(key) and
+          (is_binary(label) or is_boolean(label) or
+             (is_integer(label) and
+                label in -9_223_372_036_854_775_808..9_223_372_036_854_775_807))
+      end)
+  end
 
   @doc "Pure propagation. The effect shell provides a fresh span ID."
   def child(%__MODULE__{} = parent, span_id),

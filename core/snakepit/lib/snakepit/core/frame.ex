@@ -133,38 +133,28 @@ defmodule Snakepit.Core.Frame do
 
   defp typed?(%{"type" => kind, "value" => child} = value, handles, depth) do
     fields?(value, ~w(type value)) and
-      case kind do
-        "boolean" ->
-          is_boolean(child)
-
-        "integer" ->
-          text?(child, 4096, 1) and Regex.match?(~r/\A(?:0|-?[1-9][0-9]*)\z/, child)
-
-        "float" ->
-          is_float(child) and finite?(child)
-
-        "string" ->
-          text?(child, @meta, 0)
-
-        "bytes" ->
-          is_binary(child) and byte_size(child) <= @meta
-
-        "list" ->
-          is_list(child) and length(child) <= 10_000 and
-            Enum.all?(child, &typed?(&1, handles, depth + 1))
-
-        "map" ->
-          pairs?(child, handles, depth)
-
-        "handle" ->
-          handles and handle?(child)
-
-        _ ->
-          false
-      end
+      typed_child?(kind, child, handles, depth)
   end
 
   defp typed?(_, _, _), do: false
+
+  defp typed_child?("boolean", child, _, _), do: is_boolean(child)
+
+  defp typed_child?("integer", child, _, _),
+    do: text?(child, 4096, 1) and Regex.match?(~r/\A(?:0|-?[1-9][0-9]*)\z/, child)
+
+  defp typed_child?("float", child, _, _), do: is_float(child) and finite?(child)
+  defp typed_child?("string", child, _, _), do: text?(child, @meta, 0)
+  defp typed_child?("bytes", child, _, _), do: is_binary(child) and byte_size(child) <= @meta
+
+  defp typed_child?("list", child, handles, depth),
+    do:
+      is_list(child) and length(child) <= 10_000 and
+        Enum.all?(child, &typed?(&1, handles, depth + 1))
+
+  defp typed_child?("map", child, handles, depth), do: pairs?(child, handles, depth)
+  defp typed_child?("handle", child, handles, _), do: handles and handle?(child)
+  defp typed_child?(_, _, _, _), do: false
 
   defp pairs?(pairs, handles, depth) when is_list(pairs) and length(pairs) <= 10_000 do
     Enum.all?(pairs, fn
@@ -191,13 +181,7 @@ defmodule Snakepit.Core.Frame do
     child = value["value"]
 
     extra =
-      case kind do
-        "boolean" -> 1
-        "float" -> 8
-        kind when kind in ["string", "integer", "bytes"] -> byte_size(child)
-        "extension" -> byte_size(value["namespace"]) + byte_size(value["name"])
-        _ -> 0
-      end
+      payload_bytes(kind, child, value)
 
     next = charge(depth, state, extra)
 
@@ -218,6 +202,16 @@ defmodule Snakepit.Core.Frame do
     end
   end
 
+  defp payload_bytes(kind, child, value) do
+    case kind do
+      "boolean" -> 1
+      "float" -> 8
+      kind when kind in ["string", "integer", "bytes"] -> byte_size(child)
+      "extension" -> byte_size(value["namespace"]) + byte_size(value["name"])
+      _ -> 0
+    end
+  end
+
   defp portable?(value) do
     portable_budget(value, 0, {0, 0})
     true
@@ -234,8 +228,8 @@ defmodule Snakepit.Core.Frame do
 
   defp root?(%{"type" => _} = value), do: typed?(value, true, 0)
 
-  defp root?(%{"protocol" => protocol, "method" => method, "call_id" => call} = value)
-       when is_integer(protocol) and protocol == 2 and method in @methods do
+  defp root?(%{"protocol" => 2, "method" => method, "call_id" => call} = value)
+       when method in @methods do
     identity?(call) and
       case {value["kind"], value["status"]} do
         {"request", nil} ->
@@ -260,7 +254,7 @@ defmodule Snakepit.Core.Frame do
 
     case body["session_lifetime"] do
       "linked" -> true = opts[:linked] == true and is_nil(ttl)
-      "lease" -> true = is_integer(ttl) and ttl in 300..300_000
+      "lease" -> true = ttl in 300..300_000
     end
 
     if request = opts[:request] do

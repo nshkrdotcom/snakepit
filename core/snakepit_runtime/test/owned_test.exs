@@ -1,6 +1,6 @@
 defmodule Snakepit.Worker.OwnedTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.Error
+  alias Snakepit.Core.{Error, Outcome}
   alias Snakepit.Worker.{Endpoint, Lifecycle, Owned}
 
   defmodule Provider do
@@ -54,7 +54,7 @@ defmodule Snakepit.Worker.OwnedTest do
       {:error, Error.new(:connect_failed)}
     end
 
-    def execute(_, request), do: Snakepit.Core.Outcome.completed(request, nil)
+    def execute(_, request), do: Outcome.completed(request, nil)
     def disconnect(_), do: :ok
   end
 
@@ -83,7 +83,7 @@ defmodule Snakepit.Worker.OwnedTest do
        }}
     end
 
-    def execute(_, request), do: Snakepit.Core.Outcome.completed(request, nil)
+    def execute(_, request), do: Outcome.completed(request, nil)
     def disconnect(_), do: :ok
   end
 

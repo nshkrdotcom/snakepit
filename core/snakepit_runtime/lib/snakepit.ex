@@ -4,7 +4,8 @@ defmodule Snakepit do
   resolves them. A local authority may manage a guest on any authenticated network endpoint.
   Add `Snakepit.Runtime` to your supervision tree explicitly; application loading starts no workers.
   """
-  alias Snakepit.Core.{Target, Trace}
+  alias Snakepit.Core.{Error, Target, Trace}
+  alias Snakepit.Worker.{Endpoint, Lifecycle, Transport}
 
   @doc "Portable target for an explicitly supplied operation executor."
   def backend(id, opts \\ []), do: target({:backend, id}, opts)
@@ -25,7 +26,7 @@ defmodule Snakepit do
   end
 
   @doc "Build a worker entry for Runtime using the same transport selection as Direct."
-  def transport(id, route, opts), do: Snakepit.Worker.Transport.endpoint(id, route, opts)
+  def transport(id, route, opts), do: Transport.endpoint(id, route, opts)
 
   def trace(opts \\ []) do
     %Trace{
@@ -58,54 +59,55 @@ defmodule Snakepit do
         try do
           if function_exported?(adapter, :status, 1),
             do: adapter.status(pid),
-            else: %{eligibility: :unknown, error: Snakepit.Core.Error.new(:status_unsupported)}
+            else: %{eligibility: :unknown, error: Error.new(:status_unsupported)}
         catch
           :exit, _ ->
-            %{eligibility: :unavailable, error: Snakepit.Core.Error.new(:authority_lost)}
+            %{eligibility: :unavailable, error: Error.new(:authority_lost)}
         end
 
       {:error, %{code: :target_unavailable} = error} ->
-        try do
-          unavailable =
-            case Registry.meta(
-                   Snakepit.Executor.registry(opts),
-                   {:start_error, {authority, kind, id}}
-                 ) do
-              {:ok, start_error} -> %{eligibility: :unavailable, error: start_error}
-              :error -> %{eligibility: :unavailable, error: error}
-            end
-
-          case {kind,
-                Registry.lookup(Snakepit.Executor.registry(opts), {authority, :custodian, id})} do
-            {:worker, [{pid, Snakepit.Worker.Lifecycle}]} ->
-              # Raw provider/start exceptions may contain credentials or unbounded terms.
-              custody = Snakepit.Worker.Lifecycle.status(pid)
-
-              Map.put(
-                unavailable,
-                :custody,
-                Map.take(custody, [:phase, :capacity_owned, :identity])
-              )
-
-            _ ->
-              unavailable
-          end
-        rescue
-          ArgumentError -> %{eligibility: :unavailable, error: error}
-        catch
-          :exit, _ -> %{eligibility: :unavailable, error: error}
-        end
+        unavailable_status(opts, authority, kind, id, error)
 
       {:error, error} ->
         %{eligibility: :unavailable, error: error}
     end
   end
 
+  defp unavailable_status(opts, authority, kind, id, error) do
+    unavailable =
+      case Registry.meta(
+             Snakepit.Executor.registry(opts),
+             {:start_error, {authority, kind, id}}
+           ) do
+        {:ok, start_error} -> %{eligibility: :unavailable, error: start_error}
+        :error -> %{eligibility: :unavailable, error: error}
+      end
+
+    case {kind, Registry.lookup(Snakepit.Executor.registry(opts), {authority, :custodian, id})} do
+      {:worker, [{pid, Lifecycle}]} ->
+        # Raw provider/start exceptions may contain credentials or unbounded terms.
+        custody = Lifecycle.status(pid)
+
+        Map.put(
+          unavailable,
+          :custody,
+          Map.take(custody, [:phase, :capacity_owned, :identity])
+        )
+
+      _ ->
+        unavailable
+    end
+  rescue
+    ArgumentError -> %{eligibility: :unavailable, error: error}
+  catch
+    :exit, _ -> %{eligibility: :unavailable, error: error}
+  end
+
   def describe(target, opts \\ []), do: Snakepit.Executor.describe(target, opts)
 
   def drain_worker(target, opts \\ []) do
-    with {:ok, pid, Snakepit.Worker.Endpoint} <- Snakepit.Executor.resolve(target, opts),
-         do: Snakepit.Worker.Endpoint.drain(pid, opts)
+    with {:ok, pid, Endpoint} <- Snakepit.Executor.resolve(target, opts),
+         do: Endpoint.drain(pid, opts)
   end
 
   defp children(opts), do: {:via, Registry, {Snakepit.Executor.registry(opts), :runtime_children}}

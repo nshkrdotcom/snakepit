@@ -23,8 +23,8 @@ defmodule Snakepit.Worker.Lifecycle.Provider do
   An adapter for bare Ports cannot promise descendant containment by implementing
   these callbacks with only an exit status. No provider is silently substituted.
   """
-  alias Snakepit.Worker.Observation
   alias Snakepit.Core.Error
+  alias Snakepit.Worker.Observation
   @callback reconcile(term()) :: :ok | {:error, Error.t()}
   @callback persist_intent(map(), term()) :: :ok | {:error, Error.t()}
   @callback inspect(map(), term()) :: {:ok, :absent | {:present, term()}} | {:error, Error.t()}
@@ -358,19 +358,23 @@ defmodule Snakepit.Worker.Lifecycle do
     Task.Supervisor.async_nolink(state.tasks, fn ->
       case cleanup(state.provider, state.intent, state.receipt, reason, state.options) do
         {:reclamation, receipt, {:ok, :gone}} = result ->
-          if function_exported?(state.provider, :retire_record, 2) do
-            case provider_call(state.provider, :retire_record, [state.intent, state.options]) do
-              :ok -> result
-              error -> {:reclamation, receipt, error}
-            end
-          else
-            result
-          end
+          retire_record(state, result, receipt)
 
         result ->
           result
       end
     end)
+  end
+
+  defp retire_record(state, result, receipt) do
+    if function_exported?(state.provider, :retire_record, 2) do
+      case provider_call(state.provider, :retire_record, [state.intent, state.options]) do
+        :ok -> result
+        error -> {:reclamation, receipt, error}
+      end
+    else
+      result
+    end
   end
 
   defp cleanup(provider, intent, {:known, receipt} = known, reason, options) do

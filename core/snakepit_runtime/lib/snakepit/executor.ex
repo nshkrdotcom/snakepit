@@ -56,14 +56,16 @@ defmodule Snakepit.Executor do
     request = control_request(action, scope, opts)
     opts = control_options(request, opts)
 
-    with {:ok, pid, adapter} <- resolve(target, opts) do
-      try do
-        apply(adapter, action, [pid | args] ++ [opts])
-      catch
-        :exit, _ -> Outcome.unknown(request, :authority_lost)
-      end
-    else
-      {:error, error} -> Outcome.rejected(request, error)
+    case resolve(target, opts) do
+      {:ok, pid, adapter} ->
+        try do
+          apply(adapter, action, [pid | args] ++ [opts])
+        catch
+          :exit, _ -> Outcome.unknown(request, :authority_lost)
+        end
+
+      {:error, error} ->
+        Outcome.rejected(request, error)
     end
   end
 

@@ -3,13 +3,12 @@ defmodule Snakepit.Worker.Guest do
   use GenServer
   require Logger
   @behaviour Snakepit.Core.Executor
-  alias Snakepit.Core.{Error, Frame, Invocation, Outcome, Request, Target}
+  alias Snakepit.Core.{Contract, Error, Frame, Invocation, Outcome, Request, Target}
 
-  alias Snakepit.Core.{Operation, Scope, Catalog}
-  alias Snakepit.Core.Authority
-  alias Snakepit.Worker.{Publication, Local}
-  alias Snakepit.Worker.Guest.State
+  alias Snakepit.Core.{Authority, Catalog, Operation, Scope}
   alias Snakepit.Inbox
+  alias Snakepit.Worker.Guest.State
+  alias Snakepit.Worker.{Local, Publication}
   @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
@@ -17,7 +16,7 @@ defmodule Snakepit.Worker.Guest do
   def await_ready(pid, timeout), do: observe(pid, :ready, timeout)
   def context(pid), do: observe(pid, :context, 5000)
   def member(pid), do: observe(pid, :member, 5000)
-  def stop(pid), do: observe(pid, :stop, 10000)
+  def stop(pid), do: observe(pid, :stop, 10_000)
 
   defp observe(pid, op, timeout) do
     GenServer.call(pid, op, timeout)
@@ -35,7 +34,7 @@ defmodule Snakepit.Worker.Guest do
   def open_scope(target, owner, opts) do
     cond do
       opts[:requirements] -> {:error, Error.new(:unsupported)}
-      not Snakepit.Core.Contract.id?(owner) -> {:error, Error.new(:invalid_scope)}
+      not Contract.id?(owner) -> {:error, Error.new(:invalid_scope)}
       true -> open_local(target, owner, opts)
     end
   end
@@ -545,7 +544,7 @@ defmodule Snakepit.Worker.Guest do
     do: prepend(shell, [{:event, {:refreshed, token, Process.alive?(owner)}}])
 
   defp effect(shell, {:diagnostic, code, facts}) do
-    Logger.debug("guest stream diagnostic", code: code, diagnostic: facts)
+    Logger.debug(%{message: "guest stream diagnostic", code: code, diagnostic: facts})
     shell
   end
 

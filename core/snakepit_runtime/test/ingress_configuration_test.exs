@@ -12,6 +12,8 @@ defmodule Snakepit.IngressConfigurationTest do
     Trace
   }
 
+  alias Snakepit.Runtime.Children
+
   test "referenced native ingress is refused before target resolution" do
     request = %Request{
       request_id: "request",
@@ -61,17 +63,13 @@ defmodule Snakepit.IngressConfigurationTest do
       Catalog.new("catalog", "deployment-two", [%{definition | binding_id: "two"}])
 
     assert_raise ArgumentError, ~r/conflicting catalog binding/, fn ->
-      Snakepit.Runtime.Children.init(
-        workers: [[id: "one", catalog: first], [id: "two", catalog: conflict]]
-      )
+      Children.init(workers: [[id: "one", catalog: first], [id: "two", catalog: conflict]])
     end
 
     {:ok, replica} = Catalog.new("catalog", "deployment-two", [definition])
 
     assert {:ok, {_, children}} =
-             Snakepit.Runtime.Children.init(
-               workers: [[id: "one", catalog: first], [id: "two", catalog: replica]]
-             )
+             Children.init(workers: [[id: "one", catalog: first], [id: "two", catalog: replica]])
 
     assert length(children) == 2
   end

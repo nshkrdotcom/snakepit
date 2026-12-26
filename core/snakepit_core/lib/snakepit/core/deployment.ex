@@ -6,11 +6,13 @@ defmodule Snakepit.Core.Deployment do
   alias Snakepit.Core.{Contract, Error}
 
   defmodule Transport do
+    @moduledoc "Transport selected for a deployment."
     @enforce_keys [:id, :shape, :requires, :resources, :representations]
     defstruct @enforce_keys
   end
 
   defmodule Custody do
+    @moduledoc "Provider responsible for the execution lifetime."
     @enforce_keys [:id, :driver, :provides, :isolation]
     defstruct @enforce_keys
   end

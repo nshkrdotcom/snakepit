@@ -12,21 +12,21 @@ defmodule Snakepit.Worker.Endpoint do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Inbox
-  alias Snakepit.Worker.{Observation, Publication}
+  alias Snakepit.Worker.{Observation, Publication, ResourceDomain}
 
   alias Snakepit.Core.{
     Admission,
     Authority,
     Catalog,
-    Principal,
     Contract,
+    Eligibility,
     Error,
     Handle,
     Operation,
     Outcome,
+    Principal,
     Request,
     Requirements,
-    Eligibility,
     Scope,
     Trace,
     Value
@@ -167,46 +167,74 @@ defmodule Snakepit.Worker.Endpoint do
       :task_supervisor
     ]
 
-    if Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
-         Enum.all?(Keyword.keys(opts), &(&1 in keys)) and
-         Contract.id?(opts[:authority_id]) and Contract.id?(opts[:id]) and
-         (not Keyword.has_key?(opts, :authority_epoch) or Contract.id?(opts[:authority_epoch])) and
-         is_atom(opts[:binding]) and opts[:binding] not in [nil, false, true] and
-         binding_options?(opts[:binding], Keyword.get(opts, :binding_options, [])) and
-         Keyword.has_key?(opts, :binding_options) and not is_nil(opts[:binding_options]) and
-         valid_limit?(Keyword.get(opts, :max_scopes, 1_024), 1, 1_048_576) and
-         valid_limit?(
-           Keyword.get(opts, :max_budget_ms, Request.maximum_budget_ms()),
-           1,
-           Request.maximum_budget_ms()
-         ) and
-         valid_limit?(Keyword.get(opts, :start_timeout, 60_000), 1, 3_600_000) and
-         ((Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound and
-             installed?(opts[:catalog])) or
-            (opts[:admission_mode] in [:trusted_dynamic, :named_service] and
-               is_nil(opts[:catalog]))) and
-         (is_nil(opts[:principal_resolver]) or is_function(opts[:principal_resolver], 1)) and
-         (opts[:admission_policy] in [nil, :local_catalog] or
-            is_function(opts[:admission_policy], 3)) and
-         Keyword.get(opts, :admission_mode, :contract_bound) in [
-           :trusted_dynamic,
-           :contract_bound,
-           :named_service
-         ] and
-         (Keyword.get(opts, :admission_mode, :contract_bound) == :trusted_dynamic or
-            (opts[:admission_policy] == :local_catalog and is_nil(opts[:principal_resolver]) and
-               Keyword.get(opts, :admission_mode, :contract_bound) == :contract_bound) or
-            is_function(opts[:admission_policy], 3)) and
-         is_map(Keyword.get(opts, :labels, %{})) and
-         is_map(Keyword.get(opts, :resource_facts, %{})) and
-         Value.validate(Keyword.get(opts, :labels, %{})) == :ok and
-         Value.validate(Keyword.get(opts, :resource_facts, %{})) == :ok and
+    if endpoint_options?(opts, keys) and
+         transport_options?(opts) and
+         limits?(opts) and
+         admission_options?(opts) and
+         metadata?(opts) and
          validate_ownership(Keyword.get(opts, :ownership, :attached)) == :ok do
       :ok
     else
       {:error, Error.new(:invalid_config, "Invalid endpoint startup options")}
     end
   end
+
+  defp endpoint_options?(opts, keys) do
+    Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
+      Enum.all?(Keyword.keys(opts), &(&1 in keys)) and
+      Contract.id?(opts[:authority_id]) and Contract.id?(opts[:id]) and
+      (not Keyword.has_key?(opts, :authority_epoch) or Contract.id?(opts[:authority_epoch]))
+  end
+
+  defp transport_options?(opts) do
+    is_atom(opts[:binding]) and opts[:binding] not in [nil, false, true] and
+      binding_options?(opts[:binding], Keyword.get(opts, :binding_options, [])) and
+      Keyword.has_key?(opts, :binding_options) and not is_nil(opts[:binding_options])
+  end
+
+  defp limits?(opts) do
+    valid_limit?(Keyword.get(opts, :max_scopes, 1_024), 1, 1_048_576) and
+      valid_limit?(
+        Keyword.get(opts, :max_budget_ms, Request.maximum_budget_ms()),
+        1,
+        Request.maximum_budget_ms()
+      ) and
+      valid_limit?(Keyword.get(opts, :start_timeout, 60_000), 1, 3_600_000)
+  end
+
+  defp metadata?(opts) do
+    is_map(Keyword.get(opts, :labels, %{})) and
+      is_map(Keyword.get(opts, :resource_facts, %{})) and
+      Value.validate(Keyword.get(opts, :labels, %{})) == :ok and
+      Value.validate(Keyword.get(opts, :resource_facts, %{})) == :ok
+  end
+
+  defp admission_options?(opts) do
+    policy = opts[:admission_policy]
+    resolver = opts[:principal_resolver]
+
+    (is_nil(resolver) or is_function(resolver, 1)) and
+      admission_mode?(opts, policy, resolver)
+  end
+
+  defp admission_mode?(opts, policy, resolver) do
+    case Keyword.get(opts, :admission_mode, :contract_bound) do
+      :contract_bound ->
+        installed?(opts[:catalog]) and local_or_explicit?(policy, resolver)
+
+      :named_service ->
+        is_nil(opts[:catalog]) and is_function(policy, 3)
+
+      :trusted_dynamic ->
+        is_nil(opts[:catalog]) and (policy in [nil, :local_catalog] or is_function(policy, 3))
+
+      _ ->
+        false
+    end
+  end
+
+  defp local_or_explicit?(policy, resolver),
+    do: is_function(policy, 3) or (policy == :local_catalog and is_nil(resolver))
 
   defp binding_options?(binding, options) do
     Code.ensure_loaded?(binding) and
@@ -312,24 +340,7 @@ defmodule Snakepit.Worker.Endpoint do
 
   defp description(state, structural \\ false) do
     admission =
-      case state.eligibility do
-        :ready ->
-          if(
-            not structural and
-              (state.active != nil or state.publication != nil or state.cleanup != []),
-            do: :busy,
-            else: :available
-          )
-
-        :draining ->
-          :draining
-
-        :quarantined ->
-          :quarantined
-
-        _ ->
-          :unavailable
-      end
+      admission_status(state, structural)
 
     readiness =
       cond do
@@ -358,6 +369,29 @@ defmodule Snakepit.Worker.Endpoint do
         unresolved_cleanup_count: state.unresolved_cleanup_count
       })
     )
+  end
+
+  defp busy?(state), do: state.active != nil or state.publication != nil or state.cleanup != []
+
+  defp admission_status(state, structural) do
+    case state.eligibility do
+      :ready ->
+        if(
+          not structural and
+            busy?(state),
+          do: :busy,
+          else: :available
+        )
+
+      :draining ->
+        :draining
+
+      :quarantined ->
+        :quarantined
+
+      _ ->
+        :unavailable
+    end
   end
 
   defp publish(state) do
@@ -448,19 +482,23 @@ defmodule Snakepit.Worker.Endpoint do
       end
 
     with {:ok, connection, hello} <- result do
-      case validate_hello(hello, worker_id) do
-        :ok ->
-          if ownership == :attached or Map.get(hello, :launch_verified) == true do
-            {:ok, connection, hello}
-          else
-            binding.disconnect(connection)
-            {:error, Error.new(:owned_peer_unverified)}
-          end
+      verify_peer(binding, connection, hello, worker_id, ownership)
+    end
+  end
 
-        {:error, _} = error ->
+  defp verify_peer(binding, connection, hello, worker_id, ownership) do
+    case validate_hello(hello, worker_id) do
+      :ok ->
+        if ownership == :attached or Map.get(hello, :launch_verified) == true do
+          {:ok, connection, hello}
+        else
           binding.disconnect(connection)
-          error
-      end
+          {:error, Error.new(:owned_peer_unverified)}
+        end
+
+      {:error, _} = error ->
+        binding.disconnect(connection)
+        error
     end
   end
 
@@ -581,59 +619,71 @@ defmodule Snakepit.Worker.Endpoint do
     else
       case state.binding.connect(state.binding_options) do
         {:ok, connection, hello} ->
-          case validate_hello(hello, state.identity.worker_id) do
-            :ok ->
-              if state.eligibility in [:quarantined, :unavailable] and
-                   hello.incarnation_id == state.identity.incarnation_id do
-                disconnect_async(state, connection)
-
-                {:reply,
-                 {:error,
-                  Error.new(
-                    :quiescence_unproven,
-                    "The same incarnation may still be executing; reconnect cannot establish safe reuse"
-                  )}, state}
-              else
-                disconnect_async(state, state.connection)
-
-                identity = %{
-                  state.identity
-                  | authority_epoch: id(),
-                    incarnation_id: hello.incarnation_id
-                }
-
-                if state.binding_monitor, do: Process.demonitor(state.binding_monitor, [:flush])
-
-                next = %{
-                  state
-                  | connection: connection,
-                    capabilities: hello.capabilities,
-                    identity: identity,
-                    eligibility: if(state.warmup, do: :warming, else: :ready),
-                    session_id: Map.get(hello, :session_id),
-                    binding_ref: Map.get(hello, :binding_ref),
-                    binding_monitor: monitor_source(hello),
-                    transport_state: :connected,
-                    unresolved_cleanup_count:
-                      if(hello.incarnation_id == state.identity.incarnation_id,
-                        do: state.unresolved_cleanup_count,
-                        else: 0
-                      ),
-                    cleanup: []
-                }
-
-                {:reply, :ok, publish(next), {:continue, :warmup}}
-              end
-
-            {:error, error} ->
-              disconnect_async(state, connection)
-              {:reply, {:error, error}, state}
-          end
+          reconnect_peer(state, connection, hello)
 
         {:error, error} ->
           {:reply, {:error, error}, state}
       end
     end
+  end
+
+  defp reconnect_peer(state, connection, hello) do
+    case validate_hello(hello, state.identity.worker_id) do
+      :ok ->
+        replace_connection(state, connection, hello)
+
+      {:error, error} ->
+        disconnect_async(state, connection)
+        {:reply, {:error, error}, state}
+    end
+  end
+
+  defp replace_connection(state, connection, hello) do
+    if state.eligibility in [:quarantined, :unavailable] and
+         hello.incarnation_id == state.identity.incarnation_id do
+      disconnect_async(state, connection)
+
+      {:reply,
+       {:error,
+        Error.new(
+          :quiescence_unproven,
+          "The same incarnation may still be executing; reconnect cannot establish safe reuse"
+        )}, state}
+    else
+      install_connection(state, connection, hello)
+    end
+  end
+
+  defp install_connection(state, connection, hello) do
+    disconnect_async(state, state.connection)
+
+    identity = %{
+      state.identity
+      | authority_epoch: id(),
+        incarnation_id: hello.incarnation_id
+    }
+
+    if state.binding_monitor, do: Process.demonitor(state.binding_monitor, [:flush])
+
+    next = %{
+      state
+      | connection: connection,
+        capabilities: hello.capabilities,
+        identity: identity,
+        eligibility: if(state.warmup, do: :warming, else: :ready),
+        session_id: Map.get(hello, :session_id),
+        binding_ref: Map.get(hello, :binding_ref),
+        binding_monitor: monitor_source(hello),
+        transport_state: :connected,
+        unresolved_cleanup_count:
+          if(hello.incarnation_id == state.identity.incarnation_id,
+            do: state.unresolved_cleanup_count,
+            else: 0
+          ),
+        cleanup: []
+    }
+
+    {:reply, :ok, publish(next), {:continue, :warmup}}
   end
 
   defp admit(
@@ -651,7 +701,7 @@ defmodule Snakepit.Worker.Endpoint do
         struct!(
           Scope,
           Map.merge(
-            Snakepit.Worker.ResourceDomain.identity(state.identity),
+            ResourceDomain.identity(state.identity),
             %{id: id(), owner_id: owner_id, generation: 0}
           )
         )
@@ -665,46 +715,53 @@ defmodule Snakepit.Worker.Endpoint do
        when action in [:invoke, :close_scope, :release],
        do: admit_valid(request, owner, submitted, from, action, state)
 
+  defp available(state, request, action) do
+    cond do
+      draining?(state, request, action) ->
+        {:error, Error.new(:draining)}
+
+      state.eligibility == :quarantined ->
+        {:error, Error.new(:quarantined)}
+
+      state.eligibility not in [:ready, :draining] ->
+        {:error, Error.new(:target_unavailable)}
+
+      state.transport_state != :connected ->
+        {:error, Error.new(:session_lost)}
+
+      busy?(state) ->
+        {:error, Error.new(:busy)}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp draining?(state, request, action) do
+    state.eligibility == :draining and
+      (is_nil(request.scope) or (state.drain.policy != :wait and action == :invoke))
+  end
+
+  defp caller_budget(owner, request, state) do
+    cond do
+      not is_pid(owner) or not Process.alive?(owner) -> {:error, Error.new(:caller_down)}
+      request.budget_ms <= 0 -> {:error, Error.new(:deadline_exceeded)}
+      request.budget_ms > state.max_budget_ms -> {:error, Error.new(:budget_limit)}
+      true -> :ok
+    end
+  end
+
   defp admit_valid(request, owner, submitted, from, action, state) do
     deadline = submitted + request.budget_ms
     request = %{request | budget_ms: request.budget_ms - max(0, now() - submitted)}
 
+    requirements = if action in [:close_scope, :release], do: nil, else: request.requirements
+
     result =
-      cond do
-        state.eligibility == :draining and
-            (request.scope == nil or
-               (state.drain.policy != :wait and action == :invoke)) ->
-          {:error, Error.new(:draining)}
-
-        state.eligibility not in [:ready, :draining] ->
-          {:error,
-           Error.new(
-             if(state.eligibility == :quarantined, do: :quarantined, else: :target_unavailable)
-           )}
-
-        state.transport_state != :connected ->
-          {:error, Error.new(:session_lost)}
-
-        state.active != nil or state.publication != nil or state.cleanup != [] ->
-          {:error, Error.new(:busy)}
-
-        not is_pid(owner) or not Process.alive?(owner) ->
-          {:error, Error.new(:caller_down)}
-
-        request.budget_ms <= 0 ->
-          {:error, Error.new(:deadline_exceeded)}
-
-        request.budget_ms > state.max_budget_ms ->
-          {:error, Error.new(:budget_limit)}
-
-        true ->
-          requirements =
-            if action in [:close_scope, :release], do: nil, else: request.requirements
-
-          with :ok <- Requirements.satisfied?(requirements, description(state)) do
-            decide(request, action, owner, elem(from, 0), deadline, state)
-          end
-      end
+      with :ok <- available(state, request, action),
+           :ok <- caller_budget(owner, request, state),
+           :ok <- Requirements.satisfied?(requirements, description(state)),
+           do: decide(request, action, owner, elem(from, 0), deadline, state)
 
     case result do
       {:ok, %Admitted{} = decision} ->
@@ -774,13 +831,13 @@ defmodule Snakepit.Worker.Endpoint do
     direct = is_nil(prepared.definition)
 
     cond do
-      ordinary and direct and state.admission_mode == :contract_bound ->
+      {ordinary, direct, state.admission_mode} == {true, true, :contract_bound} ->
         {:error, Error.new(:admission_denied)}
 
       not direct and state.admission_mode != :contract_bound ->
         {:error, Error.new(:admission_denied)}
 
-      state.admission_policy == :local_catalog and ordinary and not direct ->
+      {state.admission_policy, ordinary, direct} == {:local_catalog, true, false} ->
         Admission.local(
           request,
           Requirements.fence(description(state)),
@@ -791,22 +848,30 @@ defmodule Snakepit.Worker.Endpoint do
       state.admission_mode == :named_service and not ordinary ->
         {:error, Error.new(:admission_denied)}
 
-      state.admission_mode == :trusted_dynamic and is_nil(state.admission_policy) and
-        subject == Principal.local() and is_nil(state.principal_resolver) and
-          (is_nil(request.requirements) or is_nil(request.requirements.isolation)) ->
+      trusted_local?(state, subject, request) ->
         :ok
 
       true ->
-        authority = Requirements.fence(description(state))
-        access = Admission.access(subject, prepared)
-
-        with policy when is_function(policy, 3) <- state.admission_policy,
-             {:ok, evidence, grant} <- policy.(request, authority, access) do
-          Admission.check(request, authority, access, evidence, grant)
-        else
-          _ -> {:error, Error.new(:admission_denied)}
-        end
+        authorize_deployment(request, subject, prepared, state)
     end
+  end
+
+  defp authorize_deployment(request, subject, prepared, state) do
+    authority = Requirements.fence(description(state))
+    access = Admission.access(subject, prepared)
+
+    with policy when is_function(policy, 3) <- state.admission_policy,
+         {:ok, evidence, grant} <- policy.(request, authority, access) do
+      Admission.check(request, authority, access, evidence, grant)
+    else
+      _ -> {:error, Error.new(:admission_denied)}
+    end
+  end
+
+  defp trusted_local?(state, subject, request) do
+    state.admission_mode == :trusted_dynamic and is_nil(state.admission_policy) and
+      subject == Principal.local() and is_nil(state.principal_resolver) and
+      (is_nil(request.requirements) or is_nil(request.requirements.isolation))
   end
 
   defp capability_allowed?(operation, state) do
@@ -826,7 +891,7 @@ defmodule Snakepit.Worker.Endpoint do
   defp authorize_scope(%Scope{} = scope, owner, state) do
     case Map.get(state.scopes, scope.id) do
       %{scope: stored, owner: ^owner} ->
-        if Scope.valid_for?(scope, Snakepit.Worker.ResourceDomain.identity(state.identity)) and
+        if Scope.valid_for?(scope, ResourceDomain.identity(state.identity)) and
              same_scope?(scope, stored),
            do: :ok,
            else: {:error, Error.new(:stale_scope)}
@@ -875,24 +940,7 @@ defmodule Snakepit.Worker.Endpoint do
 
     task =
       Task.Supervisor.async_nolink(state.tasks, fn ->
-        # A delayed task cannot restart the admitted time budget.
-        case deadline - now() do
-          remaining when remaining > 0 ->
-            case binding.execute(connection, %{
-                   request
-                   | operation: prepared.operation,
-                     budget_ms: min(remaining, request.budget_ms)
-                 }) do
-              %Outcome{} = raw ->
-                Authority.assess(request, prepared.definition, raw)
-
-              other ->
-                other
-            end
-
-          _ ->
-            {:error, :not_dispatched, Error.new(:deadline_exceeded)}
-        end
+        execute(binding, connection, request, prepared, deadline)
       end)
 
     timer = Process.send_after(self(), {:request_deadline, task.ref}, max(0, deadline - now()))
@@ -911,6 +959,27 @@ defmodule Snakepit.Worker.Endpoint do
           action: action
         }
     }
+  end
+
+  defp execute(binding, connection, request, prepared, deadline) do
+    # A delayed task cannot restart the admitted time budget.
+    case deadline - now() do
+      remaining when remaining > 0 ->
+        case binding.execute(connection, %{
+               request
+               | operation: prepared.operation,
+                 budget_ms: min(remaining, request.budget_ms)
+             }) do
+          %Outcome{} = raw ->
+            Authority.assess(request, prepared.definition, raw)
+
+          other ->
+            other
+        end
+
+      _ ->
+        {:error, :not_dispatched, Error.new(:deadline_exceeded)}
+    end
   end
 
   @impl true
@@ -1120,10 +1189,7 @@ defmodule Snakepit.Worker.Endpoint do
         else: apply_resource_result(active, outcome, state)
 
     cleanup_failed =
-      (active.action in [:close_scope, :cleanup] and
-         (outcome.status == :unknown or (outcome.status == :completed and outcome.error != nil))) or
-        (outcome.status == :completed and outcome.error != nil and is_map(outcome.error.details) and
-           outcome.error.details["cleanup_status"] == "failed")
+      cleanup_failed?(active, outcome)
 
     state =
       if active.action == :cleanup and (outcome.status != :completed or outcome.error != nil) do
@@ -1134,30 +1200,7 @@ defmodule Snakepit.Worker.Endpoint do
       end
 
     state =
-      cond do
-        outcome.status == :unknown or outcome.resource_safety == :quarantine or cleanup_failed ->
-          quarantine(state, outcome)
-
-        state.transport_state != :connected or
-            (outcome.status == :rejected and outcome.error.code in [:session_lost, "session_lost"]) ->
-          lose_binding(state)
-
-        active.action == :cleanup and outcome.status == :rejected ->
-          quarantine(state, outcome)
-
-        active.action == :warmup ->
-          publish(%{
-            state
-            | eligibility:
-                if(outcome.status == :completed and is_nil(outcome.error),
-                  do: :ready,
-                  else: :warmup_failed
-                )
-          })
-
-        true ->
-          state
-      end
+      settle_state(state, active, outcome, cleanup_failed)
 
     Observation.emit(state.telemetry_sink, [:snakepit, :endpoint, :settlement], %{}, %{
       request_id: outcome.request_id,
@@ -1166,20 +1209,66 @@ defmodule Snakepit.Worker.Endpoint do
     })
 
     state =
-      if active.from do
-        result = public_result(active.action, outcome)
-
-        if Authority.publication?(active.action, outcome) do
-          publish_result(state, active, outcome, result)
-        else
-          GenServer.reply(active.from, result)
-          state
-        end
-      else
-        state
-      end
+      deliver(state, active, outcome)
 
     state |> maybe_cleanup() |> advance_drain()
+  end
+
+  defp settle_state(state, active, outcome, cleanup_failed) do
+    cond do
+      outcome.status == :unknown or outcome.resource_safety == :quarantine or cleanup_failed ->
+        quarantine(state, outcome)
+
+      session_lost?(state, outcome) ->
+        lose_binding(state)
+
+      active.action == :cleanup and outcome.status == :rejected ->
+        quarantine(state, outcome)
+
+      active.action == :warmup ->
+        warmup_result(state, outcome)
+
+      true ->
+        state
+    end
+  end
+
+  defp session_lost?(state, outcome) do
+    state.transport_state != :connected or
+      (outcome.status == :rejected and outcome.error.code in [:session_lost, "session_lost"])
+  end
+
+  defp warmup_result(state, outcome) do
+    publish(%{
+      state
+      | eligibility:
+          if(outcome.status == :completed and is_nil(outcome.error),
+            do: :ready,
+            else: :warmup_failed
+          )
+    })
+  end
+
+  defp deliver(state, active, outcome) do
+    if active.from do
+      result = public_result(active.action, outcome)
+
+      if Authority.publication?(active.action, outcome) do
+        publish_result(state, active, outcome, result)
+      else
+        GenServer.reply(active.from, result)
+        state
+      end
+    else
+      state
+    end
+  end
+
+  defp cleanup_failed?(active, outcome) do
+    (active.action in [:close_scope, :cleanup] and
+       (outcome.status == :unknown or (outcome.status == :completed and outcome.error != nil))) or
+      (outcome.status == :completed and outcome.error != nil and is_map(outcome.error.details) and
+         outcome.error.details["cleanup_status"] == "failed")
   end
 
   defp apply_resource_result(
@@ -1234,11 +1323,9 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp retire_owned(custodian, reason) do
-    try do
-      Custodian.retire(custodian, reason)
-    catch
-      :exit, _ -> :ok
-    end
+    Custodian.retire(custodian, reason)
+  catch
+    :exit, _ -> :ok
   end
 
   defp quarantine(state, outcome, delivery_reason \\ nil) do

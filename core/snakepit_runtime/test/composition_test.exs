@@ -1,10 +1,10 @@
 defmodule Snakepit.CompositionTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{Operation, Outcome, Request, Trace}
+  alias Snakepit.Core.{Error, Operation, Outcome, Request, Trace}
 
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
-    def connect(unavailable: true), do: {:error, Snakepit.Core.Error.new(:connection_unavailable)}
+    def connect(unavailable: true), do: {:error, Error.new(:connection_unavailable)}
     def connect(raise_on_start: true), do: raise(ArgumentError, "fixture start failure")
 
     def connect(opts) do
@@ -34,7 +34,7 @@ defmodule Snakepit.CompositionTest do
           end
 
         "lost" ->
-          {:error, :possibly_dispatched, Snakepit.Core.Error.new(:connection_lost)}
+          {:error, :possibly_dispatched, Error.new(:connection_lost)}
 
         _ ->
           Outcome.completed(request, request.operation.payload)
@@ -51,7 +51,7 @@ defmodule Snakepit.CompositionTest do
       :ok
     end
 
-    def persist_intent(_, _), do: {:error, Snakepit.Core.Error.new(:fixture_custody_failure)}
+    def persist_intent(_, _), do: {:error, Error.new(:fixture_custody_failure)}
   end
 
   defp request(name, payload \\ nil) do

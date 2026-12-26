@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.GuestMessageTest do
   use ExUnit.Case, async: true
-  alias Snakepit.Core.{GuestMessage, Outcome, Request, Operation, Trace, Value}
+  alias Snakepit.Core.{Error, GuestMessage, Operation, Outcome, Request, Trace, Value}
 
   defp request do
     %Request{
@@ -66,13 +66,9 @@ defmodule Snakepit.Core.GuestMessageTest do
     r = request()
 
     assert {:error, _} =
-             Outcome.validate(
-               Outcome.failed(r, Snakepit.Core.Error.new("foreign_error", <<255>>, %{}))
-             )
+             Outcome.validate(Outcome.failed(r, Error.new("foreign_error", <<255>>, %{})))
 
     assert {:error, _} =
-             Outcome.validate(
-               Outcome.failed(r, Snakepit.Core.Error.new("foreign_error", "message", []))
-             )
+             Outcome.validate(Outcome.failed(r, Error.new("foreign_error", "message", [])))
   end
 end

@@ -24,6 +24,7 @@ defmodule Snakepit.Core.ExecutionProfile do
   end
 
   defmodule Reservation do
+    @moduledoc "Capacity reserved for a worker."
     @enforce_keys [
       :authority,
       :deployment_id,
@@ -37,6 +38,7 @@ defmodule Snakepit.Core.ExecutionProfile do
   end
 
   defmodule DurableIntent do
+    @moduledoc "Durable execution requirements for a request."
     @enforce_keys [
       :principal,
       :operation,
@@ -55,6 +57,7 @@ defmodule Snakepit.Core.ExecutionProfile do
   end
 
   defmodule StreamIntent do
+    @moduledoc "Stream delivery requirements for a request."
     @enforce_keys [
       :principal,
       :operation,

@@ -11,6 +11,7 @@ defmodule Snakepit.Runtime do
   An owned endpoint and its custodian restart together, independently of pools.
   """
   use Supervisor
+  alias Snakepit.Worker.Lifecycle.Provider
 
   def start_link(opts),
     do: Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -75,7 +76,7 @@ defmodule Snakepit.Runtime do
     opts = store[:provider_options]
     provider = store[:provider]
 
-    with true <- Snakepit.Worker.Lifecycle.Provider.authority?(opts),
+    with true <- Provider.authority?(opts),
          :ok <- provider.reconcile(opts) do
       {:ok, store}
     else
@@ -89,6 +90,8 @@ end
 defmodule Snakepit.Runtime.Children do
   @moduledoc false
   use Supervisor
+  alias Snakepit.Core.Catalog
+  alias Snakepit.Worker.Endpoint
 
   def start_link(opts),
     do:
@@ -109,13 +112,13 @@ defmodule Snakepit.Runtime.Children do
         options =
           worker
           |> Keyword.put(:authority_id, authority)
-          |> Keyword.put(:name, via(registry, authority, :worker, id, Snakepit.Worker.Endpoint))
+          |> Keyword.put(:name, via(registry, authority, :worker, id, Endpoint))
           |> Keyword.put_new(:telemetry_sink, &:telemetry.execute/3)
 
         spec =
           case Keyword.get(worker, :lifecycle) do
             nil ->
-              Supervisor.child_spec({Snakepit.Worker.Endpoint, options}, id: {:worker, id})
+              Supervisor.child_spec({Endpoint, options}, id: {:worker, id})
 
             lifecycle ->
               store_id = Keyword.fetch!(lifecycle, :store)
@@ -150,12 +153,7 @@ defmodule Snakepit.Runtime.Children do
             index
 
           catalog ->
-            bindings = Snakepit.Core.Catalog.bindings(catalog)
-
-            Map.update(index, catalog.id, bindings, fn
-              ^bindings -> bindings
-              _ -> raise ArgumentError, "conflicting catalog binding evidence"
-            end)
+            index_catalog(index, catalog)
         end
       end)
 
@@ -166,12 +164,7 @@ defmodule Snakepit.Runtime.Children do
         id = Keyword.fetch!(pool, :id)
         adapter = Keyword.get(pool, :implementation, Snakepit.Pool)
 
-        targets =
-          for member <- Keyword.fetch!(pool, :workers) do
-            if is_binary(member),
-              do: Snakepit.worker(member, authority_id: authority),
-              else: member
-          end
+        targets = Snakepit.Config.pool_targets(Keyword.fetch!(pool, :workers), authority)
 
         options =
           pool
@@ -190,6 +183,15 @@ defmodule Snakepit.Runtime.Children do
     Supervisor.init(workers ++ pools, strategy: :one_for_one)
   end
 
+  defp index_catalog(index, catalog) do
+    bindings = Catalog.bindings(catalog)
+
+    Map.update(index, catalog.id, bindings, fn
+      ^bindings -> bindings
+      _ -> raise ArgumentError, "conflicting catalog binding evidence"
+    end)
+  end
+
   defp start_boundary(spec, registry, authority, kind, id) do
     %{
       spec
@@ -205,6 +207,7 @@ end
 defmodule Snakepit.Config do
   @moduledoc "Pure validation of the initial composition's explicit topology."
   alias Snakepit.Core.{Contract, Target}
+  alias Snakepit.Worker.Endpoint
 
   def validate!(opts) do
     keys!(opts, [
@@ -232,6 +235,31 @@ defmodule Snakepit.Config do
     unless Enum.all?([workers, pools, stores], &is_list/1),
       do: raise(ArgumentError, "invalid topology collections")
 
+    store_ids = validate_stores!(stores)
+    ids = validate_ids!(workers, pools)
+
+    validate_intents!(workers)
+
+    validate_workers!(workers, authority, store_ids)
+
+    Enum.each(pools, fn pool ->
+      validate_pool!(pool, ids, authority)
+    end)
+
+    validate_sharing!(opts, pools, authority)
+
+    :ok
+  end
+
+  @doc false
+  def pool_targets(members, authority) do
+    Enum.map(members, fn
+      id when is_binary(id) -> Snakepit.worker(id, authority_id: authority)
+      member -> member
+    end)
+  end
+
+  defp validate_stores!(stores) do
     Enum.each(
       stores,
       &keys!(&1, [
@@ -251,6 +279,10 @@ defmodule Snakepit.Config do
       do: raise(ArgumentError, "lifecycle store identities must be unique bounded strings")
 
     Enum.each(stores, &Keyword.fetch!(&1, :provider))
+    store_ids
+  end
+
+  defp validate_ids!(workers, pools) do
     ids = Enum.map(workers, &Keyword.fetch!(&1, :id))
     pool_ids = Enum.map(pools, &Keyword.fetch!(&1, :id))
 
@@ -260,6 +292,10 @@ defmodule Snakepit.Config do
     unless Enum.uniq(ids) == ids and Enum.uniq(pool_ids) == pool_ids,
       do: raise(ArgumentError, "worker and pool identities must be unique within their role")
 
+    ids
+  end
+
+  defp validate_intents!(workers) do
     owned_ids =
       for worker <- workers, lifecycle = Keyword.get(worker, :lifecycle), not is_nil(lifecycle) do
         intent = Keyword.fetch!(lifecycle, :intent)
@@ -272,100 +308,76 @@ defmodule Snakepit.Config do
 
     unless Enum.uniq(owned_ids) == owned_ids,
       do: raise(ArgumentError, "owned intent identities must be unique across the topology")
+  end
 
+  defp validate_workers!(workers, authority, store_ids) do
     Enum.each(workers, fn worker ->
       if worker[:admission_policy] == :local_catalog,
-        do: raise(ArgumentError, "local approval is reserved for dedicated Sub Direct Direct")
+        do: raise(ArgumentError, "local approval is reserved for dedicated Sub Direct")
 
       endpoint = worker |> Keyword.delete(:lifecycle) |> Keyword.put(:authority_id, authority)
 
-      unless Snakepit.Worker.Endpoint.validate_options(endpoint) == :ok,
+      unless Endpoint.validate_options(endpoint) == :ok,
         do: raise(ArgumentError, "invalid worker configuration")
 
       if lifecycle = Keyword.get(worker, :lifecycle) do
-        unless Keyword.fetch!(lifecycle, :store) in store_ids,
-          do: raise(ArgumentError, "owned worker needs an explicitly declared lifecycle store")
-
-        unless Keyword.keyword?(lifecycle) and
-                 match?({:ok, _}, Keyword.validate(lifecycle, [:store, :intent, :start_timeout])),
-               do:
-                 raise(
-                   ArgumentError,
-                   "provider and recovery options belong to the lifecycle store"
-                 )
+        validate_lifecycle!(lifecycle, store_ids)
       end
     end)
+  end
 
-    Enum.each(pools, fn pool ->
-      implementation = Keyword.get(pool, :implementation, Snakepit.Pool)
+  defp validate_lifecycle!(lifecycle, store_ids) do
+    unless Keyword.fetch!(lifecycle, :store) in store_ids,
+      do: raise(ArgumentError, "owned worker needs an explicitly declared lifecycle store")
 
-      unless is_atom(implementation) and implementation not in [nil, true, false] and
-               Code.ensure_loaded?(implementation) and
-               Enum.all?(
-                 [
-                   child_spec: 1,
-                   start_link: 1,
-                   invoke: 3,
-                   open_scope: 3,
-                   close_scope: 3,
-                   release: 4
-                 ],
-                 fn {callback, arity} -> function_exported?(implementation, callback, arity) end
-               ),
-             do:
-               raise(
-                 ArgumentError,
-                 "configured pool implementation is unavailable or unsupported"
-               )
+    unless Keyword.keyword?(lifecycle) and
+             match?({:ok, _}, Keyword.validate(lifecycle, [:store, :intent, :start_timeout])),
+           do:
+             raise(
+               ArgumentError,
+               "provider and recovery options belong to the lifecycle store"
+             )
+  end
 
-      if implementation == Snakepit.Pool do
-        keys!(pool, [
-          :id,
-          :workers,
-          :implementation,
-          :max_active,
-          :max_queue,
-          :policy,
-          :catalog_index,
-          :telemetry_sink
-        ])
-      end
+  defp validate_pool!(pool, ids, authority) do
+    implementation = Keyword.get(pool, :implementation, Snakepit.Pool)
 
-      members = Keyword.fetch!(pool, :workers)
+    validate_implementation!(implementation)
 
-      unless is_list(members) and members != [],
-        do: raise(ArgumentError, "a pool needs explicit members")
+    if implementation == Snakepit.Pool do
+      keys!(pool, [
+        :id,
+        :workers,
+        :implementation,
+        :max_active,
+        :max_queue,
+        :policy,
+        :catalog_index,
+        :telemetry_sink
+      ])
+    end
 
-      Enum.each(members, fn
-        id when is_binary(id) ->
-          unless id in ids, do: raise(ArgumentError, "unknown pool member #{id}")
+    members = Keyword.fetch!(pool, :workers)
 
-        %Target{} = target ->
-          case Target.validate(target) do
-            :ok -> :ok
-            _ -> raise ArgumentError, "invalid explicit target"
-          end
+    unless is_list(members) and members != [],
+      do: raise(ArgumentError, "a pool needs explicit members")
 
-        _ ->
-          raise ArgumentError, "pool member must be an id or Target"
-      end)
+    validate_members!(members, ids)
 
-      if Keyword.get(pool, :implementation, Snakepit.Pool) == Snakepit.Pool do
-        targets =
-          Enum.map(members, fn member ->
-            if is_binary(member),
-              do: Snakepit.worker(member, authority_id: authority),
-              else: member
-          end)
+    if implementation == Snakepit.Pool do
+      targets = pool_targets(members, authority)
 
-        unless Code.ensure_loaded?(Snakepit.Pool.Model) and
-                 function_exported?(Snakepit.Pool.Model, :new, 2),
-               do: raise(ArgumentError, "configured pool requires the snakepit_pool application")
+      model = Snakepit.Pool.Model
 
-        apply(Snakepit.Pool.Model, :new, [targets, pool])
-      end
-    end)
+      unless Code.ensure_loaded?(model) and
+               function_exported?(model, :new, 2),
+             do: raise(ArgumentError, "configured pool requires the snakepit_pool application")
 
+      model.new(targets, pool)
+    end
+  end
+
+  defp validate_sharing!(opts, pools, authority) do
     memberships =
       for pool <- pools, member <- Keyword.fetch!(pool, :workers) do
         case member do
@@ -378,8 +390,43 @@ defmodule Snakepit.Config do
     unless Keyword.get(opts, :allow_shared_workers, false) or
              Enum.uniq(memberships) == memberships,
            do: raise(ArgumentError, "shared workers require explicit allow_shared_workers: true")
+  end
 
-    :ok
+  defp validate_implementation!(implementation) do
+    unless is_atom(implementation) and implementation not in [nil, true, false] and
+             Code.ensure_loaded?(implementation) and
+             Enum.all?(
+               [
+                 child_spec: 1,
+                 start_link: 1,
+                 invoke: 3,
+                 open_scope: 3,
+                 close_scope: 3,
+                 release: 4
+               ],
+               fn {callback, arity} -> function_exported?(implementation, callback, arity) end
+             ),
+           do:
+             raise(
+               ArgumentError,
+               "configured pool implementation is unavailable or unsupported"
+             )
+  end
+
+  defp validate_members!(members, ids) do
+    Enum.each(members, fn
+      id when is_binary(id) ->
+        unless id in ids, do: raise(ArgumentError, "unknown pool member #{id}")
+
+      %Target{} = target ->
+        case Target.validate(target) do
+          :ok -> :ok
+          _ -> raise ArgumentError, "invalid explicit target"
+        end
+
+      _ ->
+        raise ArgumentError, "pool member must be an id or Target"
+    end)
   end
 
   defp keys!(opts, allowed) do

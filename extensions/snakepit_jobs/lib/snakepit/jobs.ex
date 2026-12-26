@@ -5,18 +5,18 @@ defmodule Snakepit.Jobs do
   connection and can be reopened by any trusted process after a restart.
   """
   alias Exqlite.Sqlite3, as: DB
-  alias Snakepit.Core.{Contract, Handle, Operation, Value}
+  alias Snakepit.Core.{Contract, Error, Handle, Operation, Principal, Trace, Value}
 
   @enforce_keys [:directory]
   # Single application store. Never accept tenant identity as a submit option.
   # Multi-principal submission must partition keys and reattest on dispatch.
   defstruct [
     :directory,
-    principal: %Snakepit.Core.Principal{kind: :local_host, subject: "application"}
+    principal: %Principal{kind: :local_host, subject: "application"}
   ]
 
   def submit_intent(_, %Snakepit.Core.ExecutionProfile.DurableIntent{}),
-    do: Snakepit.Core.Error.deferred("principal_bound_durable_admission")
+    do: Error.deferred("principal_bound_durable_admission")
 
   # The versioned table is also the worker protocol. Commit each transition before
   # acknowledging acceptance, invoking foreign code, or making a result visible.
@@ -121,7 +121,7 @@ defmodule Snakepit.Jobs do
   defp schema(_, _, _), do: {:error, :unsupported_job_store}
 
   defp new_trace do
-    %Snakepit.Core.Trace{
+    %Trace{
       trace_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
       span_id: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     }
@@ -129,8 +129,8 @@ defmodule Snakepit.Jobs do
 
   @doc "Trusted-dynamic prototype only. Contract-bound durable admission is deferred; identical canonical operation bytes, release and budget retain the original job ID."
   def submit(store, key, release_id, operation, budget_ms, trace \\ new_trace()) do
-    with true <- store.principal == Snakepit.Core.Principal.local(),
-         :ok <- Snakepit.Core.Trace.validate(trace),
+    with true <- store.principal == Principal.local(),
+         :ok <- Trace.validate(trace),
          true <- Contract.id?(key),
          true <- Contract.id?(release_id) and not String.contains?(release_id, <<0>>),
          true <- is_integer(budget_ms) and budget_ms in 1..86_400_000,
@@ -149,25 +149,7 @@ defmodule Snakepit.Jobs do
         })
 
       transaction(store, fn db ->
-        case query(
-               db,
-               "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?",
-               [
-                 key
-               ]
-             ) do
-          {:ok, [[id, ^release_id, ^encoded, ^budget_ms]]} ->
-            {:ok, id}
-
-          {:ok, [[_, _, _, _]]} ->
-            {:error, :submission_conflict}
-
-          {:ok, []} ->
-            insert(db, key, release_id, encoded, budget_ms, trace)
-
-          error ->
-            error
-        end
+        submit_once(db, key, release_id, encoded, budget_ms, trace)
       end)
     else
       {:error, _} = error -> error
@@ -175,11 +157,33 @@ defmodule Snakepit.Jobs do
     end
   end
 
+  defp submit_once(db, key, release_id, encoded, budget_ms, trace) do
+    case query(
+           db,
+           "SELECT id, release_id, operation, budget_ms FROM jobs_v2 WHERE submission_key=?",
+           [
+             key
+           ]
+         ) do
+      {:ok, [[id, ^release_id, ^encoded, ^budget_ms]]} ->
+        {:ok, id}
+
+      {:ok, [[_, _, _, _]]} ->
+        {:error, :submission_conflict}
+
+      {:ok, []} ->
+        insert(db, key, release_id, encoded, budget_ms, trace)
+
+      error ->
+        error
+    end
+  end
+
   defp insert(db, key, release_id, encoded, budget_ms, trace) do
     id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
     correlation =
-      Snakepit.Core.Trace.correlation(%{
+      Trace.correlation(%{
         trace: trace,
         request_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
         attempt_id: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -210,14 +214,18 @@ defmodule Snakepit.Jobs do
   def lookup(store, key) do
     if Contract.id?(key) do
       connection(store, :readonly, fn db ->
-        case query(db, "SELECT id FROM jobs_v2 WHERE submission_key=?", [key]) do
-          {:ok, [[id]]} -> {:ok, id}
-          {:ok, []} -> {:error, :job_not_found}
-          error -> error
-        end
+        lookup_id(db, key)
       end)
     else
       {:error, :invalid_job}
+    end
+  end
+
+  defp lookup_id(db, key) do
+    case query(db, "SELECT id FROM jobs_v2 WHERE submission_key=?", [key]) do
+      {:ok, [[id]]} -> {:ok, id}
+      {:ok, []} -> {:error, :job_not_found}
+      error -> error
     end
   end
 
@@ -263,7 +271,7 @@ defmodule Snakepit.Jobs do
 
     transaction(store, fn db ->
       with {:ok, []} <- query(db, sql, [now(), id]),
-           do: row(db, id, "state", fn [state] -> {:ok, state} end)
+           do: row(db, id, "state", &cancelled_state/1)
     end)
   end
 
@@ -275,6 +283,8 @@ defmodule Snakepit.Jobs do
       query(db, "DELETE FROM jobs_v2 WHERE terminal_ms <= ?", [now() - 7 * 86_400_000])
     end)
   end
+
+  defp cancelled_state([state]), do: {:ok, state}
 
   defp read(store, id, columns, decode),
     do: connection(store, :readonly, &row(&1, id, columns, decode))

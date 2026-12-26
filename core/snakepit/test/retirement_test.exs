@@ -12,8 +12,8 @@ defmodule Snakepit.RetirementTest do
     Trace
   }
 
-  alias Snakepit.Worker.{Guest, Publication}
   alias Snakepit.Inbox
+  alias Snakepit.Worker.{Guest, Publication}
 
   defmodule DefinitionAdapter do
     def lower(definition, input, _),

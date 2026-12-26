@@ -98,32 +98,7 @@ defmodule Snakepit.Custody do
           value
 
         %{code: code, stage: stage, retry: retry} = value ->
-          details = %{
-            "native_code" => to_string(code),
-            "stage" => to_string(stage),
-            "retry" => to_string(retry)
-          }
-
-          details =
-            if is_binary(Map.get(value, :operation_id)),
-              do:
-                Map.put(details, "operation_id", Base.encode16(value.operation_id, case: :lower)),
-              else: details
-
-          details =
-            Enum.reduce(
-              [{"outcome", "native_outcome"}, {"reason", "native_reason"}],
-              details,
-              fn {key, name}, acc ->
-                field = if is_map(Map.get(value, :detail)), do: value.detail[key]
-
-                if is_binary(field) and byte_size(field) <= 256 and String.valid?(field),
-                  do: Map.put(acc, name, field),
-                  else: acc
-              end
-            )
-
-          Error.new(:custody_failed, "Physical custody operation failed", details)
+          native_error(value, code, stage, retry)
 
         code when is_atom(code) ->
           Error.new(code)
@@ -133,6 +108,34 @@ defmodule Snakepit.Custody do
       end
 
     %{reason: reason, effect: effect, pending: pending, identity: identity}
+  end
+
+  defp native_error(value, code, stage, retry) do
+    details = %{
+      "native_code" => to_string(code),
+      "stage" => to_string(stage),
+      "retry" => to_string(retry)
+    }
+
+    details =
+      if is_binary(Map.get(value, :operation_id)),
+        do: Map.put(details, "operation_id", Base.encode16(value.operation_id, case: :lower)),
+        else: details
+
+    details =
+      Enum.reduce(
+        [{"outcome", "native_outcome"}, {"reason", "native_reason"}],
+        details,
+        fn {key, name}, acc ->
+          field = if is_map(Map.get(value, :detail)), do: value.detail[key]
+
+          if is_binary(field) and byte_size(field) <= 256 and String.valid?(field),
+            do: Map.put(acc, name, field),
+            else: acc
+        end
+      )
+
+    Error.new(:custody_failed, "Physical custody operation failed", details)
   end
 
   @doc false

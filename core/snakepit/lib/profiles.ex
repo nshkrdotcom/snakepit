@@ -1,7 +1,7 @@
 defmodule Snakepit.Direct.Profiles do
   @moduledoc "Host presets. An extension supplies its own declarations as values."
   alias Snakepit.Core.{Deployment, Error}
-  alias Snakepit.Core.Deployment.{Transport, Custody}
+  alias Snakepit.Core.Deployment.{Custody, Transport}
 
   def plan(opts, id) do
     with {:ok, wire} <- transport(Keyword.get(opts, :transport, :stdio)),

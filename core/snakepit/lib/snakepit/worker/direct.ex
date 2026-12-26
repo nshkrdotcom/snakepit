@@ -26,10 +26,12 @@ defmodule Snakepit.Worker.Direct do
 
   @impl true
   def invoke(target, request, opts) do
-    with {:ok, pid, requirements} <- route(target, request.requirements, opts) do
-      Endpoint.invoke(pid, %{request | requirements: requirements}, opts)
-    else
-      {:error, error} -> Outcome.rejected(request, error)
+    case route(target, request.requirements, opts) do
+      {:ok, pid, requirements} ->
+        Endpoint.invoke(pid, %{request | requirements: requirements}, opts)
+
+      {:error, error} ->
+        Outcome.rejected(request, error)
     end
   end
 

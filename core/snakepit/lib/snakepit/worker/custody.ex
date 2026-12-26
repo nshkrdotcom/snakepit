@@ -21,8 +21,8 @@ defmodule Snakepit.Worker.Custody do
       when map_size(policy) == 3 and life in [:vm_bound, :independent] and
              scope in [:root, :tree] and actual in [:root, :tree] and
              recovery in [:none, :reclaim, :reattach] and is_list(actions) do
-    if (scope == actual or actual == :tree) and recovery in actions and
-         (recovery != :reattach or life == :independent),
+    if actual in [scope, :tree] and recovery in actions and
+         {recovery, life} != {:reattach, :vm_bound},
        do: :ok,
        else: {:error, Error.new(:custody_unsatisfied)}
   end

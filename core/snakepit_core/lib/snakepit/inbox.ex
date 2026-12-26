@@ -75,15 +75,7 @@ defmodule Snakepit.Inbox do
         Enum.any?(0..(count - 1), fn offset ->
           i = rem(first + offset, count)
 
-          with {wake, owner} = prior <- :ets.lookup_element(table, i, 2, nil),
-               true <- is_nil(owner) or not Process.alive?(owner),
-               row = {i, {wake, self()}, message},
-               1 <- :ets.select_replace(table, [{{i, prior, :_}, [], [{:const, row}]}]) do
-            send(wake, {:inbox, i, wake})
-            true
-          else
-            _ -> false
-          end
+          post_at(table, i, message)
         end)
 
       if accepted, do: :accepted, else: :busy
@@ -93,6 +85,18 @@ defmodule Snakepit.Inbox do
   end
 
   def try_post(_, _), do: :unavailable
+
+  defp post_at(table, i, message) do
+    with {wake, owner} = prior <- :ets.lookup_element(table, i, 2, nil),
+         true <- is_nil(owner) or not Process.alive?(owner),
+         row = {i, {wake, self()}, message},
+         1 <- :ets.select_replace(table, [{{i, prior, :_}, [], [{:const, row}]}]) do
+      send(wake, {:inbox, i, wake})
+      true
+    else
+      _ -> false
+    end
+  end
 
   def take({table, _}, i, wake) do
     with {^wake, owner} when is_pid(owner) <- :ets.lookup_element(table, i, 2, nil),

@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Requirements do
   @moduledoc "Host-local bounded, declarative suitability constraints; not remote authorization."
-  alias Snakepit.Core.{Error, Value}
+  alias Snakepit.Core.{Contract, Error, Value}
 
   defstruct isolation: nil,
             capabilities: %{},
@@ -85,16 +85,20 @@ defmodule Snakepit.Core.Requirements do
           {:cont, {:ok, Map.put(acc, k, v)}}
 
         {:ok, old} ->
-          case merge_exact(old, v) do
-            {:ok, combined} -> {:cont, {:ok, Map.put(acc, k, combined)}}
-            error -> {:halt, error}
-          end
+          merge_field(acc, k, old, v)
       end
     end)
   end
 
   defp merge_exact(v, v), do: {:ok, v}
   defp merge_exact(_, _), do: {:error, Error.new(:requirements_conflict)}
+
+  defp merge_field(acc, k, old, v) do
+    case merge_exact(old, v) do
+      {:ok, combined} -> {:cont, {:ok, Map.put(acc, k, combined)}}
+      error -> {:halt, error}
+    end
+  end
 
   @doc "Advisory suitability only. Final admission additionally checks the contract and host policy."
   def satisfied?(nil, _), do: :ok
@@ -131,7 +135,7 @@ defmodule Snakepit.Core.Requirements do
             Enum.sort(Enum.map(@fence_keys, &Atom.to_string/1))
           ] and
           Enum.all?(f, fn {k, v} ->
-            (k == "session_id" and is_nil(v)) or Snakepit.Core.Contract.id?(v)
+            (k == "session_id" and is_nil(v)) or Contract.id?(v)
           end)
       end)
   end

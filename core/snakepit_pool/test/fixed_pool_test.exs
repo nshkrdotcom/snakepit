@@ -1,8 +1,8 @@
 defmodule Snakepit.FixedPoolTest do
   use ExUnit.Case, async: true
+  alias Snakepit.Core.{Eligibility, Operation, OperationRef, Outcome, Request, Target, Trace}
   alias Snakepit.{Inbox, Pool}
   alias Snakepit.Pool.TestSignals
-  alias Snakepit.Core.{Eligibility, Operation, OperationRef, Outcome, Request, Target, Trace}
 
   defmodule Executor do
     @behaviour Snakepit.Core.Executor
@@ -18,7 +18,7 @@ defmodule Snakepit.FixedPoolTest do
       after
         max(0, deadline - System.monotonic_time(:millisecond)) ->
           :erlang.unalias(token)
-          Snakepit.Core.Outcome.unknown(request, :deadline)
+          Outcome.unknown(request, :deadline)
       end
     end
   end
@@ -69,7 +69,7 @@ defmodule Snakepit.FixedPoolTest do
       if state.hold do
         {:noreply, state}
       else
-        send(token, {token, Snakepit.Core.Outcome.completed(request, request.operation.payload)})
+        send(token, {token, Outcome.completed(request, request.operation.payload)})
         send(pool, {:disposition, ticket, self(), :resolved})
         Snakepit.Inbox.release(elem(state.inbox, 0), 0)
         {:noreply, %{state | reservation: nil}}

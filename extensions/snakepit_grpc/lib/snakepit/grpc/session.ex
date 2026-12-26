@@ -8,7 +8,7 @@ defmodule Snakepit.GRPC.Session do
   """
   use GenServer
   alias Snakepit.Channel.Endpoint.Stub
-  alias Snakepit.Core.Error
+  alias Snakepit.Core.{Contract, Error}
   alias Snakepit.GRPC.{Codec, Config}
 
   def start(owner, options, launch_secret \\ nil) do
@@ -50,25 +50,7 @@ defmodule Snakepit.GRPC.Session do
         if launch_secret, do: Map.put(body, "launch_challenge", body["client_id"]), else: body
 
       result =
-        with {:ok, frame} <- Codec.frame(body, config.max_frame_bytes),
-             {:ok, reply, started} <-
-               hello_ready(
-                 fn timeout -> rpc(:hello, channel, frame, metadata, timeout) end,
-                 now(),
-                 connect_deadline
-               ),
-             {:ok, decoded} <- Codec.unframe(reply, config.max_frame_bytes),
-             :ok <- verify_launch(decoded, body, launch_secret),
-             {:ok, hello, session_id} <-
-               Codec.hello(
-                 Map.delete(decoded, "launch_proof"),
-                 config.worker_id,
-                 config.session_ttl_ms,
-                 config.max_frame_bytes
-               ),
-             true <- now() < started + config.session_ttl_ms do
-          {:ok, hello, session_id, started}
-        end
+        handshake(body, config, channel, metadata, launch_secret, connect_deadline)
 
       case result do
         {:ok, hello, session_id, started} ->
@@ -115,7 +97,28 @@ defmodule Snakepit.GRPC.Session do
       end
     else
       {:error, %Error{} = error} -> {:stop, error}
-      _ -> {:stop, Error.new(:connect_failed, "Could not establish the configured channel")}
+    end
+  end
+
+  defp handshake(body, config, channel, metadata, launch_secret, connect_deadline) do
+    with {:ok, frame} <- Codec.frame(body, config.max_frame_bytes),
+         {:ok, reply, started} <-
+           hello_ready(
+             fn timeout -> rpc(:hello, channel, frame, metadata, timeout) end,
+             now(),
+             connect_deadline
+           ),
+         {:ok, decoded} <- Codec.unframe(reply, config.max_frame_bytes),
+         :ok <- verify_launch(decoded, body, launch_secret),
+         {:ok, hello, session_id} <-
+           Codec.hello(
+             Map.delete(decoded, "launch_proof"),
+             config.worker_id,
+             config.session_ttl_ms,
+             config.max_frame_bytes
+           ),
+         true <- now() < started + config.session_ttl_ms do
+      {:ok, hello, session_id, started}
     end
   end
 
@@ -254,7 +257,7 @@ defmodule Snakepit.GRPC.Session do
     ]
 
     # Length-prefix each field to make the authenticated identity tuple unambiguous.
-    if Enum.all?(fields, &Snakepit.Core.Contract.id?/1) do
+    if Enum.all?(fields, &Contract.id?/1) do
       data = Enum.map(fields, fn field -> [<<byte_size(field)::32>>, field] end)
       expected = :crypto.mac(:hmac, :sha256, secret, data) |> Base.encode16(case: :lower)
       supplied = body["launch_proof"]
@@ -272,7 +275,10 @@ defmodule Snakepit.GRPC.Session do
     if remaining > 0 do
       attempt = %{config | connect_timeout_ms: min(remaining, 1000)}
 
-      case safe(fn -> GRPC.Stub.connect(attempt.endpoint, Config.connect_options(attempt)) end) do
+      result =
+        safe(fn -> GRPC.Stub.connect(attempt.endpoint, Config.connect_options(attempt)) end)
+
+      case result do
         {:ok, channel} ->
           {:ok, channel}
 
@@ -343,23 +349,27 @@ defmodule Snakepit.GRPC.Session do
 
     if next.channel do
       spawn(fn ->
-        if not next.lost do
-          with {:ok, frame} <- Codec.frame(next.fence, next.config.max_frame_bytes) do
-            rpc(
-              :close,
-              next.channel,
-              frame,
-              next.metadata,
-              min(1000, div(next.config.session_ttl_ms, 3))
-            )
-          end
-        end
+        close_lease(next)
 
         disconnect_channel(next.channel)
       end)
     end
 
     %{next | lost: true, channel: nil, metadata: %{}}
+  end
+
+  defp close_lease(next) do
+    if not next.lost do
+      with {:ok, frame} <- Codec.frame(next.fence, next.config.max_frame_bytes) do
+        rpc(
+          :close,
+          next.channel,
+          frame,
+          next.metadata,
+          min(1000, div(next.config.session_ttl_ms, 3))
+        )
+      end
+    end
   end
 
   defp disconnect_channel(nil), do: :ok
