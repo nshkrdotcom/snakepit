@@ -14,16 +14,20 @@ expected = [
 optional = %{snakepit_runtime: [:snakepit_pool]}
 
 root = Path.expand("..", __DIR__)
-paths = Path.wildcard(Path.join(root, "{core,apps,extensions,tools}/*/mix.exs"))
+
+paths =
+  Mix.Project.in_project(:snakepit_workspace, root, fn _ ->
+    Mix.Project.config()[:blitz_workspace][:projects]
+  end)
 
 true =
-  Enum.sort(Enum.map(paths, &Path.basename(Path.dirname(&1)))) ==
+  Enum.sort(Enum.map(paths, &Path.basename/1)) ==
     Enum.sort(Enum.map(Keyword.keys(expected), &Atom.to_string/1))
 
 for {app, required} <- expected do
-  [path] = Enum.filter(paths, &(Path.basename(Path.dirname(&1)) == Atom.to_string(app)))
+  [path] = Enum.filter(paths, &(Path.basename(&1) == Atom.to_string(app)))
 
-  Mix.Project.in_project(app, Path.dirname(path), fn _ ->
+  Mix.Project.in_project(app, Path.join(root, path), fn _ ->
     config = Mix.Project.config()
     ^app = config[:app]
     deps = config[:deps]

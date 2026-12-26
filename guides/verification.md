@@ -6,6 +6,14 @@ The neutral consumer covers execution laws without a guest. The Sub adapter cons
 
 Run the [development examples](https://github.com/nshkrdotcom/snakebridge/tree/main/examples) on Linux and native Windows. Verify each combination separately. Linked clients stay on the original VM. Independent clients use private local storage or an authenticated native agent. Check Linux process-group or Windows Job evidence on the execution host. A controller restart can restore custody for cleanup only. Durable jobs and installed packages have separate gates.
 
+The root `mix test` and `mix ci` select only the projects listed explicitly in
+`mix.exs`. The dependency-boundary check uses the same project set. The Jobs
+store and attached gRPC client retain tests for their implemented contracts;
+principal-bound durable dispatch and live multiplexed execution are deferred.
+Neutral integration and native/foreign qualification remain separate commands.
+A new project is not included in ordinary QC until its implemented boundary
+is reviewed and added to the workspace.
+
 ## Focused native and codec gates
 
 The bounded two-caller/two-member lane model runs with the ordinary asynchronous

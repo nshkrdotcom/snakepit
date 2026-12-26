@@ -15,7 +15,16 @@ defmodule Snakepit.Workspace.MixProject do
       ],
       blitz_workspace: [
         root: __DIR__,
-        projects: ["core/*", "extensions/*"],
+        projects: [
+          "core/snakepit",
+          "core/snakepit_core",
+          "core/snakepit_pool",
+          "core/snakepit_runtime",
+          "extensions/snakepit_grpc",
+          "extensions/snakepit_jobs",
+          "extensions/snakepit_sub",
+          "extensions/snakepit_sub_ind"
+        ],
         tasks: [
           deps_get: [args: ["deps.get"], preflight?: false],
           test: [args: ["test", "--warnings-as-errors"], mix_env: "test"]
