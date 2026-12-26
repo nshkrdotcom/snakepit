@@ -6,7 +6,7 @@ import secrets
 import struct
 import sys
 import os
-from . import decode, encode, require, text, portable, error, FRAME
+from . import FrameLimit, decode, encode, require, text, portable, error, FRAME
 
 
 def check_id(value, length=32):
@@ -285,14 +285,30 @@ def _run(handler, source, sink, header, close):
                 resource_safety="unassessed",
                 result_validity="unchecked",
             )
-            frame = response(packet, dict(session, outcome=result))
+            try:
+                frame = response(packet, dict(session, outcome=result))
+            except FrameLimit:
+                # Only a completed, unscoped copy may settle without publication.
+                if request["scope"] is not None or staged[1] is not None:
+                    raise
+                portable(staged[0], handles=False)
+                result.update(value=dict(type="null"), error=dict(
+                    code="foreign_error", message="Result exceeds guest frame limit",
+                    details=dict(type="map", value=[["type", dict(type="string", value="FrameLimit")]])))
+                frame = response(packet, dict(session, outcome=result))
+                publish = False
+            else:
+                publish = True
             if lease:
                 lease.finish(sid, monotonic())
-            handler.commit(staged)
+            if publish:
+                handler.commit(staged)
         except BaseException:
             try:
                 handler.abort(staged)
             except BaseException:
                 pass
             raise
+        if not publish:
+            handler.abort(staged)
         send(sink, frame)

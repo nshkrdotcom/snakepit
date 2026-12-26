@@ -14,6 +14,10 @@ _HANDLE_FIELDS = frozenset(("authority_id", "authority_epoch", "domain_id", "dom
                             "scope_id", "scope_generation", "owner_id", "id", "kind"))
 
 
+class FrameLimit(ValueError):
+    """A well-formed value exceeds the physical envelope."""
+
+
 def require(condition):
     if not condition:
         raise ValueError("invalid guest frame")
@@ -56,14 +60,19 @@ def walk(value, convert, depth=0, budget=None):
     if budget is None:
         budget = [META]
     budget[0] -= 1
-    require(depth <= 64 and budget[0] >= 0)
+    if depth > 64 or budget[0] < 0:
+        raise FrameLimit("frame depth or size")
     if type(value) is list:
-        require(len(value) <= budget[0])
+        if len(value) > budget[0]:
+            raise FrameLimit("frame size")
         return [walk(v, convert, depth + 1, budget) for v in value]
     if type(value) is dict:
-        require(len(value) <= budget[0] and all(text(k) for k in value))
+        require(all(text(k) for k in value))
+        if len(value) > budget[0]:
+            raise FrameLimit("frame size")
         budget[0] -= sum(len(k.encode("utf-8")) for k in value)
-        require(budget[0] >= 0)
+        if budget[0] < 0:
+            raise FrameLimit("frame size")
         if value.get("type") == "bytes":
             require(set(value) == {"type", "value"})
             return {"type": "bytes", "value": convert(value["value"])}
@@ -77,7 +86,8 @@ def walk(value, convert, depth=0, budget=None):
         require(math.isfinite(value))
     else:
         require(value is None or type(value) is bool)
-    require(budget[0] >= 0)
+    if budget[0] < 0:
+        raise FrameLimit("frame size")
     return value
 
 
@@ -225,7 +235,8 @@ def encode(value):
     meta = json.dumps(walk(value, pack), ensure_ascii=False, separators=(",", ":"),
                       allow_nan=False).encode("utf-8")
     size = 4 + len(meta) + len(raw)
-    require(1 <= len(meta) <= META and 5 <= size <= FRAME)
+    if len(meta) > META or size > FRAME:
+        raise FrameLimit("frame size")
     return struct.pack(">II", size, len(meta)) + meta + raw
 
 
