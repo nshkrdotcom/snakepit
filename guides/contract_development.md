@@ -65,10 +65,11 @@ a 512 KiB blocking capture limit and ten seconds of finalized-output retention.
 The endpoint requests immediate forget after confirmed group cleanup.
 Retention expiry never proves an unconfirmed domain safe.
 
-## Optional store
+## Future store
 
-Declare snakepit_jobs explicitly to use Snakepit.Jobs. Its SQLite dependency
-is isolated from Full. From extensions/snakepit_jobs run
+`snakepit_jobs` is outside the active workspace. Its SQLite dependency is
+isolated from Full. For development of that standalone project only, run from
+`extensions/snakepit_jobs`
 `mix deps.get --check-locked` and `mix test --seed 41` to exercise the local
 store. Reusing a submission key returns its original job ID only when the
 release, budget and canonical copied operation are identical. Map construction

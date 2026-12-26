@@ -1,5 +1,8 @@
 # gRPC channel contract
 
+> Future extension: `extensions/snakepit_grpc` is not part of active workspace
+> QC. Its standalone tests do not qualify the live Sub/Bridge stack.
+
 The optional `snakepit_grpc` source application implements
 `Snakepit.Core.Binding` over real gRPC. It
 depends on Core and transport libraries, and contains no Python interpreter,

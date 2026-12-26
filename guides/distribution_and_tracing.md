@@ -25,7 +25,7 @@ A portable descriptor is not a promise that the referenced heap is transferable.
 Only a bounded remaining duration crosses a wire boundary. Each effect shell
 captures its own local monotonic start and deadline. Queueing, connection work
 and execution consume that budget. The forwarded budget never grows. A guest
-uses its own monotonic clock; a compatible gRPC service must additionally use the
+uses its own monotonic clock; a future compatible gRPC service must additionally use the
 smaller of its RPC and request budgets. Local handoffs may retain the original
 absolute deadline because they share the same clock domain.
 
@@ -40,7 +40,7 @@ alongside it. Scope controls and cleanup retain their own causal trace;
 independent cleanup work must state its cause rather than pretending to be a
 successful original call.
 
-The composition's trace constructor emits conventional random hexadecimal trace/span IDs. Core accepts bounded opaque identifiers, so a host may supply its existing tracing context. Parent span and bounded metadata remain explicit. Bridge opens a fresh root per top-level call or a child span under an explicit context. The dispatch path preserves that span. Core.Trace.correlation/1 projects the same IDs for logs and durable jobs. Jobs.status/2 returns the stored projection. An OpenTelemetry integration may create child spans with the same root trace and explicit parent relationships. It must not silently replace the trace at each hop.
+The composition's trace constructor emits conventional random hexadecimal trace/span IDs. Core accepts bounded opaque identifiers, so a host may supply its existing tracing context. Parent span and bounded metadata remain explicit. Bridge opens a fresh root per top-level call or a child span under an explicit context. The dispatch path preserves that span. Core.Trace.correlation/1 projects the same IDs for logs and durable jobs. The future Jobs extension returns the stored projection through Jobs.status/2. An OpenTelemetry integration may create child spans with the same root trace and explicit parent relationships. It must not silently replace the trace at each hop.
 
 | Identity | Purpose | Must not be used as |
 |---|---|---|

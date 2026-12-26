@@ -56,7 +56,7 @@ The [architecture](guides/architecture.md) separates capabilities so an applicat
 | Core and Worker | Define request and outcome contracts, enforce admission and own the live execution state. |
 | Direct and the Sub adapter | Bind a client to one endpoint and its selected process custody. |
 | Managed, Pool and Full | Compose lifecycle management, capacity, selection and host supervision. |
-| Transport extensions and Jobs | Provide separate boundaries for network execution and durable work. |
+| Future gRPC and Jobs extensions | Separate development projects, excluded from the active workspace. |
 
 The next goal is to extend the verified Direct behavior to pooled execution and remote execution authorities. Additional transports and durable jobs need separate evidence for authorization, overload, interruption and recovery. Remote native custody already works with the authority on the controller. Moving that authority is a separate design problem.
 

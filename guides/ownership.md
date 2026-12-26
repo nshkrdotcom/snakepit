@@ -14,7 +14,7 @@ flowchart TD
   O --> E["Owned endpoint"]
 ```
 
-Attached endpoints supervise binding tasks. The pool coordinator grants checkout to the original caller, who submits to the selected endpoint. A gRPC session process belongs to its endpoint and owns channel renewal. These effect processes are not mirrored by a process per immutable Core struct, Mix app, scope, or handle.
+Attached endpoints supervise binding tasks. The pool coordinator grants checkout to the original caller, who submits to the selected endpoint. In the future gRPC extension, a session process belongs to its endpoint and owns channel renewal. These effect processes are not mirrored by a process per immutable Core struct, Mix app, scope, or handle.
 
 Registry loss restarts the dependent children: their old local resolution and ownership authority is gone. An individual endpoint failure restarts only that endpoint or owned pair. A pool failure restarts its coordinator without restarting its endpoint members. This is ordinary OTP crash isolation around specific lost authority, not a whole-pool reset used to compensate for several inconsistent state stores.
 
@@ -33,7 +33,7 @@ A failed attached child remains unavailable. An established owned pair retains i
 | Guest execution gate and attempt | One endpoint | Unknown if its authority disappears without a matching result; new authority fences old resources. |
 | Scope → local owner monitor | Endpoint | Owner death initiates guest cleanup; passing a descriptor does not transfer ownership. |
 | Python object strong references/cursors | Guest semantic table | Exact scope ownership; transactional result publication; close/release or fenced guest loss. |
-| gRPC channel and session lease | Binding session | Authenticate/re-negotiate; no execution replay or implicit resource resume. |
+| Future gRPC channel and session lease | Binding session | Authenticate/re-negotiate; no execution replay or implicit resource resume. |
 | External containment identity and recovery record | Lifecycle provider/custodian | Durable intent before launch; reconcile original workload; replacement only after proof. |
 | Generated source generation | Explicit build output selected by host | Immutable directory plus verified manifest; unrelated to worker lifetime. |
 

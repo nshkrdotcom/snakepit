@@ -1,15 +1,15 @@
 Mix.start()
 
-expected = [
-  snakepit_core: [],
-  snakepit: [:snakepit_core],
-  snakepit_pool: [:snakepit_core],
-  snakepit_runtime: [:snakepit, :snakepit_core],
-  snakepit_grpc: [:snakepit_core, :snakepit],
-  snakepit_jobs: [:snakepit_core],
-  snakepit_sub: [:snakepit_core, :snakepit, :sub_core, :sub],
-  snakepit_sub_ind: [:snakepit_core, :snakepit, :sub_core, :sub_ind]
-]
+expected = %{
+  "core/snakepit_core" => {:snakepit_core, []},
+  "core/snakepit" => {:snakepit, [:snakepit_core]},
+  "core/snakepit_pool" => {:snakepit_pool, [:snakepit_core]},
+  "core/snakepit_runtime" => {:snakepit_runtime, [:snakepit, :snakepit_core]},
+  "extensions/snakepit_sub" => {:snakepit_sub, [:snakepit_core, :snakepit, :sub_core, :sub]},
+  "extensions/snakepit_sub_ind" =>
+    {:snakepit_sub_ind, [:snakepit_core, :snakepit, :sub_core, :sub_ind]},
+  "integration/contracts" => {:snakepit_contracts, [:snakepit, :snakepit_core]}
+}
 
 optional = %{snakepit_runtime: [:snakepit_pool]}
 
@@ -20,12 +20,10 @@ paths =
     Mix.Project.config()[:blitz_workspace][:projects]
   end)
 
-true =
-  Enum.sort(Enum.map(paths, &Path.basename/1)) ==
-    Enum.sort(Enum.map(Keyword.keys(expected), &Atom.to_string/1))
+true = Enum.sort(paths) == Enum.sort(Map.keys(expected))
 
-for {app, required} <- expected do
-  [path] = Enum.filter(paths, &(Path.basename(&1) == Atom.to_string(app)))
+for path <- paths do
+  {app, required} = Map.fetch!(expected, path)
 
   Mix.Project.in_project(app, Path.join(root, path), fn _ ->
     config = Mix.Project.config()
@@ -51,8 +49,7 @@ for {app, required} <- expected do
         elem(dep, 0) in Map.get(
           %{
             snakepit_runtime: [:telemetry, :ex_doc],
-            snakepit_jobs: [:exqlite],
-            snakepit_grpc: [:mint, :jason, :grpc, :protobuf]
+            snakepit_contracts: [:stream_data]
           },
           app,
           []

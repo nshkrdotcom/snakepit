@@ -12,8 +12,9 @@ These scripts do not install system runtimes or bypass restricted networks.
 scripts/check.sh
 ```
 
-The source check resolves workspace and component dependencies once, then runs
-`mix test --warnings-as-errors` in each component. Mix compiles in the test
+The source check resolves workspace and component dependencies once, checks
+formatting, then runs `mix test --warnings-as-errors` in each active project
+listed in the root `mix.exs`. Mix compiles in the test
 environment; a separate development compile is not needed. Documentation is
 built by the Runtime project using its own ExDoc dependency. To generate only
 the documentation, run `mix docs --warnings-as-errors` in

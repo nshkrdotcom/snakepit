@@ -16,7 +16,7 @@ Declare lifecycle stores, provider options, credentials and limits explicitly. E
 
 Host topology is immutable for each runtime instance. Explicit instance values replace
 owner defaults; collections replace rather than recursively merge. Runtime validates
-endpoint and built-in pool options before reconciliation and checks gRPC configuration before worker launch. A direct leaf uses its own validation.
+endpoint and built-in pool options before reconciliation. The future standalone gRPC client validates its own configuration. A direct leaf uses its own validation.
 
 | Owner | Inputs and defaults |
 |---|---|
@@ -24,7 +24,7 @@ endpoint and built-in pool options before reconciliation and checks gRPC configu
 | Runtime | Explicit `workers`, `pools`, `lifecycle_stores`; omitted lists are empty. `allow_shared_workers: false`; names and authority scoped per instance. |
 | Endpoint | Explicit `id`, `authority_id`, `binding`, `binding_options`; `ownership: :attached`; `max_scopes: 1024`; `max_budget_ms` = Core maximum; `start_timeout: 60000` ms. Optional labels, resource facts, profile, warmup, telemetry sink. |
 | Pool | Explicit worker targets/executor; `max_active` defaults to member count; `max_queue: 128` (0 disables waiting); default round-robin. |
-| gRPC | Explicit endpoint, worker and token file; TLS unless explicit insecure loopback. `connect_timeout_ms: 5000`, `session_ttl_ms: 30000` (300–300000), `max_frame_bytes: 8388608` (4096–8388608). Driver ceiling is a host dependency setting. |
+| Future gRPC client | Explicit endpoint, worker and token file; TLS unless explicit insecure loopback. `connect_timeout_ms: 5000`, `session_ttl_ms: 30000` (300–300000), `max_frame_bytes: 8388608` (4096–8388608). Driver ceiling is a host dependency setting. |
 
 No opt-in permits uncertain same-incarnation reuse. Planned owned retirement is
 requested through endpoint drain; lifecycle can reclaim after loss or retry

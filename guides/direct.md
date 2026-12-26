@@ -57,9 +57,10 @@ For process custody add the selected Sub adapter explicitly. A trusted backend i
 
 This borrows a backend. Stop releases no external resources. The backend checks all requirements before dispatch and returns a correlated outcome. Missing evidence must reject. A CLI deployment prepares a command spec once and acquires custody per attempt. Embedded Rust requires a separate opt-in adapter. Both deployment adapters are deferred. Neither creates a resident endpoint.
 
-## Persistent endpoints
+## Future attached gRPC endpoints
 
-For an explicitly attached gRPC endpoint add snakepit_grpc. The caller owns a DynamicSupervisor and each successful endpoint connection returns one pinned client.
+The standalone `snakepit_grpc` extension is outside active QC. Its client API
+for an explicitly attached compatible service is shown here for future work. The caller owns a DynamicSupervisor and each successful endpoint connection returns one pinned client.
 
     {:ok, host} = DynamicSupervisor.start_link(strategy: :one_for_one)
     {:ok, client} = Snakepit.Direct.connect(host,

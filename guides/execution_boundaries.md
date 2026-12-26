@@ -24,7 +24,7 @@ Core. Keep Sub, gRPC, VM inspection, time and process effects outside Core's
 semantic modules. The internal Inbox module is explicitly impure shared OTP
 infrastructure for bounded admission, owned in the same package without changing
 those semantic boundaries. The optional `Protocol` behaviour describes deterministic transitions
-for new drivers. The existing gRPC stack owns its framing. Admission, session
+for new drivers. The future gRPC extension owns its separate framing. Admission, session
 transport and OS cleanup remain separate.
 
 `ExecutionLane` and `TransferSpec` record future requirements only. One owner must observe task failure, coordinate native and BEAM concurrency budgets, reject unsafe reentry and release dependent resources before their parent. Do not wait on a lock while calling foreign code. Report bounded identifiers, status and reason codes by default. Keep payloads, credentials and handles out of diagnostics.

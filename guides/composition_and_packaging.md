@@ -10,8 +10,10 @@ A host can use the same approved serial guest pinned or scheduled. An invocation
 | snakepit_sub_ind | Local or authenticated Independent acquisition, durable intent and cleanup through sub_ind |
 | snakepit_pool | Optional scheduling over Core targets or pinned member descriptors |
 | snakepit_runtime | Optional named resolution, supervision and lifecycle inventory |
-| snakepit_grpc | Optional attached gRPC transport |
-| snakepit_jobs | Optional job persistence |
+
+The future projects `extensions/snakepit_grpc` (attached gRPC) and
+`extensions/snakepit_jobs` (job persistence) are separate Mix packages with
+standalone tests. Neither is selected by the active workspace.
 
 The host installs either provider or both. Supply the provider in the custody map. Only the Independent provider keeps intent records. Physical proof comes from the selected Sub product. Runtime can use Pool when explicitly included. A pinned guest starts no Snakepit Runtime authority registry, scheduler, gRPC or durable service manager. The selected custody application's baseline is separate: ordinary Sub starts its own registry and supervisors.
 

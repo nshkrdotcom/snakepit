@@ -7,4 +7,3 @@ elixir scripts/check_boundaries.exs
 mix deps.get
 mix ci
 (cd core/snakepit_runtime && mix docs --warnings-as-errors)
-mix format --check-formatted

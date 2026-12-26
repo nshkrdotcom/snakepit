@@ -1,5 +1,13 @@
 # Greenfield RFC 002
 
+## Active scope
+
+The root `mix.exs` (`blitz_workspace`) is authoritative: `projects` lists
+routine QC; its comments identify active qualification-only fixtures. Other
+child Mix projects are future work. Keep them out of active dependencies, shared
+tests, CI, formatting and analysis. Future projects may run their own tests.
+Promote a project only after its implemented integration is reviewed.
+
 Before work and on resumption, refresh the [whole-system working method](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/working-method.md). Trace affected ownership and failure paths. Simplify at the responsible layer, preserve guarantees and remove obsolete paths. Consolidate evidence in existing consumer scenarios and qualify coherent changes together.
 
 - Read guides/contract_development.md before changing the public surface. This stage is contract-first. Keep client examples, acceptance cases and the current architecture aligned.

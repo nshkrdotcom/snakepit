@@ -1,5 +1,8 @@
 # gRPC deployment and protocol ownership
 
+> Future extension: `extensions/snakepit_grpc` is not part of active workspace
+> QC. Its standalone tests do not qualify the live Sub/Bridge stack.
+
 The canonical wire schema and complete method/envelope specification live with
 [the channel contract](grpc_protocol.md). The optional `snakepit_grpc` application
 owns its `.proto` and client implementation. A consumer supplies a compatible
