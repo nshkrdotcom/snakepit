@@ -5,7 +5,7 @@ defmodule Snakepit.Sub.MixProject do
     [
       app: :snakepit_sub,
       version: "0.1.0",
-      elixir: ">= 1.20.0",
+      elixir: ">= 1.18.0",
       deps: [
         {:snakepit, path: "../../core/snakepit"},
         {:snakepit_core, path: "../../core/snakepit_core"},

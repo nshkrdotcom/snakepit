@@ -5,7 +5,7 @@ defmodule Snakepit.Contracts.MixProject do
     [
       app: :snakepit_contracts,
       version: "0.1.0",
-      elixir: "~> 1.20",
+      elixir: "~> 1.18",
       deps: [
         {:snakepit, path: "../../core/snakepit"},
         {:snakepit_core, path: "../../core/snakepit_core"},
