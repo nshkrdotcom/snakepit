@@ -86,6 +86,9 @@ defmodule FrameQualification do
     end
   end
 
+  def run(_),
+    do: raise(ArgumentError, "usage: elixir scripts/check_frames.exs SEED RUST_PROBE PYTHON")
+
   defp verify_probes(row, index, accepted, result, opts, rust_rows, python_rows) do
     for {lang, outcomes} <- [{"Rust", rust_rows}, {"Python", python_rows}] do
       reply = elem(outcomes, index)
@@ -96,9 +99,6 @@ defmodule FrameQualification do
          do: fail(row, lang <> " roundtrip")
     end
   end
-
-  def run(_),
-    do: raise(ArgumentError, "usage: elixir scripts/check_frames.exs SEED RUST_PROBE PYTHON")
 
   defp request(nil), do: nil
 
