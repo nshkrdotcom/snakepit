@@ -2,37 +2,23 @@ defmodule Snakepit.Core.Authority do
   @moduledoc "Pure resource checks before and after native lowering."
   alias Snakepit.Core.{Attempt, Catalog, Error, Handle, Outcome, Request, Settlement, Value}
 
-  def validate_handles(%Handle{} = handle, scope) do
-    if Handle.valid_for?(handle, scope), do: :ok, else: {:error, Error.new(:stale_handle)}
+  def validate_handles(value, scope) do
+    if invalid_handle?(value, scope), do: {:error, Error.new(:stale_handle)}, else: :ok
   end
 
-  def validate_handles(%Value.Extension{value: value}, scope), do: validate_handles(value, scope)
-  def validate_handles(%_{} = _value, _scope), do: :ok
-  def validate_handles(value, scope) when is_list(value), do: validate_children(value, scope)
+  # Without a scope every handle is invalid, including nested extension values.
+  def contains_handle?(value), do: invalid_handle?(value, nil)
 
-  def validate_handles(value, scope) when is_map(value),
-    do: validate_children(Map.values(value), scope)
+  defp invalid_handle?(%Handle{} = h, scope), do: not Handle.valid_for?(h, scope)
+  defp invalid_handle?(%Value.Extension{value: v}, scope), do: invalid_handle?(v, scope)
+  defp invalid_handle?(%_{}, _), do: false
+  defp invalid_handle?(v, scope) when is_list(v), do: Enum.any?(v, &invalid_handle?(&1, scope))
 
-  def validate_handles(_, _), do: :ok
+  defp invalid_handle?(v, scope) when is_map(v),
+    do: Enum.any?(v, fn {_, child} -> invalid_handle?(child, scope) end)
 
-  defp validate_children(children, scope) do
-    Enum.reduce_while(children, :ok, fn value, :ok ->
-      case validate_handles(value, scope) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
+  defp invalid_handle?(_, _), do: false
 
-  def contains_handle?(%Handle{}), do: true
-  def contains_handle?(%Value.Extension{value: value}), do: contains_handle?(value)
-  def contains_handle?(%_{}), do: false
-  def contains_handle?(value) when is_list(value), do: Enum.any?(value, &contains_handle?/1)
-
-  def contains_handle?(value) when is_map(value),
-    do: Enum.any?(Map.values(value), &contains_handle?/1)
-
-  def contains_handle?(_), do: false
   # The copied serial profile supports only a direct, single handle operand.
   def operand(%Handle{} = h, scope, handles) do
     with :ok <- validate_handles(h, scope), true <- Map.get(handles, h.id) == h do
@@ -49,11 +35,18 @@ defmodule Snakepit.Core.Authority do
   def prepare(catalog, request, inventory) do
     with :ok <- operand_for(Request.input(request.operation), request.scope, inventory),
          {:ok, prepared} <- Catalog.prepare(catalog, request),
-         :ok <- operand_for(prepared.operation.payload, request.scope, inventory),
+         :ok <- check_lowered(prepared, request.scope, inventory),
          :ok <- room(prepared.definition, inventory) do
       {:ok, prepared}
     end
   end
+
+  # Catalog returns the original direct operation unchanged. Only a lowering
+  # can introduce a second operand at this boundary.
+  defp check_lowered(%{definition: nil}, _, _), do: :ok
+
+  defp check_lowered(prepared, scope, inventory),
+    do: operand_for(prepared.operation.payload, scope, inventory)
 
   defp operand_for(value, scope, :attached), do: validate_handles(value, scope)
   defp operand_for(value, scope, inventory), do: operand(value, scope, inventory)

@@ -39,20 +39,17 @@ defmodule Snakepit.Core.Executor do
                       unsubscribe: 3
 
   @doc "Check structural support after validating the bounded request. The backend still owns admission."
-  def admit_shape(exports, %Request{scope: nil, operation: op}) do
-    cond do
-      match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op) ->
-        check(exports, :resources)
+  def admit_shape(exports, %Request{scope: scope, operation: op}) do
+    resources =
+      scope != nil or match?(%Snakepit.Core.Operation{namespace: "snakepit.resource"}, op)
 
-      Authority.contains_handle?(Request.input(op)) ->
-        {:error, Error.new(:scope_required)}
-
-      true ->
-        :ok
+    with :ok <- if(resources, do: check(exports, :resources), else: :ok) do
+      case Authority.validate_handles(Request.input(op), scope) do
+        {:error, _} when is_nil(scope) -> {:error, Error.new(:scope_required)}
+        result -> result
+      end
     end
   end
-
-  def admit_shape(exports, %Request{}), do: check(exports, :resources)
 
   def check(exports, group) do
     callbacks =
