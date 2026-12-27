@@ -62,6 +62,13 @@ defmodule Snakepit.Core.GuestMessage do
       "body" => body
     }
 
+  defp payload(%Snakepit.Core.Operation.Slots{values: slots}) do
+    :ok = Value.validate_slots(slots)
+    tagged("slots", for({key, item} <- Enum.sort(slots), do: [key, encode_value(item)]))
+  end
+
+  defp payload(value), do: value(value)
+
   def invocation(r, op, budget) do
     %{
       "request_id" => r.request_id,
@@ -81,7 +88,7 @@ defmodule Snakepit.Core.GuestMessage do
         "name" => op.name,
         "namespace" => op.namespace,
         "ref" => op.ref,
-        "payload" => value(op.payload)
+        "payload" => payload(op.payload)
       }
     }
   end

@@ -16,7 +16,7 @@ defmodule Snakepit.RetirementTest do
   alias Snakepit.Worker.{Guest, Publication}
 
   defmodule DefinitionAdapter do
-    def lower(definition, input, _),
+    def lower(definition, %{"value" => input}, _),
       do:
         {:ok,
          %Snakepit.Core.Operation{
@@ -244,7 +244,7 @@ defmodule Snakepit.RetirementTest do
       attempt_id: String.duplicate("4", 32),
       budget_ms: 1000,
       trace: %Trace{trace_id: String.duplicate("5", 32), span_id: String.duplicate("6", 16)},
-      operation: %Invocation{ref: ref, input: "copied"}
+      operation: %Invocation{ref: ref, input: %{"value" => "copied"}}
     }
 
     assert Inbox.post(
@@ -339,7 +339,7 @@ defmodule Snakepit.RetirementTest do
       attempt_id: String.duplicate("4", 32),
       budget_ms: 1000,
       trace: %Trace{trace_id: String.duplicate("5", 32), span_id: String.duplicate("6", 16)},
-      operation: %Invocation{ref: ref, input: "copied"}
+      operation: %Invocation{ref: ref, input: %{"value" => "copied"}}
     }
 
     monitor = Process.monitor(endpoint)
@@ -384,10 +384,10 @@ defmodule Snakepit.RetirementTest do
       operation =
         case kind do
           :copy ->
-            %Invocation{ref: ref, input: "copied"}
+            %Invocation{ref: ref, input: %{"value" => "copied"}}
 
           :invalid ->
-            %Invocation{ref: ref, input: nil}
+            %Invocation{ref: ref, input: %{"value" => nil}}
 
           :scope ->
             %Operation{namespace: "snakepit.resource", name: "open_scope", payload: "owner"}

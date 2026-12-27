@@ -53,7 +53,7 @@ defmodule Reference.OperationTest do
       budget_ms: 500,
       trace: %Trace{trace_id: "t", span_id: "s"},
       requirements: %Requirements{isolation: :external},
-      operation: %Snakepit.Core.Invocation{ref: ref, input: 42}
+      operation: %Snakepit.Core.Invocation{ref: ref, input: %{"value" => 42}}
     }
 
     facts = %Admission.Evidence{
@@ -134,7 +134,7 @@ defmodule Reference.OperationTest do
                grant
              )
 
-    changed = %{request | operation: %{request.operation | input: 43}}
+    changed = %{request | operation: %{request.operation | input: %{"value" => 43}}}
     assert {:error, _} = Admission.check(changed, authority, access, facts, grant)
   end
 

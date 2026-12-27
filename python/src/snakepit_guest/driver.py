@@ -6,7 +6,7 @@ import secrets
 import struct
 import sys
 import os
-from . import FrameLimit, decode, encode, require, text, portable, error, FRAME
+from . import FrameLimit, decode, encode, require, text, portable, arguments, error, FRAME
 
 
 def check_id(value, length=32):
@@ -69,7 +69,7 @@ def validate_request(request):
     require(size <= 4096)
     require(type(request["operation"]) is dict and
             set(request["operation"]) == {"name", "namespace", "ref", "payload"})
-    portable(request["operation"]["payload"])
+    arguments(request["operation"])
 
 
 def read_exact(source, size):

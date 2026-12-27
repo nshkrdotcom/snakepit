@@ -328,7 +328,7 @@ fn run(
                 if !valid_request(&req) {
                     return Err("invalid request");
                 }
-                snakepit_wire::value(&req["operation"]["payload"], true)?;
+                snakepit_wire::arguments(&req["operation"])?;
                 let budget = req["budget_ms"]
                     .as_u64()
                     .filter(|v| (1..=86400000).contains(v))

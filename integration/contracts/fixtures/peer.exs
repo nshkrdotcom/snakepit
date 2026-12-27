@@ -58,7 +58,7 @@ end
 
 defmodule Contract.IntegerEcho do
   @behaviour Snakepit.Core.Definition
-  def lower(d, input, false),
+  def lower(d, %{"value" => input}, false),
     do:
       {:ok,
        %Snakepit.Core.Operation{
@@ -133,7 +133,10 @@ defmodule Contract.Client do
         client = connect.([catalog: catalog, admission_policy: policy] ++ opts)
 
         fn req ->
-          client.(%{req | operation: %Invocation{ref: ref, input: req.operation.payload}})
+          client.(%{
+            req
+            | operation: %Invocation{ref: ref, input: %{"value" => req.operation.payload}}
+          })
         end
     end
   end

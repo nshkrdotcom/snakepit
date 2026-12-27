@@ -33,7 +33,7 @@ defmodule Snakepit.Core.Authority do
   end
 
   def prepare(catalog, request, inventory) do
-    with :ok <- operand_for(Request.input(request.operation), request.scope, inventory),
+    with :ok <- check_input(request.operation, request.scope, inventory),
          {:ok, prepared} <- Catalog.prepare(catalog, request),
          :ok <- check_lowered(prepared, request.scope, inventory),
          :ok <- room(prepared.definition, inventory) do
@@ -41,9 +41,30 @@ defmodule Snakepit.Core.Authority do
     end
   end
 
+  defp check_input(%Snakepit.Core.Invocation{input: slots}, scope, inventory) when is_map(slots),
+    do: check_slots(slots, scope, inventory)
+
+  defp check_input(op, scope, inventory), do: operand_for(Request.input(op), scope, inventory)
+
+  defp check_slots(slots, scope, inventory) do
+    Enum.reduce_while(slots, :ok, fn {_, value}, _ ->
+      case operand_for(value, scope, inventory) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
   # Catalog returns the original direct operation unchanged. Only a lowering
   # can introduce a second operand at this boundary.
   defp check_lowered(%{definition: nil}, _, _), do: :ok
+
+  defp check_lowered(
+         %{operation: %{payload: %Snakepit.Core.Operation.Slots{values: slots}}},
+         scope,
+         inventory
+       ),
+       do: check_slots(slots, scope, inventory)
 
   defp check_lowered(prepared, scope, inventory),
     do: operand_for(prepared.operation.payload, scope, inventory)

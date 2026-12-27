@@ -136,7 +136,7 @@ def typed(value, *, handles=True, depth=0):
         require(False)
 
 
-def _portable_budget(value, depth=0, state=None):
+def _portable_budget(value, depth=0, state=None, *, copied=False):
     # Same semantic budget as Core.Value: keys are nodes and byte payloads
     # count once. This is independent of JSON framing depth/metadata size.
     if state is None:
@@ -144,7 +144,12 @@ def _portable_budget(value, depth=0, state=None):
     kind = value["type"]
     child = value.get("value")
     extra = {"boolean": 1, "float": 8}.get(kind, 0)
-    if kind in ("string", "integer"):
+    if copied and kind == "integer":
+        require(len(child) <= 20 and -(2**63) <= int(child) < 2**63)
+        extra = 8
+    elif copied and kind in ("extension", "handle"):
+        raise ValueError("invalid copied root")
+    elif kind in ("string", "integer"):
         extra = len(child.encode("utf-8"))
     elif kind == "bytes":
         extra = len(child)
@@ -157,7 +162,7 @@ def _portable_budget(value, depth=0, state=None):
         _portable_budget(child, depth + 1, state)
     elif kind == "list":
         for item in child:
-            _portable_budget(item, depth + 1, state)
+            _portable_budget(item, depth + 1, state, copied=copied)
     elif kind == "handle":
         # Core represents an inert handle as its ordinary nine-field map.
         for key, item in child.items():
@@ -169,7 +174,30 @@ def _portable_budget(value, depth=0, state=None):
             state[0] += 1
             state[1] += len(key.encode("utf-8"))
             require(depth + 1 <= 32 and state[0] <= 10_000 and state[1] <= META)
-            _portable_budget(item, depth + 1, state)
+            _portable_budget(item, depth + 1, state, copied=copied)
+
+
+def arguments(operation):
+    payload = operation["payload"]
+    require(type(payload) is dict)
+    if payload.get("type") != "slots":
+        portable(payload)
+        return
+    require(operation["ref"] is not None and set(payload) == {"type", "value"})
+    pairs = payload["value"]
+    require(type(pairs) is list and len(pairs) <= 64)
+    last, borrowed, state = "", False, [0, 0]
+    for pair in pairs:
+        require(type(pair) is list and len(pair) == 2)
+        name, item = pair
+        require(type(name) is str and name > last and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", name))
+        last = name
+        typed(item)
+        if item["type"] == "handle":
+            require(not borrowed)
+            borrowed = True
+        else:
+            _portable_budget(item, state=state, copied=True)
 
 
 def portable(value, *, handles=True):

@@ -100,7 +100,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
 
   defp terminal_read(value) do
     ref = OperationRef.new("operation", "interface")
-    request = %{request() | operation: %Invocation{ref: ref, input: value}}
+    request = %{request() | operation: %Invocation{ref: ref, input: %{"value" => value}}}
     operation = %Operation{namespace: "example", name: "echo", ref: ref, payload: value}
 
     definition = %Definition{

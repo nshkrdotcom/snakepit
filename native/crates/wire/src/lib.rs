@@ -81,9 +81,51 @@ fn decimal(v: &Value) -> bool {
     })
 }
 /// Validate a semantic value at use. Root framing retains its separate depth64 grammar.
+pub fn arguments(op: &Value) -> Result<()> {
+    let v = &op["payload"];
+    if v["type"] != "slots" {
+        return value(v, true);
+    }
+    if op["ref"].is_null() || !fields(v, &["type", "value"]) {
+        return Err("slots");
+    }
+    let pairs = v["value"]
+        .as_array()
+        .filter(|a| a.len() <= 64)
+        .ok_or("slots")?;
+    let mut state = (0, 0);
+    let mut last = "";
+    let mut borrowed = false;
+    for pair in pairs {
+        let fields = pair.as_array().filter(|a| a.len() == 2).ok_or("slot")?;
+        let name = fields[0].as_str().ok_or("slot name")?;
+        if name <= last
+            || name.len() > 64
+            || !name
+                .bytes()
+                .enumerate()
+                .all(|(i, c)| c.is_ascii_alphabetic() || c == b'_' || (i > 0 && c.is_ascii_digit()))
+        {
+            return Err("slot name");
+        }
+        last = name;
+        let item = &fields[1];
+        typed(item, true, 0)?;
+        if item["type"] == "handle" {
+            if borrowed {
+                return Err("borrow");
+            }
+            borrowed = true;
+        } else {
+            portable_budget(item, 0, &mut state, true)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn value(v: &Value, handles: bool) -> Result<()> {
     typed(v, handles, 0)?;
-    portable_budget(v, 0, &mut (0, 0))
+    portable_budget(v, 0, &mut (0, 0), false)
 }
 fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
     if depth > 64 {
@@ -187,12 +229,26 @@ fn charge(depth: usize, extra: usize, state: &mut (usize, usize)) -> Result<()> 
     }
     Ok(())
 }
-fn portable_budget(v: &Value, depth: usize, state: &mut (usize, usize)) -> Result<()> {
+fn portable_budget(
+    v: &Value,
+    depth: usize,
+    state: &mut (usize, usize),
+    copied: bool,
+) -> Result<()> {
     let kind = v["type"].as_str().ok_or("value type")?;
     let child = &v["value"];
     let extra = match kind {
         "boolean" => 1,
         "float" => 8,
+        "integer" if copied => {
+            child
+                .as_str()
+                .ok_or("integer")?
+                .parse::<i64>()
+                .map_err(|_| "integer range")?;
+            8
+        }
+        "extension" | "handle" if copied => return Err("invalid copied root"),
         "string" | "integer" => child.as_str().ok_or("string")?.len(),
         "bytes" => child["length"].as_u64().ok_or("length")? as usize,
         "extension" => {
@@ -203,10 +259,10 @@ fn portable_budget(v: &Value, depth: usize, state: &mut (usize, usize)) -> Resul
     };
     charge(depth, extra, state)?;
     match kind {
-        "extension" => portable_budget(child, depth + 1, state)?,
+        "extension" => portable_budget(child, depth + 1, state, copied)?,
         "list" => {
             for item in child.as_array().ok_or("list")? {
-                portable_budget(item, depth + 1, state)?;
+                portable_budget(item, depth + 1, state, copied)?;
             }
         }
         "handle" => {
@@ -223,7 +279,7 @@ fn portable_budget(v: &Value, depth: usize, state: &mut (usize, usize)) -> Resul
         "map" => {
             for pair in child.as_array().ok_or("map")? {
                 charge(depth + 1, pair[0].as_str().ok_or("key")?.len(), state)?;
-                portable_budget(&pair[1], depth + 1, state)?;
+                portable_budget(&pair[1], depth + 1, state, copied)?;
             }
         }
         _ => {}
@@ -239,7 +295,7 @@ fn error(v: &Value) -> Result<()> {
         return Err("error");
     }
     typed(&v["details"], false, 0)?;
-    portable_budget(&v["details"], 0, &mut (0, 0))
+    portable_budget(&v["details"], 0, &mut (0, 0), false)
 }
 fn root(v: &Value) -> Result<()> {
     if v.get("type").is_some() {

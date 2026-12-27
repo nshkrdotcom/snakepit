@@ -38,6 +38,37 @@ defmodule Snakepit.Core.Value do
     end
   end
 
+  @doc "Meter semantic roots together. Names and the single resource operand are control data."
+  def validate_slots(slots)
+      when is_map(slots) and not is_struct(slots) and map_size(slots) <= 64 do
+    limits = Map.put(bounds([]), :slots, true)
+
+    Enum.reduce_while(slots, {:ok, {0, 0}, false}, fn {key, value}, {:ok, state, borrow} ->
+      with true <-
+             is_binary(key) and byte_size(key) in 1..64 and
+               Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, key),
+           {:ok, next, taken} <- root(value, state, borrow, limits) do
+        {:cont, {:ok, next, taken}}
+      else
+        false -> {:halt, invalid("Invalid argument name")}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, _, _} -> :ok
+      error -> error
+    end
+  end
+
+  def validate_slots(_), do: invalid("Expected up to 64 named slots")
+
+  defp root(%Handle{} = h, state, false, _),
+    do: with(:ok <- Handle.validate(h), do: {:ok, state, true})
+
+  defp root(value, state, borrow, limits) do
+    with {:ok, next} <- walk(value, 0, state, limits), do: {:ok, next, borrow}
+  end
+
   def encode(value, opts \\ []) do
     with :ok <- validate(value, opts), do: {:ok, to_wire(value)}
   end
@@ -64,6 +95,15 @@ defmodule Snakepit.Core.Value do
 
   defp walk(value, depth, state, limits) when is_boolean(value),
     do: charge(depth, state, 1, limits)
+
+  defp walk(value, depth, state, %{slots: true} = limits) when is_integer(value) do
+    if value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
+      do: charge(depth, state, 8, limits),
+      else: invalid("Expected signed 64-bit integer")
+  end
+
+  defp walk(%Handle{}, _, _, %{slots: true}), do: invalid("Expected one top-level borrow")
+  defp walk(%Extension{}, _, _, %{slots: true}), do: invalid("Expected copied argument")
 
   defp walk(value, depth, state, limits) when is_integer(value) do
     # Bound the work before conversion; sign is part of the 4096 byte limit.

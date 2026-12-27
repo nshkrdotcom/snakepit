@@ -161,4 +161,23 @@ defmodule Snakepit.Core.ContractTest do
                | worker: %{worker_id: "worker", incarnation_id: "guest", pid: self()}
              })
   end
+
+  test "invocation names are control and roots share the full copy allowance" do
+    alias Snakepit.Core.Value
+    bytes = %Value.Bytes{data: :binary.copy("x", 1_048_576)}
+    assert :ok = Value.validate_slots(%{"data" => bytes})
+
+    assert :ok =
+             Value.validate_slots(%{
+               "data" => %{bytes | data: binary_part(bytes.data, 0, 1_048_568)},
+               "level" => 1
+             })
+
+    assert {:error, _} = Value.validate_slots(%{"data" => bytes, "level" => 1})
+    list = List.duplicate(nil, 9_999)
+    assert :ok = Value.validate_slots(%{"items" => list})
+    assert {:error, _} = Value.validate_slots(%{"items" => list, "more" => nil})
+    assert {:error, _} = Value.validate_slots(%{"x" => [9_223_372_036_854_775_808]})
+    assert {:error, _} = Value.validate_slots(%{"bad key" => 1})
+  end
 end

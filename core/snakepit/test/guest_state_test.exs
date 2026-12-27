@@ -30,7 +30,10 @@ defmodule Snakepit.Worker.Guest.StateTest do
       attempt_id: String.duplicate("2", 32),
       trace: %Trace{trace_id: String.duplicate("3", 32), span_id: String.duplicate("4", 16)},
       budget_ms: 1000,
-      operation: %Invocation{ref: OperationRef.new("operation", "interface"), input: nil}
+      operation: %Invocation{
+        ref: OperationRef.new("operation", "interface"),
+        input: %{"value" => nil}
+      }
     }
   end
 

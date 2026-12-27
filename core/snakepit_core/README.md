@@ -42,3 +42,7 @@ dependencies for the contract and bounded Inbox tests. Native custody, serial
 SDKs and generated consumers have their own gates in the
 [verification guide](../../guides/verification.md). Source contracts and tests
 do not establish that any unrun gate passed.
+
+### Named invocation inputs
+
+A generated Invocation carries up to 64 named slots. Missing keys are absent and present nil is a value. Names are ASCII identifiers up to 64 bytes. All copied roots start at depth zero and share 10,000 nodes, 1 MiB content and depth 32. Integers are signed 64-bit and cost eight bytes. A single top-level handle is checked against the original scope and inventory. Linked dispatch uses ordered name/value pairs under the slots tag. Ordinary copied maps remain data. The guest frame has an independent metadata limit.
