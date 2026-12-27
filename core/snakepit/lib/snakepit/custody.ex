@@ -235,6 +235,53 @@ defmodule Snakepit.Custody do
 
   defp cursor(_), do: :error
 
+  # Both providers correlate the same channel commands. Keep the original
+  # command for receipt validation, independently of the transport tag.
+  @doc false
+  def channel_command({:write, id, offset, bytes}),
+    do:
+      {{:write, bytes, [op_id: id, expected_offset: offset]},
+       {:write, id, offset, byte_size(bytes)}}
+
+  def channel_command({:start, _} = command), do: {command, :start}
+  def channel_command(command), do: {command, command}
+
+  @doc false
+  def complete(state, token, command, result) do
+    case result(command, result, state.facts || %{identity: state.identity}) do
+      {:ok, kind, value} ->
+        next =
+          case kind do
+            :monitor -> %{state | subscription: value.subscription}
+            :final -> %{state | final: value}
+            :status -> %{state | facts: value}
+            _ -> state
+          end
+
+        {next, [{:result, token, kind, value}]}
+
+      {:error, error} ->
+        {:error, error, effect(error)}
+
+      _ ->
+        {:error, :invalid_custody_reply, :possible}
+    end
+  end
+
+  @doc false
+  def lost(state, error),
+    do:
+      {state,
+       [
+         {:lost,
+          failure(
+            error,
+            :possible,
+            Enum.map(state.commands, fn {_, {t, _, _, _}} -> t end),
+            state.identity
+          )}
+       ]}
+
   @doc false
   def result(:monitor, {:ok, subscription}, facts) when is_reference(subscription),
     do: {:ok, :monitor, %{subscription: subscription, observation: facts}}

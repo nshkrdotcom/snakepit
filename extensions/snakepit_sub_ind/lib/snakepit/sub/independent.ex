@@ -123,28 +123,22 @@ defmodule Snakepit.Sub.Independent do
   def command(state, token, command, deadline, trace),
     do: submit(state, token, command, deadline, trace, command)
 
-  defp native({:write, id, offset, bytes}),
-    do: {:write, bytes, [op_id: id, expected_offset: offset]}
-
-  defp native(command), do: command
-  defp tag({:write, id, offset, bytes}), do: {:write, id, offset, byte_size(bytes)}
-  defp tag({:start, _}), do: :start
-  defp tag(command), do: command
-
   defp submit(%{channel: nil} = state, token, _, _, _, _),
     do: failed(state, token, :custody_unavailable, :not_applied)
 
   defp submit(state, token, command, deadline, trace, purpose) do
+    {native, tag} = Custody.channel_command(command)
+
     result =
       with {:ok, context} <- Custody.trace_context(trace),
-           do: Binding.submit(state.channel, native(command), deadline, context)
+           do: Binding.submit(state.channel, native, deadline, context)
 
     case result do
       {:ok, channel} ->
         next = %{
           state
           | channel: channel,
-            commands: Map.put(state.commands, tag(command), {token, command, purpose, deadline})
+            commands: Map.put(state.commands, tag, {token, command, purpose, deadline})
         }
 
         {next, [{:accepted, token}]}
@@ -153,7 +147,7 @@ defmodule Snakepit.Sub.Independent do
         failed(state, token, error, :not_applied)
 
       {:lost, _, channel} ->
-        lost(%{state | channel: channel}, :custody_lost)
+        Custody.lost(%{state | channel: channel}, :custody_lost)
     end
   end
 
@@ -165,7 +159,7 @@ defmodule Snakepit.Sub.Independent do
       when not is_nil(channel) do
     case Binding.receive_reply(channel, message) do
       {:ok, tag, result, next} -> completed(%{state | channel: next}, tag, result)
-      {:lost, _, next} -> lost(%{state | channel: next}, :custody_lost)
+      {:lost, _, next} -> Custody.lost(%{state | channel: next}, :custody_lost)
       :unmatched -> :unmatched
     end
   end
@@ -174,14 +168,14 @@ defmodule Snakepit.Sub.Independent do
       when sid == state.sid do
     case Custody.facts(snapshot, state.identity) do
       {:ok, facts} -> {%{state | facts: facts}, [{:observation, subscription, sequence, facts}]}
-      _ -> lost(state, :invalid_custody_observation)
+      _ -> Custody.lost(state, :invalid_custody_observation)
     end
   end
 
   def message(%{channel: channel} = state, {:DOWN, _, :process, _, _} = message)
       when not is_nil(channel) do
     case Binding.handle_down(channel, message) do
-      {:lost, _, next} -> lost(%{state | channel: next}, :custody_lost)
+      {:lost, _, next} -> Custody.lost(%{state | channel: next}, :custody_lost)
       :unmatched -> :unmatched
     end
   end
@@ -318,7 +312,7 @@ defmodule Snakepit.Sub.Independent do
   defp completed(state, tag, result) do
     case Map.pop(state.commands, tag) do
       {nil, _} ->
-        lost(state, :uncorrelated_custody_reply)
+        Custody.lost(state, :uncorrelated_custody_reply)
 
       {{token, command, purpose, deadline}, remaining} ->
         next = %{state | commands: remaining}
@@ -352,7 +346,7 @@ defmodule Snakepit.Sub.Independent do
         failed(%{state | facts: facts}, token, :startup_failed, :possible)
 
       _ ->
-        lost(state, :invalid_custody_observation)
+        Custody.lost(state, :invalid_custody_observation)
     end
   end
 
@@ -370,23 +364,9 @@ defmodule Snakepit.Sub.Independent do
   end
 
   defp completion(state, token, command, _, _, result) do
-    case Custody.result(command, result, state.facts || %{identity: state.identity}) do
-      {:ok, kind, value} ->
-        next =
-          case kind do
-            :monitor -> %{state | subscription: value.subscription}
-            :final -> %{state | final: value}
-            :status -> %{state | facts: value}
-            _ -> state
-          end
-
-        {next, [{:result, token, kind, value}]}
-
-      {:error, error} ->
-        failed(state, token, error, Custody.effect(error))
-
-      _ ->
-        failed(state, token, :invalid_custody_reply, :possible)
+    case Custody.complete(state, token, command, result) do
+      {:error, error, effect} -> failed(state, token, error, effect)
+      transition -> transition
     end
   end
 
@@ -406,19 +386,6 @@ defmodule Snakepit.Sub.Independent do
 
     {state, [{:failed, token, Custody.failure(error, effect, [token], state.identity)}]}
   end
-
-  defp lost(state, error),
-    do:
-      {state,
-       [
-         {:lost,
-          Custody.failure(
-            error,
-            :possible,
-            Enum.map(state.commands, fn {_, {t, _, _, _}} -> t end),
-            state.identity
-          )}
-       ]}
 
   @impl true
   def terminate(%{channel: channel}) when not is_nil(channel) do
