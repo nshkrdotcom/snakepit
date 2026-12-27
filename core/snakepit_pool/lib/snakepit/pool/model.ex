@@ -13,11 +13,12 @@ defmodule Snakepit.Pool.RoundRobin do
 
   @impl true
   def select(workers, busy, hint, cursor) do
-    count = length(workers)
+    workers = List.to_tuple(workers)
+    count = tuple_size(workers)
 
     found =
       Enum.find(0..(count - 1), fn offset ->
-        worker = Enum.at(workers, rem(cursor + offset, count))
+        worker = elem(workers, rem(cursor + offset, count))
 
         not MapSet.member?(busy, Model.key(worker)) and
           (is_nil(hint) or Model.identity(worker) == hint)
@@ -29,7 +30,7 @@ defmodule Snakepit.Pool.RoundRobin do
 
       offset ->
         index = rem(cursor + offset, count)
-        {:ok, Enum.at(workers, index), rem(index + 1, count)}
+        {:ok, elem(workers, index), rem(index + 1, count)}
     end
   end
 end
@@ -158,11 +159,12 @@ defmodule Snakepit.Pool.Model do
   end
 
   defp reserve(state, id, affinity, requirements, excluded)
-       when map_size(state.active) < state.max_active do
-    # Only exhausted targets enter the policy exclusion set. The endpoint
-    # rechecks the negotiated lane and byte windows at dispatch.
-    busy = busy_members(state)
+       when map_size(state.active) < state.max_active,
+       do: reserve(state, id, affinity, requirements, excluded, busy_members(state))
 
+  defp reserve(_, _, _, _, _), do: :busy
+
+  defp reserve(state, id, affinity, requirements, excluded, busy) do
     candidates =
       candidates(state, excluded, affinity, requirements)
 
@@ -185,8 +187,6 @@ defmodule Snakepit.Pool.Model do
         :busy
     end
   end
-
-  defp reserve(_, _, _, _, _), do: :busy
 
   # Static host index maps catalog ID to the supported pairs. Structural events
   # carry a single pin. Stale or absent facts cannot authorize dispatch.
@@ -262,10 +262,7 @@ defmodule Snakepit.Pool.Model do
   def refresh(state), do: drain(state, [])
 
   def reselect(state, id, requirements, excluded) do
-    case reserve(%{state | active: Map.delete(state.active, id)}, id, nil, requirements, excluded) do
-      {:ok, next, target} -> {:ok, next, target}
-      :busy -> :busy
-    end
+    reserve(%{state | active: Map.delete(state.active, id)}, id, nil, requirements, excluded)
   end
 
   def remove(state, id) do
@@ -304,10 +301,17 @@ defmodule Snakepit.Pool.Model do
 
   # First admissible queued call: a busy scoped worker does not block unrelated idle members.
   # Relative order for a particular worker is preserved.
+  defp drain(state, dispatches)
+       when state.queue == [] or map_size(state.active) >= state.max_active,
+       do: {state, Enum.reverse(dispatches)}
+
   defp drain(state, dispatches) do
+    # Every queued candidate sees the same reservations until one is granted.
+    busy = busy_members(state)
+
     found =
       Enum.find_value(state.queue, fn {id, affinity, requirements, excluded} ->
-        case reserve(state, id, affinity, requirements, excluded) do
+        case reserve(state, id, affinity, requirements, excluded, busy) do
           {:ok, next, target} -> {id, next, target}
           :busy -> nil
         end
