@@ -1468,14 +1468,14 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp closed(s, result) do
     s = settle_waiters(s, :endpoint_lost)
-    s = if s.stop, do: emit(s, {:reply, s.stop, result}), else: s
     s = s |> cancel(s.startup_timer) |> cancel(if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
     s = if s.lease, do: s |> cancel(s.lease.expiry) |> cancel(s.lease.renew_timer), else: s
     s = if s.owner, do: unwatch(s, elem(s.owner, 1)), else: s
     # Only completed provider retirement discharges the Pool's physical debt.
     # Otherwise its member DOWN retains the exact granted ticket for recovery.
     disposition = if match?({:ok, _}, result), do: :retired, else: :unresolved
-    s = release_lane(s, disposition)
+    s = release_lane(s, disposition) |> emit(:shutdown)
+    s = if s.stop, do: emit(s, {:reply, s.stop, result}), else: s
 
     %{
       s
@@ -1488,7 +1488,6 @@ defmodule Snakepit.Worker.Guest.State do
         pending: %{},
         carrier: nil
     }
-    |> emit(:shutdown)
   end
 
   defp id?(value),

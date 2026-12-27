@@ -491,6 +491,25 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
            ]
   end
 
+  test "retirement closes admission before the stop caller receives confirmation" do
+    token = make_ref()
+    from = {self(), make_ref()}
+    final = %{cleanup: {:confirmed, :group}}
+
+    s = %{
+      base()
+      | phase: :closing,
+        stop: from,
+        final: final,
+        pending: %{token => %{command: {:retire, final}, accepted: true}}
+    }
+
+    {_, effects} = step(s, {:custody, {:retired, token, %{final: final}}})
+
+    assert [:shutdown, {:reply, ^from, {:ok, ^final}}] =
+             Enum.filter(effects, &(&1 == :shutdown or match?({:reply, ^from, _}, &1)))
+  end
+
   test "custody loss cannot masquerade as confirmed Pool retirement" do
     ticket = make_ref()
 

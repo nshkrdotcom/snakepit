@@ -533,6 +533,8 @@ defmodule Snakepit.Worker.Guest do
         shell
       )
 
+  defp effect(%{stopping: true} = shell, :release_lane), do: shell
+
   defp effect(shell, :release_lane),
     do:
       (
@@ -548,7 +550,12 @@ defmodule Snakepit.Worker.Guest do
     shell
   end
 
-  defp effect(shell, :shutdown), do: %{shell | stopping: true}
+  defp effect(shell, :shutdown) do
+    # A stale context can still post until the owner exits. Withdraw the
+    # admission cell before replying to stop, even if the drain yields.
+    :ets.delete(elem(shell.table, 0), 0)
+    %{shell | stopping: true}
+  end
 
   defp dispatch_blocked?(%{state: %{active: nil}}), do: false
 
