@@ -65,7 +65,7 @@ def validate_request(request):
                 or (kind == "boolean" and type(value) is bool)
                 or (kind == "integer" and type(value) is str and len(value) <= 20
                     and str(int(value)) == value and -(2**63) <= int(value) < 2**63))
-        size += len(key.encode()) + (1 if kind == "boolean" else len(value.encode()))
+        size += len(key.encode()) + (1 if kind == "boolean" else 8 if kind == "integer" else len(value.encode()))
     require(size <= 4096)
     require(type(request["operation"]) is dict and
             set(request["operation"]) == {"name", "namespace", "ref", "payload"})

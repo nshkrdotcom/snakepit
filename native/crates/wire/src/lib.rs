@@ -241,16 +241,16 @@ fn portable_budget(
     let extra = match kind {
         "boolean" => 1,
         "float" => 8,
-        "integer" if copied => {
-            child
-                .as_str()
-                .ok_or("integer")?
-                .parse::<i64>()
-                .map_err(|_| "integer range")?;
-            8
+        "integer" => {
+            let digits = child.as_str().ok_or("integer")?;
+            match digits.parse::<i64>() {
+                Ok(_) => 8,
+                Err(_) if copied => return Err("integer range"),
+                Err(_) => digits.len(),
+            }
         }
         "extension" | "handle" if copied => return Err("invalid copied root"),
-        "string" | "integer" => child.as_str().ok_or("string")?.len(),
+        "string" => child.as_str().ok_or("string")?.len(),
         "bytes" => child["length"].as_u64().ok_or("length")? as usize,
         "extension" => {
             v["namespace"].as_str().ok_or("namespace")?.len()
@@ -272,7 +272,8 @@ fn portable_budget(
                 let bytes = if let Some(text) = item.as_str() {
                     text.len()
                 } else {
-                    item.as_u64().ok_or("generation")?.to_string().len()
+                    item.as_u64().ok_or("generation")?;
+                    8
                 };
                 charge(depth + 1, bytes, state)?;
             }

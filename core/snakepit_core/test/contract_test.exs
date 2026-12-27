@@ -123,11 +123,11 @@ defmodule Snakepit.Core.ContractTest do
       ]
     }
 
-    # Map, key, extension, list and its two leaves; seven decoded bytes.
-    exact = [max_depth: 3, max_items: 6, max_bytes: 7]
+    # Map, key, extension, list and its two leaves; three name bytes, eight for -12 and one opaque byte.
+    exact = [max_depth: 3, max_items: 6, max_bytes: 12]
     assert {:ok, ^value} = Value.decode(wire)
 
-    for limits <- [exact, [max_depth: 4, max_items: 7, max_bytes: 8]] do
+    for limits <- [exact, [max_depth: 4, max_items: 7, max_bytes: 13]] do
       assert :ok = Value.validate(value, limits)
       assert {:ok, ^value} = Value.decode(wire, limits)
     end

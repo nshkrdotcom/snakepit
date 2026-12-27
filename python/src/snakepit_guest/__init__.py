@@ -141,12 +141,13 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
     kind = value["type"]
     child = value.get("value")
     extra = {"boolean": 1, "float": 8}.get(kind, 0)
-    if copied and kind == "integer":
-        require(len(child) <= 20 and -(2**63) <= int(child) < 2**63)
-        extra = 8
+    if kind == "integer":
+        signed = len(child) <= 20 and -(2**63) <= int(child) < 2**63
+        require(signed or not copied)
+        extra = 8 if signed else len(child)
     elif copied and kind in ("extension", "handle"):
         raise ValueError("invalid copied root")
-    elif kind in ("string", "integer"):
+    elif kind == "string":
         extra = len(child.encode("utf-8"))
     elif kind == "bytes":
         extra = len(child)
@@ -164,7 +165,7 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
         # Core represents an inert handle as its ordinary nine-field map.
         for key, item in child.items():
             state[0] += 2
-            state[1] += len(key.encode()) + len(str(item).encode())
+            state[1] += len(key.encode()) + (8 if type(item) is int else len(item.encode()))
             require(depth + 1 <= 32 and state[0] <= 10_000 and state[1] <= META)
     elif kind == "map":
         for key, item in child:

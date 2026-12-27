@@ -206,11 +206,26 @@ defmodule Snakepit.Core.Frame do
 
   defp payload_bytes(kind, child, value) do
     case kind do
-      "boolean" -> 1
-      "float" -> 8
-      kind when kind in ["string", "integer", "bytes"] -> byte_size(child)
-      "extension" -> byte_size(value["namespace"]) + byte_size(value["name"])
-      _ -> 0
+      "boolean" ->
+        1
+
+      "float" ->
+        8
+
+      "integer" ->
+        if byte_size(child) <= 20 and
+             String.to_integer(child) in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
+           do: 8,
+           else: byte_size(child)
+
+      kind when kind in ["string", "bytes"] ->
+        byte_size(child)
+
+      "extension" ->
+        byte_size(value["namespace"]) + byte_size(value["name"])
+
+      _ ->
+        0
     end
   end
 

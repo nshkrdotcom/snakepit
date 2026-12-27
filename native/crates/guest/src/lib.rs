@@ -49,7 +49,7 @@ fn labels(map: &Value) -> bool {
                     true
                 }),
                 Some("integer") => v.as_str().is_some_and(|s| {
-                    size += s.len();
+                    size += 8;
                     s.parse::<i64>().is_ok_and(|i| i.to_string() == s)
                 }),
                 _ => false,

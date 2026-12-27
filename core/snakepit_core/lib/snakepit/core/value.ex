@@ -96,11 +96,12 @@ defmodule Snakepit.Core.Value do
   defp walk(value, depth, state, limits) when is_boolean(value),
     do: charge(depth, state, 1, limits)
 
-  defp walk(value, depth, state, %{slots: true} = limits) when is_integer(value) do
-    if value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
-      do: charge(depth, state, 8, limits),
-      else: invalid("Expected signed 64-bit integer")
-  end
+  defp walk(value, depth, state, limits)
+       when is_integer(value) and value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
+       do: charge(depth, state, 8, limits)
+
+  defp walk(value, _, _, %{slots: true}) when is_integer(value),
+    do: invalid("Expected signed 64-bit integer")
 
   defp walk(%Handle{}, _, _, %{slots: true}), do: invalid("Expected one top-level borrow")
   defp walk(%Extension{}, _, _, %{slots: true}), do: invalid("Expected copied argument")
@@ -258,12 +259,10 @@ defmodule Snakepit.Core.Value do
 
   defp from_wire(%{"type" => "integer", "value" => value} = wire, depth, state, limits)
        when map_size(wire) == 2 and is_binary(value) do
-    with {:ok, _} <- charge(depth, state, byte_size(value), limits) do
-      if byte_size(value) <= 4096 and value != "-0" and
-           Regex.match?(~r/\A-?(0|[1-9][0-9]*)\z/, value),
-         do: decoded(String.to_integer(value), depth, state, limits),
-         else: invalid("Integer must be a canonical decimal string")
-    end
+    if byte_size(value) <= 4096 and value != "-0" and
+         Regex.match?(~r/\A-?(0|[1-9][0-9]*)\z/, value),
+       do: decoded(String.to_integer(value), depth, state, limits),
+       else: invalid("Integer must be a canonical decimal string")
   end
 
   defp from_wire(
