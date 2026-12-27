@@ -190,7 +190,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "Exact typed value grammar. Framing depth is 64; semantic use applies Core.Value depth 32, 10000 nodes and 1 MiB aggregate bytes. Runtime enforces valid UTF-8 and byte limits, distinct from schema character limits."
+      "description": "Exact typed value grammar. Typed depth is 32. Physical JSON depth is 112, 10000 nodes and 1 MiB aggregate bytes. Runtime enforces valid UTF-8 and byte limits, distinct from schema character limits."
     },
     "MapValue": {
       "type": "object",

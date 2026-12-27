@@ -32,8 +32,10 @@ class FrameLimits(unittest.TestCase):
                 decode(invalid)
 
     def test_metadata_bytes_and_utf8_message_are_bounded(self):
+        root = dict(type="string", value="\0" * META)
+        self.assertEqual(decode(encode(root)), root)
         with self.assertRaises(ValueError):
-            encode(dict(type="string", value="x" * META))
+            encode(dict(type="string", value="x" * (META + 1)))
         failure = dict(protocol=2, kind="reply", method="invoke", call_id="1" * 32,
                        status="unknown", error=dict(code="test", message="é" * 2049,
                                                     details=dict(type="map", value=[])))

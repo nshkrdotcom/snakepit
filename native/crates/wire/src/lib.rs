@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::fmt;
 pub const CAP: usize = 8388608;
 pub const META: usize = 1048576;
+const JSON_LIMIT: usize = 7 * META;
 pub type Result<T> = std::result::Result<T, &'static str>;
 struct Unique(Value);
 struct Strict;
@@ -80,7 +81,7 @@ fn decimal(v: &Value) -> bool {
         !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
     })
 }
-/// Validate a semantic value at use. Root framing retains its separate depth64 grammar.
+/// Validate a semantic value at use.
 pub fn arguments(op: &Value) -> Result<()> {
     let v = &op["payload"];
     if v["type"] != "slots" {
@@ -128,7 +129,7 @@ pub fn value(v: &Value, handles: bool) -> Result<()> {
     portable_budget(v, 0, &mut (0, 0), false)
 }
 fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
-    if depth > 64 {
+    if depth > 32 {
         return Err("depth");
     }
     let kind = v["type"].as_str().ok_or("value type")?;
@@ -339,7 +340,7 @@ fn root(v: &Value) -> Result<()> {
     }
 }
 fn check(v: &Value, pos: &mut usize, depth: usize, budget: &mut usize) -> Result<()> {
-    if depth > 64 || *budget == 0 {
+    if depth > 112 || *budget == 0 {
         return Err("depth or metadata budget");
     }
     *budget -= 1;
@@ -397,22 +398,9 @@ pub fn unary_bytes<'a>(v: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
     slices(v, raw)?;
     Ok(raw)
 }
-/// Recheck a failed reply without charging envelope overhead. Only a
-/// semantically valid, handle-free copy with an exact raw tail is replaceable.
-pub fn check_unpublished_copy(v: &Value, raw: &[u8]) -> Result<()> {
-    value(v, false)?;
-    let mut pos = 0;
-    let mut budget = usize::MAX;
-    check(v, &mut pos, 0, &mut budget)?;
-    if pos != raw.len() {
-        return Err("tail");
-    }
-    Ok(())
-}
-
 fn slices(v: &Value, raw: &[u8]) -> Result<()> {
     let mut pos = 0;
-    let mut budget = META;
+    let mut budget = 2 * META;
     check(v, &mut pos, 0, &mut budget)?;
     if pos != raw.len() {
         return Err("tail");
@@ -508,7 +496,7 @@ pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> {
     slices(v, raw)?;
     let meta = serde_json::to_vec(v).map_err(|_| "metadata")?;
     let size = 4 + meta.len() + raw.len();
-    if !(5..=CAP).contains(&size) || meta.is_empty() || meta.len() > META {
+    if !(5..=CAP).contains(&size) || meta.is_empty() || meta.len() > JSON_LIMIT {
         return Err("limit");
     }
     let mut b = Vec::with_capacity(size + 4);
@@ -524,7 +512,12 @@ pub fn decode<'a>(b: &'a [u8], linked: bool, request: Option<&Value>) -> Result<
     }
     let size = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
     let n = u32::from_be_bytes(b[4..8].try_into().unwrap()) as usize;
-    if !(5..=CAP).contains(&size) || size + 4 != b.len() || n == 0 || n > META || 8 + n > b.len() {
+    if !(5..=CAP).contains(&size)
+        || size + 4 != b.len()
+        || n == 0
+        || n > JSON_LIMIT
+        || 8 + n > b.len()
+    {
         return Err("length");
     }
     let metadata = numbers(&b[8..8 + n])?;

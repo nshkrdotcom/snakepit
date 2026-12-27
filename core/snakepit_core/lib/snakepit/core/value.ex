@@ -70,7 +70,7 @@ defmodule Snakepit.Core.Value do
   end
 
   def encode(value, opts \\ []) do
-    with :ok <- validate(value, opts), do: {:ok, to_wire(value)}
+    with :ok <- validate(value, opts), do: {:ok, to_wire(value, &Base.encode64/1)}
   end
 
   def decode(wire, opts \\ []) do
@@ -203,36 +203,42 @@ defmodule Snakepit.Core.Value do
     exponent != 2047
   end
 
-  defp to_wire(nil), do: %{"type" => "null"}
-  defp to_wire(value) when is_boolean(value), do: %{"type" => "boolean", "value" => value}
+  @doc "Project an already validated guest root with raw byte slices."
+  def guest_root(value), do: to_wire(value, &Function.identity/1)
 
-  defp to_wire(value) when is_integer(value),
+  @doc "Decode raw guest bytes without creating a Base64 tree."
+  def decode_guest(wire), do: decode(wire, raw_bytes: true)
+
+  defp to_wire(nil, _), do: %{"type" => "null"}
+  defp to_wire(value, _) when is_boolean(value), do: %{"type" => "boolean", "value" => value}
+
+  defp to_wire(value, _) when is_integer(value),
     do: %{"type" => "integer", "value" => Integer.to_string(value)}
 
-  defp to_wire(value) when is_float(value), do: %{"type" => "float", "value" => value}
-  defp to_wire(value) when is_binary(value), do: %{"type" => "string", "value" => value}
-  defp to_wire(%Bytes{data: data}), do: %{"type" => "bytes", "value" => Base.encode64(data)}
+  defp to_wire(value, _) when is_float(value), do: %{"type" => "float", "value" => value}
+  defp to_wire(value, _) when is_binary(value), do: %{"type" => "string", "value" => value}
+  defp to_wire(%Bytes{data: data}, bytes), do: %{"type" => "bytes", "value" => bytes.(data)}
 
-  defp to_wire(%Extension{} = value),
+  defp to_wire(%Extension{} = value, bytes),
     do: %{
       "type" => "extension",
       "namespace" => value.namespace,
       "name" => value.name,
-      "value" => to_wire(value.value)
+      "value" => to_wire(value.value, bytes)
     }
 
-  defp to_wire(%Handle{} = handle), do: %{"type" => "handle", "value" => Handle.to_map(handle)}
+  defp to_wire(%Handle{} = handle, _), do: %{"type" => "handle", "value" => Handle.to_map(handle)}
 
-  defp to_wire(value) when is_list(value),
-    do: %{"type" => "list", "value" => Enum.map(value, &to_wire/1)}
+  defp to_wire(value, bytes) when is_list(value),
+    do: %{"type" => "list", "value" => Enum.map(value, &to_wire(&1, bytes))}
 
-  defp to_wire(value) when is_map(value),
+  defp to_wire(value, bytes) when is_map(value),
     do: %{
       "type" => "map",
       "value" =>
         value
         |> Enum.sort_by(&elem(&1, 0))
-        |> Enum.map(fn {key, item} -> [key, to_wire(item)] end)
+        |> Enum.map(fn {key, item} -> [key, to_wire(item, bytes)] end)
     }
 
   defp from_wire(%{"type" => "null"} = wire, depth, state, limits) when map_size(wire) == 1,
@@ -259,6 +265,15 @@ defmodule Snakepit.Core.Value do
          else: invalid("Integer must be a canonical decimal string")
     end
   end
+
+  defp from_wire(
+         %{"type" => "bytes", "value" => data} = wire,
+         depth,
+         state,
+         %{raw_bytes: true} = limits
+       )
+       when map_size(wire) == 2 and is_binary(data),
+       do: decoded(%Bytes{data: data}, depth, state, limits)
 
   defp from_wire(%{"type" => "bytes", "value" => value} = wire, depth, state, limits)
        when map_size(wire) == 2 and is_binary(value) do

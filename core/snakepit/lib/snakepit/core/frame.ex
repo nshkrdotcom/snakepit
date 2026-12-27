@@ -2,17 +2,19 @@ defmodule Snakepit.Core.Frame do
   @moduledoc "Strict serial guest framing with bounded metadata and contiguous raw byte slices."
   @cap 8_388_608
   @meta 1_048_576
+  @json_limit 7 * @meta
+  @walk_limit 2 * @meta
   @methods ~w(hello invoke renew close cancel settlement)
   @handle ~w(authority_id authority_epoch domain_id domain_epoch scope_id scope_generation owner_id id kind)
 
   def encode(message) do
     true = root?(message)
     :ok = context(message, linked: true)
-    {value, {{size, parts}, _}} = walk(message, {{0, []}, @meta}, &pack/2, 0)
+    {value, {{size, parts}, _}} = walk(message, {{0, []}, @walk_limit}, &pack/2, 0)
     json = JSON.encode!(value)
     len = byte_size(json)
     total = 4 + len + size
-    true = len in 1..@meta and total in 5..@cap
+    true = len in 1..@json_limit and total in 5..@cap
     IO.iodata_to_binary([<<total::32, len::32>>, json, Enum.reverse(parts)])
   end
 
@@ -29,7 +31,7 @@ defmodule Snakepit.Core.Frame do
   end
 
   defp walk(value, {acc, budget}, fun, depth) do
-    true = depth <= 64 and budget > 0
+    true = depth <= 112 and budget > 0
     node(value, {acc, budget - 1}, fun, depth)
   end
 
@@ -78,7 +80,7 @@ defmodule Snakepit.Core.Frame do
   def decode(data, opts \\ []) do
     true = is_binary(data) and byte_size(data) in 9..(@cap + 4)
     <<size::32, n::32, json::binary-size(n), tail::binary>> = data
-    true = size == byte_size(data) - 4 and size in 5..@cap and n in 1..@meta
+    true = size == byte_size(data) - 4 and size in 5..@cap and n in 1..@json_limit
 
     {%{} = value, _, ""} =
       :json.decode(json, nil, %{
@@ -92,7 +94,7 @@ defmodule Snakepit.Core.Frame do
         object_finish: fn map, acc -> {map, acc} end
       })
 
-    {result, {{_, ""}, _}} = walk(value, {{0, tail}, @meta}, &unpack/2, 0)
+    {result, {{_, ""}, _}} = walk(value, {{0, tail}, @walk_limit}, &unpack/2, 0)
     true = root?(result)
     :ok = context(result, opts)
     {:ok, result}
@@ -122,7 +124,7 @@ defmodule Snakepit.Core.Frame do
     exponent != 2047
   end
 
-  defp typed?(_, _, depth) when depth > 64, do: false
+  defp typed?(_, _, depth) when depth > 32, do: false
   defp typed?(%{"type" => "null"} = value, _, _), do: fields?(value, ["type"])
 
   defp typed?(%{"type" => "extension"} = value, handles, depth) do

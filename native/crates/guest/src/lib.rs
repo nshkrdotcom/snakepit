@@ -351,24 +351,7 @@ fn run(
                     Err(HandlerError::Protocol(reason)) => return Err(reason),
                 };
                 body["outcome"] = json!({"request_id":req["request_id"],"attempt_id":req["attempt_id"],"trace":req["trace"],"status":"completed","error":error,"worker":null,"value":value,"result_validity":"unchecked","resource_safety":"unassessed"});
-                let mut frame = response(&p, body);
-                let data = match encode(&frame, &tail) {
-                    Ok(data) => data,
-                    Err("limit" | "metadata budget" | "depth or metadata budget")
-                        if req["scope"].is_null()
-                            && frame["body"]["outcome"]["error"].is_null() =>
-                    {
-                        let outcome = &mut frame["body"]["outcome"];
-                        snakepit_wire::check_unpublished_copy(&outcome["value"], &tail)?;
-                        handler.abort()?;
-                        let (null, _, error) =
-                            failure("foreign_error", "Result exceeds guest frame limit".into());
-                        outcome["value"] = null;
-                        outcome["error"] = error;
-                        encode(&frame, &[])?
-                    }
-                    Err(reason) => return Err(reason),
-                };
+                let data = encode(&response(&p, body), &tail)?;
                 if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
                     return Err("expired");
                 }

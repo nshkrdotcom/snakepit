@@ -7,15 +7,12 @@ import struct
 
 FRAME = 8_388_608
 META = 1_048_576
+JSON_LIMIT = 7 * META
 METHODS = frozenset(("hello", "invoke", "renew", "close", "cancel", "settlement"))
 _INTEGER = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 _HANDLE_FIELDS = frozenset(("authority_id", "authority_epoch", "domain_id", "domain_epoch",
                             "scope_id", "scope_generation", "owner_id", "id", "kind"))
-
-
-class FrameLimit(ValueError):
-    """A well-formed value exceeds the physical envelope."""
 
 
 def require(condition):
@@ -58,21 +55,21 @@ def _float(raw):
 def walk(value, convert, depth=0, budget=None):
     """Visit raw slices in UTF-8 key order; bound every metadata scalar."""
     if budget is None:
-        budget = [META]
+        budget = [2 * META]
     budget[0] -= 1
-    if depth > 64 or budget[0] < 0:
-        raise FrameLimit("frame depth or size")
+    if depth > 112 or budget[0] < 0:
+        raise ValueError("frame depth or size")
     if type(value) is list:
         if len(value) > budget[0]:
-            raise FrameLimit("frame size")
+            raise ValueError("frame size")
         return [walk(v, convert, depth + 1, budget) for v in value]
     if type(value) is dict:
         require(all(text(k) for k in value))
         if len(value) > budget[0]:
-            raise FrameLimit("frame size")
+            raise ValueError("frame size")
         budget[0] -= sum(len(k.encode("utf-8")) for k in value)
         if budget[0] < 0:
-            raise FrameLimit("frame size")
+            raise ValueError("frame size")
         if value.get("type") == "bytes":
             require(set(value) == {"type", "value"})
             return {"type": "bytes", "value": convert(value["value"])}
@@ -87,13 +84,13 @@ def walk(value, convert, depth=0, budget=None):
     else:
         require(value is None or type(value) is bool)
     if budget[0] < 0:
-        raise FrameLimit("frame size")
+        raise ValueError("frame size")
     return value
 
 
 def typed(value, *, handles=True, depth=0):
     """Validate the wire Value grammar, independently of profile capabilities."""
-    require(depth <= 64 and type(value) is dict and type(value.get("type")) is str)
+    require(depth <= 32 and type(value) is dict and type(value.get("type")) is str)
     kind = value["type"]
     if kind == "null":
         require(set(value) == {"type"})
@@ -263,15 +260,15 @@ def encode(value):
     meta = json.dumps(walk(value, pack), ensure_ascii=False, separators=(",", ":"),
                       allow_nan=False).encode("utf-8")
     size = 4 + len(meta) + len(raw)
-    if len(meta) > META or size > FRAME:
-        raise FrameLimit("frame size")
+    if len(meta) > JSON_LIMIT or size > FRAME:
+        raise ValueError("frame size")
     return struct.pack(">II", size, len(meta)) + meta + raw
 
 
 def decode(frame, *, linked=False, request=None):
     require(type(frame) is bytes and 9 <= len(frame) <= FRAME + 4)
     size, n = struct.unpack_from(">II", frame)
-    require(5 <= size <= FRAME and size == len(frame) - 4 and 1 <= n <= min(size - 4, META))
+    require(5 <= size <= FRAME and size == len(frame) - 4 and 1 <= n <= min(size - 4, JSON_LIMIT))
     pos = n + 8
 
     def unpack(d):

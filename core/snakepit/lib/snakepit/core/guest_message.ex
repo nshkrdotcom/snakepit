@@ -1,57 +1,21 @@
 defmodule Snakepit.Core.GuestMessage do
   @moduledoc "Linked serial guest message projections."
-  alias Snakepit.Core.{Authority, Error, Handle, Outcome, Scope, Value, Value.Bytes}
+  alias Snakepit.Core.{Authority, Error, Outcome, Scope, Value}
 
   def value(value) do
     :ok = Value.validate(value)
-    encode_value(value)
+    Value.guest_root(value)
   end
-
-  defp encode_value(%Handle{} = h),
-    do: tagged("handle", Handle.to_map(h))
-
-  defp encode_value(%Value.Extension{} = v),
-    do: %{
-      "type" => "extension",
-      "namespace" => v.namespace,
-      "name" => v.name,
-      "value" => encode_value(v.value)
-    }
-
-  defp encode_value(nil), do: %{"type" => "null"}
-  defp encode_value(%Bytes{data: b}), do: tagged("bytes", b)
-  defp encode_value(i) when is_integer(i), do: tagged("integer", Integer.to_string(i))
-  defp encode_value(f) when is_float(f), do: tagged("float", f)
-  defp encode_value(b) when is_boolean(b), do: tagged("boolean", b)
-  defp encode_value(s) when is_binary(s), do: tagged("string", s)
-  defp encode_value(l) when is_list(l), do: tagged("list", Enum.map(l, &encode_value/1))
-
-  defp encode_value(m) when is_map(m) and not is_struct(m),
-    do: tagged("map", for({k, v} <- Enum.sort(m), do: [k, encode_value(v)]))
-
-  defp tagged(t, v), do: %{"type" => t, "value" => v}
 
   @doc "Validate a guest value using the neutral semantic budgets."
   def unwrap(value) do
-    case Value.decode(portable(value, 0)) do
+    case Value.decode_guest(value) do
       {:ok, decoded} -> {:ok, decoded}
       _ -> :error
     end
   rescue
     _ in [ArgumentError, FunctionClauseError, MatchError, ErlangError] -> :error
   end
-
-  defp portable(_, depth) when depth > 64, do: raise(ArgumentError, "value depth")
-
-  defp portable(%{"type" => "bytes", "value" => bytes} = value, _)
-       when map_size(value) == 2 and is_binary(bytes),
-       do: %{value | "value" => Base.encode64(bytes)}
-
-  defp portable(value, depth) when is_map(value),
-    do: Map.new(value, fn {key, child} -> {key, portable(child, depth + 1)} end)
-
-  defp portable(value, depth) when is_list(value), do: Enum.map(value, &portable(&1, depth + 1))
-  defp portable(value, _), do: value
 
   def request(method, id, body),
     do: %{
@@ -64,7 +28,11 @@ defmodule Snakepit.Core.GuestMessage do
 
   defp payload(%Snakepit.Core.Operation.Slots{values: slots}) do
     :ok = Value.validate_slots(slots)
-    tagged("slots", for({key, item} <- Enum.sort(slots), do: [key, encode_value(item)]))
+
+    %{
+      "type" => "slots",
+      "value" => for({key, item} <- Enum.sort(slots), do: [key, Value.guest_root(item)])
+    }
   end
 
   defp payload(value), do: value(value)

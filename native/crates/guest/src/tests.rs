@@ -311,20 +311,6 @@ fn typed_errors_keep_messages_and_allow_the_next_request() {
             Err(HandlerError::InvalidResult("bad result".into())),
             "invalid_foreign_result",
         ),
-        (
-            Ok((
-                json!({"type":"string","value":"x".repeat(1_048_576)}),
-                vec![],
-            )),
-            "foreign_error",
-        ),
-        (
-            Ok((
-                json!({"type":"string","value":"\0".repeat(180_000)}),
-                vec![],
-            )),
-            "foreign_error",
-        ),
     ] {
         let log = Rc::new(RefCell::new(Log {
             results: [first].into(),

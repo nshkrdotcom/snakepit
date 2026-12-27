@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Serial guest channel envelopes",
-  "description": "The framing discriminator is the integer token 2. Total field 5..8388608; metadata 1..1048576; complete physical frame at most 8388612 bytes. All IDs and strings use valid UTF-8 and runtime byte bounds. Method schemas retain future cancel/settlement and failure data; serial execution may reject unsupported methods.",
+  "description": "The framing discriminator is the integer token 2. Total field 5..8388608; metadata 1..7340032, physical depth at most 112; complete physical frame at most 8388612 bytes. All IDs and strings use valid UTF-8 and runtime byte bounds. Method schemas retain future cancel/settlement and failure data; serial execution may reject unsupported methods.",
   "$defs": {
     "hello_Request": {
       "type": "object",
