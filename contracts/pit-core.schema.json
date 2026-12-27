@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Pit Core portable wire types",
-  "description": "Serialized neutral execution metadata projection. Raw byte sections and semantic laws in 03d and contracts README. Not a qualified implementation.",
+  "description": "Neutral metadata projections. Runtime enforces aggregate value budgets, ownership and contiguous byte sections.",
   "$defs": {
     "Value": {
       "oneOf": [
@@ -445,7 +445,17 @@
           "$ref": "#/$defs/OperationRef"
         },
         "input": {
-          "$ref": "#/$defs/Value"
+          "description": "Local invocation map projected with typed roots. Only the lowered operation goes to the guest.",
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          }
         }
       },
       "required": [
@@ -478,7 +488,14 @@
           ]
         },
         "payload": {
-          "$ref": "#/$defs/Value"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "$ref": "#/$defs/Slots"
+            }
+          ]
         }
       },
       "required": [
@@ -487,7 +504,21 @@
         "ref",
         "payload"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "ref": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/Value"
+          }
+        }
+      }
     },
     "Requirements": {
       "type": "object",
@@ -1108,6 +1139,39 @@
           }
         }
       ]
+    },
+    "Slots": {
+      "description": "Runtime requires strictly increasing names, aggregate copy limits and at most one top-level borrow. No nested handles or extensions in copies.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "slots"
+        },
+        "value": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+                "maxLength": 64
+              },
+              {
+                "$ref": "#/$defs/Value"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "additionalProperties": false
     }
   },
   "$ref": "#/$defs/Request"

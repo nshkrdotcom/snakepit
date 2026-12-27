@@ -76,3 +76,8 @@ release, budget and canonical copied operation are identical. Map construction
 order does not change that identity; distinct values such as positive and
 negative floating zero conflict. A conflict leaves the original record and
 correlation unchanged. These cases do not qualify durable guest execution.
+
+A reviewed invocation supplies a local map of up to 64 named arguments. Only
+its lowered operation reaches the guest. A slots payload requires an operation
+reference and strictly sorted unique name/value pairs. The SDK checks their
+aggregate budget and borrow policy. A direct value cannot contain slots.
