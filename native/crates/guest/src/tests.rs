@@ -302,12 +302,32 @@ fn write_failure_after_commit_does_not_abort_a_committed_result() {
 
 #[test]
 fn typed_errors_keep_messages_and_allow_the_next_request() {
-    for error in [
-        HandlerError::Foreign("expected foreign message".into()),
-        HandlerError::InvalidResult("bad result".into()),
+    for (first, expected) in [
+        (
+            Err(HandlerError::Foreign("expected foreign message".into())),
+            "foreign_error",
+        ),
+        (
+            Err(HandlerError::InvalidResult("bad result".into())),
+            "invalid_foreign_result",
+        ),
+        (
+            Ok((
+                json!({"type":"string","value":"x".repeat(1_048_576)}),
+                vec![],
+            )),
+            "foreign_error",
+        ),
+        (
+            Ok((
+                json!({"type":"string","value":"\0".repeat(180_000)}),
+                vec![],
+            )),
+            "foreign_error",
+        ),
     ] {
         let log = Rc::new(RefCell::new(Log {
-            results: [Err(error.clone())].into(),
+            results: [first].into(),
             ..Log::default()
         }));
         execute(
@@ -327,10 +347,6 @@ fn typed_errors_keep_messages_and_allow_the_next_request() {
             }
             offset += size + 4;
         }
-        let expected = match error {
-            HandlerError::Foreign(_) => "foreign_error",
-            _ => "invalid_foreign_result",
-        };
         assert_eq!(outcomes[0]["error"]["code"], expected);
         assert_eq!(outcomes[0]["status"], "completed");
         assert!(!outcomes[0]["error"]["message"].as_str().unwrap().is_empty());

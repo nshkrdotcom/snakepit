@@ -106,11 +106,13 @@ fn id() -> Result<String> {
     }
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
+fn response(packet: &Value, body: Value) -> Value {
+    let mut frame = json!({"protocol":2,"kind":"reply","method":packet["method"],"status":"ok","call_id":packet["call_id"]});
+    frame["body"] = body;
+    frame
+}
 fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
-    encode(
-        &json!({"protocol":2,"kind":"reply","method":packet["method"],"status":"ok","call_id":packet["call_id"],"body":body}),
-        raw,
-    )
+    encode(&response(packet, body), raw)
 }
 struct Owned<H: Handler> {
     handler: H,
@@ -349,18 +351,29 @@ fn run(
                     Err(HandlerError::Protocol(reason)) => return Err(reason),
                 };
                 body["outcome"] = json!({"request_id":req["request_id"],"attempt_id":req["attempt_id"],"trace":req["trace"],"status":"completed","error":error,"worker":null,"value":value,"result_validity":"unchecked","resource_safety":"unassessed"});
-                match reply(&p, body, &tail) {
-                    Ok(data) => {
-                        if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
-                            return Err("expired");
-                        }
-                        handler.commit()?;
-                        send(&data)?
+                let mut frame = response(&p, body);
+                let data = match encode(&frame, &tail) {
+                    Ok(data) => data,
+                    Err("limit" | "metadata budget" | "depth or metadata budget")
+                        if req["scope"].is_null()
+                            && frame["body"]["outcome"]["error"].is_null() =>
+                    {
+                        let outcome = &mut frame["body"]["outcome"];
+                        snakepit_wire::check_unpublished_copy(&outcome["value"], &tail)?;
+                        handler.abort()?;
+                        let (null, _, error) =
+                            failure("foreign_error", "Result exceeds guest frame limit".into());
+                        outcome["value"] = null;
+                        outcome["error"] = error;
+                        encode(&frame, &[])?
                     }
-                    Err(e) => {
-                        return Err(e);
-                    }
+                    Err(reason) => return Err(reason),
+                };
+                if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
+                    return Err("expired");
                 }
+                handler.commit()?;
+                send(&data)?;
             }
             _ => return Err("method"),
         }

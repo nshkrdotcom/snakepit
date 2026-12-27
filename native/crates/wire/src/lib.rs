@@ -397,6 +397,19 @@ pub fn unary_bytes<'a>(v: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
     slices(v, raw)?;
     Ok(raw)
 }
+/// Recheck a failed reply without charging envelope overhead. Only a
+/// semantically valid, handle-free copy with an exact raw tail is replaceable.
+pub fn check_unpublished_copy(v: &Value, raw: &[u8]) -> Result<()> {
+    value(v, false)?;
+    let mut pos = 0;
+    let mut budget = usize::MAX;
+    check(v, &mut pos, 0, &mut budget)?;
+    if pos != raw.len() {
+        return Err("tail");
+    }
+    Ok(())
+}
+
 fn slices(v: &Value, raw: &[u8]) -> Result<()> {
     let mut pos = 0;
     let mut budget = META;
