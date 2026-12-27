@@ -9,8 +9,8 @@ defmodule Snakepit.SubInd.MixProject do
       deps: [
         {:snakepit, path: "../../core/snakepit"},
         {:snakepit_core, path: "../../core/snakepit_core"},
-        {:sub_core, path: "../../../sub/core/sub_core"},
-        {:sub_ind, path: "../../../sub/apps/sub_ind"}
+        {:sub_core, path: "../../../sub_pinned/core/sub_core"},
+        {:sub_ind, path: "../../../sub_pinned/apps/sub_ind"}
       ]
     ]
   end

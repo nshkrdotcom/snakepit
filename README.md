@@ -23,7 +23,13 @@ mix deps.get --check-locked
 mix test --warnings-as-errors --seed 41
 ```
 
-For the full path, keep `snakepit`, `snakebridge` and `sub` as sibling checkouts. Follow the [example prerequisites](https://github.com/nshkrdotcom/snakebridge/tree/main/examples#prerequisites) for uv, Cargo and the native toolchain. From the Snakepit root on Linux or WSL, run
+For the full path, keep `snakepit`, `snakebridge` and `sub_pinned` as sibling checkouts. Create the isolated Sub source checkout once from the parent directory.
+
+```sh
+git clone --depth 1 --revision=26693f3508b508fc5a4ccce40e2c3c5db2421124 https://github.com/nshkrdotcom/sub.git sub_pinned
+```
+
+Follow the [example prerequisites](https://github.com/nshkrdotcom/snakebridge/tree/main/examples#prerequisites) for uv, Cargo and the native toolchain. From the Snakepit root on Linux or WSL, run
 
 ```sh
 ../snakebridge/examples/run_all.sh
