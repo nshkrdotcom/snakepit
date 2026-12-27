@@ -177,6 +177,37 @@ defmodule Snakepit.Managed.Intent do
 
   defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
 
+  # Sub validates the row against its original anchor. Compare that original
+  # with our intent before selecting any reconnect or retirement effect.
+  def recovery(
+        %{"anchor" => anchor, "ttl" => lease, "containment" => scope} = saved,
+        %{
+          "anchor" => anchor,
+          "lease_ms" => lease,
+          "record" => row,
+          "attachment_epoch" => epoch,
+          "attach_id" => claim
+        }
+      ) do
+    case row do
+      %{"locked" => true} when is_binary(epoch) and is_binary(claim) ->
+        {:reconnect, String.to_integer(epoch)}
+
+      %{"locked" => false, "phase" => "settled", "scope" => ^scope}
+      when is_nil(epoch) and is_nil(claim) ->
+        :settled
+
+      %{"locked" => false, "phase" => "never_started"}
+      when is_nil(epoch) and is_nil(claim) and not is_map_key(saved, "confirmed") ->
+        :never_started
+
+      _ ->
+        {:error, :unverified_intent}
+    end
+  end
+
+  def recovery(_, _), do: {:error, :unverified_intent}
+
   def discard_unstarted(path, expected) do
     case load(path) do
       {:ok, ^expected} when not is_map_key(expected, "confirmed") -> File.rm(path)

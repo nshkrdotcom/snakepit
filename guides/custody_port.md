@@ -1,8 +1,7 @@
 # Serial guest custody port
 
 `Snakepit.Custody` is the asynchronous effect boundary used by
-`Snakepit.Worker.Guest`. It is separate from `Snakepit.Worker.Custody`, the
-capability declarations used by attached and managed Endpoint compositions.
+`Snakepit.Worker.Guest`. Each adapter checks the requested scope against actual execution evidence.
 Sub does not depend on Snakepit. The linked adapter depends on Sub Direct;
 the Independent adapter depends on SubInd and its private intent store.
 
@@ -90,12 +89,16 @@ Retirement requires final cleanup for the requested containment. Independent
 retirement syncs matching local proof, forgets the local SubInd handle and
 registration, and only then removes the local intent. Forgetting that handle
 closes its local binding; the native terminal catalog record remains available
-until explicit native namespace retirement. Reclaim inspects the original
-namespace, generation,
-profile and session. An unlocked terminal record has no live anchor or attachment;
-it can prove `settled` or `never_started` only when all original fields match.
-Management reclaim reuses the persisted original operation identity before local
-retirement. Missing inventory alone never proves cleanup.
+until explicit native namespace retirement. Reclaim requires a matching portable anchor and lease from authorized
+inspection. Use matching Sub controller and agent builds at the [source pin](../README.md#start-here).
+Fence the previous controller before recovery. A locked live attachment
+requires takeover at the observed epoch and cleanup of the original session.
+
+An unlocked terminal record still carries its original identity. For
+`settled`, verify the acquired scope, sync confirmation and remove local intent.
+For `never_started`, only discard the exact unconfirmed intent. The result has
+`cleanup: :not_started` and no acquired scope. No terminal path requests
+operator reclaim. Missing or inconsistent evidence keeps the obligation open.
 
 A failed forget or local intent deletion retains evidence. The Pool receives a
 retired disposition only after provider retirement completes. On uncertain

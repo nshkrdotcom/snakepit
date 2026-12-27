@@ -5,8 +5,8 @@ defmodule Snakepit.Managed.IntentTest do
   alias SubCore.Contract.Error
   alias SubInd.Contract.{Handle, RecoveryAnchor}
 
-  setup %{tmp_dir: dir} do
-    on_exit(fn -> File.rm_rf!(dir) end)
+  setup context do
+    if dir = context[:tmp_dir], do: on_exit(fn -> File.rm_rf!(dir) end)
     :ok
   end
 
@@ -39,6 +39,48 @@ defmodule Snakepit.Managed.IntentTest do
       "deployment" => String.duplicate("b", 64),
       "release" => String.duplicate("c", 64)
     }
+  end
+
+  test "recovery requires the original binding and distinguishes no start from cleanup" do
+    saved = record()
+
+    terminal = %{
+      "anchor" => saved["anchor"],
+      "lease_ms" => saved["ttl"],
+      "attachment_epoch" => nil,
+      "attach_id" => nil,
+      "record" => %{"locked" => false, "phase" => "settled", "scope" => "group"}
+    }
+
+    live = %{
+      terminal
+      | "attachment_epoch" => "2",
+        "attach_id" => saved["claim"],
+        "record" => %{"locked" => true, "phase" => "sealed"}
+    }
+
+    wrong_scope = put_in(terminal, ["record", "scope"], "root")
+    negative = put_in(wrong_scope, ["record", "phase"], "never_started")
+    assert :settled = Intent.recovery(saved, terminal)
+    assert {:reconnect, 2} = Intent.recovery(saved, live)
+    assert :never_started = Intent.recovery(saved, negative)
+
+    assert {:error, :unverified_intent} =
+             Intent.recovery(Map.put(saved, "confirmed", "group"), negative)
+
+    assert {:error, :unverified_intent} = Intent.recovery(saved, wrong_scope)
+
+    for row <- [live, terminal, negative] do
+      for other <- [
+            Map.delete(row, "lease_ms"),
+            %{row | "lease_ms" => 3001},
+            %{row | "anchor" => nil},
+            put_in(row, ["anchor", "claim_ms"], 600),
+            put_in(row, ["record", "locked"], !row["record"]["locked"])
+          ] do
+        assert {:error, :unverified_intent} = Intent.recovery(saved, other)
+      end
+    end
   end
 
   @tag :tmp_dir

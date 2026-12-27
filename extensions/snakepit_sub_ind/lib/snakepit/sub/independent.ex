@@ -427,10 +427,28 @@ defmodule Snakepit.Sub.Independent do
          {:ok, a} <- Intent.anchor(r),
          true <- a.handle.namespace == c.namespace and a.handle.host == c.client.host,
          true <- Atom.to_string(c.containment) == r["containment"],
-         true <- RecoveryAnchor.matches?(a, Base.decode64!(r["raw"])),
          true <- a.profile_id == Map.get(c, :profile, "local-explicit"),
-         {:ok, observation} <- observation(c, a, r) do
-      reconcile(c, store, a, r, observation)
+         {:ok, observation} <- SubInd.inspect(c.client, c.namespace, a.handle.id) do
+      case Intent.recovery(r, observation) do
+        {:reconnect, epoch} ->
+          reconnect(c, store, a, epoch)
+
+        :settled ->
+          sid = r["anchor"]["session_id"]
+
+          with :ok <- store.confirm(c.record, sid, c.containment),
+               :ok <- store.retire(c.record, sid) do
+            {:ok, %{cleanup: {:confirmed, c.containment}, containment_actual: c.containment}}
+          end
+
+        :never_started ->
+          with :ok <- store.discard_unstarted(c.record, r) do
+            {:ok, %{cleanup: :not_started, containment_actual: nil}}
+          end
+
+        {:error, _} = error ->
+          error
+      end
     else
       {:error, _} = e -> e
       _ -> {:error, :unverified_intent}
@@ -439,51 +457,8 @@ defmodule Snakepit.Sub.Independent do
     _ -> {:error, :unverified_intent}
   end
 
-  defp observation(c, a, _), do: SubInd.inspect(c.client, c.namespace, a.handle.id)
-
-  defp reconcile(c, store, a, r, %{
-         "anchor" => nil,
-         "attachment_epoch" => nil,
-         "attach_id" => nil,
-         "record" => %{
-           "phase" => phase,
-           "locked" => false,
-           "session" => sid,
-           "incarnation" => generation,
-           "scope" => scope
-         }
-       })
-       when phase in ["never_started", "settled"] do
-    with true <- sid == hex(a.handle.id) and generation == hex(a.handle.incarnation),
-         true <- scope == Atom.to_string(c.containment),
-         :ok <- terminal_intent(store, c.record, sid, c.containment, phase, r),
-         {:ok, _} <-
-           SubInd.reclaim(c.client, c.namespace, a.handle.id, a.handle.incarnation,
-             operation_id: a.operation_id,
-             reason: "guest terminal cleanup"
-           ),
-         :ok <- retire_terminal(store, c.record, sid, phase, r) do
-      {:ok,
-       %{
-         cleanup:
-           if(phase == "never_started", do: :not_started, else: {:confirmed, c.containment}),
-         containment_actual: c.containment
-       }}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :unverified_intent}
-    end
-  end
-
-  defp reconcile(c, store, a, r, observation) do
-    anchor = r["anchor"]
-
-    with %{"attachment_epoch" => epoch, "anchor" => ^anchor} when is_binary(epoch) <- observation,
-         {:ok, h} <-
-           SubInd.reconnect(c.client, a,
-             attach_id: id(),
-             expected_epoch: String.to_integer(epoch)
-           ) do
+  defp reconnect(c, store, a, epoch) do
+    with {:ok, h} <- SubInd.reconnect(c.client, a, attach_id: id(), expected_epoch: epoch) do
       try do
         with {:ok, ref} <- SubInd.bind(h),
              {:ok, %{containment_actual: scope, freshness: :authoritative} = status}
@@ -502,24 +477,8 @@ defmodule Snakepit.Sub.Independent do
       after
         SubInd.disconnect(h)
       end
-    else
-      {:error, _} = e -> e
-      _ -> {:error, :unverified_intent}
     end
-  rescue
-    _ -> {:error, :unverified_intent}
   end
-
-  defp terminal_intent(_, _, _, _, "never_started", record) do
-    if Map.has_key?(record, "confirmed"), do: {:error, :unverified_intent}, else: :ok
-  end
-
-  defp terminal_intent(store, path, sid, scope, "settled", _), do: store.confirm(path, sid, scope)
-
-  defp retire_terminal(store, path, _, "never_started", record),
-    do: store.discard_unstarted(path, record)
-
-  defp retire_terminal(store, path, sid, "settled", _), do: store.retire(path, sid)
 
   defp command(ref, op) do
     with {:ok, ticket} <- SubInd.submit(ref, op, timeout: 10_000),
