@@ -15,7 +15,7 @@ Snakepit is the execution layer for calling external code from Elixir. It decide
 
 ## Start here
 
-The [contract consumer](guides/contract_development.md) exercises admission, settlement and ownership without starting a foreign guest. With Elixir 1.20.5 built for OTP 29, OTP 29.1.2 and Hex, run these commands from the Snakepit root.
+The [contract consumer](guides/contract_development.md) exercises admission, settlement and ownership without starting a foreign guest. With Elixir 1.18 or later and Hex, run these commands from the Snakepit root.
 
 ```sh
 cd integration/contracts

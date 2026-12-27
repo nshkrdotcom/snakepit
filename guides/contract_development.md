@@ -4,7 +4,7 @@ Before work and on resumption, refresh the [whole-system working method](https:/
 
 The [release contract](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/20261219/acceptance.md) defines the gate. The reference consumer in integration/contracts imports Worker and its neutral contracts. No guest language, external database, service manager, signing setup, global registry or Sub checkout is needed here. Bridge owns the live gate. Existing broad repository scripts are separate packaging and research tools.
 
-Use native Linux or Windows with OTP 29.1.2, Elixir 1.20.5 built for OTP 29 and Hex. Pins align with Sub. Use the normal Elixir installer and `mix local.hex` if Hex is absent. macOS is deferred. All commands below work from the repository root in a shell or PowerShell.
+Use native Linux or Windows with Elixir 1.18 or later and Hex. For Sub source builds, both the OTP runtime and the OTP version used to compile Elixir must be at least 28. The development pins align with Sub. Use the normal Elixir installer and `mix local.hex` if Hex is absent. macOS is deferred. All commands below work from the repository root in a shell or PowerShell.
 
     elixir --version
     cd integration/contracts
