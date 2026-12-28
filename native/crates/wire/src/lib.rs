@@ -94,9 +94,8 @@ pub fn arguments(op: &Value) -> Result<()> {
         .as_array()
         .filter(|a| a.len() <= 64)
         .ok_or("slots")?;
-    let mut state = (0, 0);
+    let mut state = (0usize, 0usize, 0usize);
     let mut last = "";
-    let mut borrowed = false;
     for pair in pairs {
         let fields = pair.as_array().filter(|a| a.len() == 2).ok_or("slot")?;
         let name = fields[0].as_str().ok_or("slot name")?;
@@ -113,10 +112,10 @@ pub fn arguments(op: &Value) -> Result<()> {
         let item = &fields[1];
         typed(item, true, 0)?;
         if item["type"] == "handle" {
-            if borrowed {
+            if state.2 >= 64 {
                 return Err("borrow");
             }
-            borrowed = true;
+            state.2 += 1;
         } else {
             portable_budget(item, 0, &mut state, true)?;
         }
@@ -126,7 +125,7 @@ pub fn arguments(op: &Value) -> Result<()> {
 
 pub fn value(v: &Value, handles: bool) -> Result<()> {
     typed(v, handles, 0)?;
-    portable_budget(v, 0, &mut (0, 0), false)
+    portable_budget(v, 0, &mut (0, 0, 0), false)
 }
 fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
     if depth > 32 {
@@ -222,7 +221,7 @@ fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
         Err("typed value")
     }
 }
-fn charge(depth: usize, extra: usize, state: &mut (usize, usize)) -> Result<()> {
+fn charge(depth: usize, extra: usize, state: &mut (usize, usize, usize)) -> Result<()> {
     state.0 += 1;
     state.1 = state.1.checked_add(extra).ok_or("error bytes")?;
     if depth > 32 || state.0 > 10_000 || state.1 > META {
@@ -233,7 +232,7 @@ fn charge(depth: usize, extra: usize, state: &mut (usize, usize)) -> Result<()> 
 fn portable_budget(
     v: &Value,
     depth: usize,
-    state: &mut (usize, usize),
+    state: &mut (usize, usize, usize),
     copied: bool,
 ) -> Result<()> {
     let kind = v["type"].as_str().ok_or("value type")?;
@@ -243,13 +242,21 @@ fn portable_budget(
         "float" => 8,
         "integer" => {
             let digits = child.as_str().ok_or("integer")?;
-            match digits.parse::<i64>() {
-                Ok(_) => 8,
-                Err(_) if copied => return Err("integer range"),
-                Err(_) => digits.len(),
+            if digits.parse::<i64>().is_ok() || (copied && digits.parse::<u64>().is_ok()) {
+                8
+            } else if copied {
+                return Err("integer range");
+            } else {
+                digits.len()
             }
         }
-        "extension" | "handle" if copied => return Err("invalid copied root"),
+        "handle" if copied => {
+            if state.2 >= 64 {
+                return Err("borrow");
+            }
+            state.2 += 1;
+            0
+        }
         "string" => child.as_str().ok_or("string")?.len(),
         "bytes" => child["length"].as_u64().ok_or("length")? as usize,
         "extension" => {
@@ -297,7 +304,7 @@ fn error(v: &Value) -> Result<()> {
         return Err("error");
     }
     typed(&v["details"], false, 0)?;
-    portable_budget(&v["details"], 0, &mut (0, 0), false)
+    portable_budget(&v["details"], 0, &mut (0, 0, 0), false)
 }
 fn root(v: &Value) -> Result<()> {
     if v.get("type").is_some() {

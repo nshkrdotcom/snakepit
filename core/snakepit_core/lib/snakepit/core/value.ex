@@ -38,36 +38,38 @@ defmodule Snakepit.Core.Value do
     end
   end
 
-  @doc "Meter semantic roots together. Names and the single resource operand are control data."
+  @doc "Meter semantic roots together. Names and top-level resource operands are control data."
+  @max_slot_handles 64
   def validate_slots(slots)
       when is_map(slots) and not is_struct(slots) and map_size(slots) <= 64 do
     limits = Map.put(bounds([]), :slots, true)
 
-    Enum.reduce_while(slots, {:ok, {0, 0}, false}, fn {key, value}, {:ok, state, borrow} ->
+    Enum.reduce_while(slots, {:ok, {0, 0, 0}}, fn {key, value}, {:ok, state} ->
       with true <-
              is_binary(key) and byte_size(key) in 1..64 and
                Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, key),
-           {:ok, next, taken} <- root(value, state, borrow, limits) do
-        {:cont, {:ok, next, taken}}
+           {:ok, next} <- root(value, state, limits) do
+        {:cont, {:ok, next}}
       else
         false -> {:halt, invalid("Invalid argument name")}
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, _, _} -> :ok
+      {:ok, _} -> :ok
       error -> error
     end
   end
 
   def validate_slots(_), do: invalid("Expected up to 64 named slots")
 
-  defp root(%Handle{} = h, state, false, _),
-    do: with(:ok <- Handle.validate(h), do: {:ok, state, true})
-
-  defp root(value, state, borrow, limits) do
-    with {:ok, next} <- walk(value, 0, state, limits), do: {:ok, next, borrow}
+  defp root(%Handle{} = h, {items, bytes, handles}, _) when handles < @max_slot_handles do
+    with :ok <- Handle.validate(h), do: {:ok, {items, bytes, handles + 1}}
   end
+
+  defp root(%Handle{}, _, _), do: invalid("Slot handle count exceeds limit")
+
+  defp root(value, state, limits), do: walk(value, 0, state, limits)
 
   def encode(value, opts \\ []) do
     with :ok <- validate(value, opts), do: {:ok, to_wire(value, &Base.encode64/1)}
@@ -81,6 +83,11 @@ defmodule Snakepit.Core.Value do
 
   defp bounds(opts), do: Map.new(Keyword.merge(@defaults, opts))
   defp invalid(message), do: {:error, Error.new(:invalid_value, message)}
+
+  defp charge(depth, {items, bytes, handles}, extra, limits) do
+    with {:ok, {next_items, next_bytes}} <- charge(depth, {items, bytes}, extra, limits),
+         do: {:ok, {next_items, next_bytes, handles}}
+  end
 
   defp charge(depth, {items, bytes}, extra, limits) do
     cond do
@@ -100,11 +107,20 @@ defmodule Snakepit.Core.Value do
        when is_integer(value) and value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
        do: charge(depth, state, 8, limits)
 
-  defp walk(value, _, _, %{slots: true}) when is_integer(value),
-    do: invalid("Expected signed 64-bit integer")
+  defp walk(value, depth, state, %{slots: true} = limits)
+       when is_integer(value) and value in 0..18_446_744_073_709_551_615,
+       do: charge(depth, state, 8, limits)
 
-  defp walk(%Handle{}, _, _, %{slots: true}), do: invalid("Expected one top-level borrow")
-  defp walk(%Extension{}, _, _, %{slots: true}), do: invalid("Expected copied argument")
+  defp walk(value, _, _, %{slots: true}) when is_integer(value),
+    do: invalid("Expected 64-bit integer")
+
+  defp walk(%Handle{} = handle, depth, {items, bytes, handles}, %{slots: true} = limits)
+       when handles < @max_slot_handles do
+    with :ok <- Handle.validate(handle),
+         do: walk(Handle.to_map(handle), depth, {items, bytes, handles + 1}, limits)
+  end
+
+  defp walk(%Handle{}, _, _, %{slots: true}), do: invalid("Slot handle count exceeds limit")
 
   defp walk(value, depth, state, limits) when is_integer(value) do
     # Bound the work before conversion; sign is part of the 4096 byte limit.

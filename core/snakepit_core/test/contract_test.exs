@@ -179,8 +179,13 @@ defmodule Snakepit.Core.ContractTest do
     }
 
     assert :ok = Value.validate_slots(%{"data" => bytes, "buffer" => handle})
-    assert {:error, _} = Value.validate_slots(%{"a" => handle, "b" => handle})
-    assert {:error, _} = Value.validate_slots(%{"data" => [%{"buffer" => handle}]})
+    assert :ok = Value.validate_slots(%{"a" => handle, "b" => handle})
+    assert :ok = Value.validate_slots(%{"data" => [%{"buffer" => handle}]})
+
+    ext = %Value.Extension{namespace: "snakebridge", name: "variant", value: %{"ok" => handle}}
+    assert :ok = Value.validate_slots(%{"wrapped" => ext})
+
+    assert {:error, _} = Value.validate_slots(%{"too_many" => List.duplicate(handle, 65)})
 
     assert :ok =
              Value.validate_slots(%{
@@ -192,7 +197,115 @@ defmodule Snakepit.Core.ContractTest do
     list = List.duplicate(nil, 9_999)
     assert :ok = Value.validate_slots(%{"items" => list})
     assert {:error, _} = Value.validate_slots(%{"items" => list, "more" => nil})
-    assert {:error, _} = Value.validate_slots(%{"x" => [9_223_372_036_854_775_808]})
+    assert :ok = Value.validate_slots(%{"flags" => 18_446_744_073_709_551_615})
+    assert {:error, _} = Value.validate_slots(%{"x" => [18_446_744_073_709_551_616]})
+    assert {:error, _} = Value.validate_slots(%{"x" => [-9_223_372_036_854_775_809]})
     assert {:error, _} = Value.validate_slots(%{"bad key" => 1})
+  end
+
+  defmodule MultiSlotAdapter do
+    @behaviour Snakepit.Core.Definition
+    @impl true
+    def lower(%{ref: ref}, slots, true),
+      do:
+        {:ok,
+         %Operation{
+           ref: ref,
+           namespace: "rust",
+           name: "merge",
+           payload: %Operation.Slots{values: slots}
+         }}
+
+    def lower(_, _, _), do: {:error, Error.new(:invalid_arguments)}
+    @impl true
+    def validate_result(_, _), do: :ok
+  end
+
+  test "authority verifies every handle in multi-handle and nested slots and honors consumes capacity" do
+    alias Snakepit.Core.{Authority, Catalog, Definition, Handle, Invocation, Scope}
+
+    scope = %Scope{
+      authority_id: "auth",
+      authority_epoch: "11111111111111111111111111111111",
+      domain_id: "worker",
+      domain_epoch: "22222222222222222222222222222222",
+      id: "33333333333333333333333333333333",
+      owner_id: "owner",
+      generation: 0,
+      pool: nil
+    }
+
+    mk = fn id ->
+      %Handle{
+        authority_id: scope.authority_id,
+        authority_epoch: scope.authority_epoch,
+        domain_id: scope.domain_id,
+        domain_epoch: scope.domain_epoch,
+        scope_id: scope.id,
+        scope_generation: scope.generation,
+        owner_id: scope.owner_id,
+        id: id,
+        kind: "resource"
+      }
+    end
+
+    h1 = mk.("44444444444444444444444444444444")
+    h2 = mk.("55555555555555555555555555555555")
+    stale = mk.("66666666666666666666666666666666")
+    ref = %{"operation_id" => "op", "interface_id" => "if"}
+
+    defn = %Definition{
+      ref: ref,
+      binding_id: "bind",
+      adapter: MultiSlotAdapter,
+      spec: %{},
+      result: :handle,
+      consumes: ["a"]
+    }
+
+    {:ok, catalog} = Catalog.new("cat", "dep", [defn])
+    inventory = %{h1.id => h1, h2.id => h2}
+
+    req = fn input ->
+      %Request{
+        request_id: "req",
+        attempt_id: "att",
+        budget_ms: 1_000,
+        scope: scope,
+        trace: %Trace{trace_id: "tr", span_id: "sp"},
+        operation: %Invocation{ref: ref, input: input}
+      }
+    end
+
+    assert {:ok, _} = Authority.prepare(catalog, req.(%{"a" => h1, "b" => h2}), inventory)
+
+    ext = %Value.Extension{namespace: "sb", name: "rec", value: %{"items" => [h2]}}
+    assert {:ok, _} = Authority.prepare(catalog, req.(%{"a" => h1, "nested" => ext}), inventory)
+
+    # Stale second handle or nested handle must be rejected pre-dispatch.
+    assert {:error, %{code: :stale_handle}} =
+             Authority.prepare(catalog, req.(%{"a" => h1, "b" => stale}), inventory)
+
+    bad_ext = %Value.Extension{namespace: "sb", name: "rec", value: %{"items" => [stale]}}
+
+    assert {:error, %{code: :stale_handle}} =
+             Authority.prepare(catalog, req.(%{"a" => h1, "nested" => bad_ext}), inventory)
+
+    # At 32 live handles, consuming one slot frees capacity for a returned handle.
+    full =
+      for i <- 1..32, into: %{} do
+        id = String.pad_leading(Integer.to_string(i, 16), 32, "0")
+        h = mk.(id)
+        {h.id, h}
+      end
+
+    live = Map.values(full) |> hd()
+    assert {:ok, _} = Authority.prepare(catalog, req.(%{"a" => live}), full)
+
+    non_consuming = %{defn | consumes: []}
+    {:ok, catalog2} = Catalog.new("cat", "dep", [non_consuming])
+
+    assert {:error, %{code: :handle_capacity}} =
+             Authority.prepare(catalog2, req.(%{"a" => live}), full)
   end
 end

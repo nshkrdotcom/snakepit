@@ -137,16 +137,19 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
     # Same semantic budget as Core.Value: keys are nodes and byte payloads
     # count once. This is independent of JSON framing depth/metadata size.
     if state is None:
-        state = [0, 0]
+        state = [0, 0, 0]
     kind = value["type"]
     child = value.get("value")
     extra = {"boolean": 1, "float": 8}.get(kind, 0)
     if kind == "integer":
-        signed = len(child) <= 20 and -(2**63) <= int(child) < 2**63
-        require(signed or not copied)
-        extra = 8 if signed else len(child)
-    elif copied and kind in ("extension", "handle"):
-        raise ValueError("invalid copied root")
+        parsed = int(child) if len(child) <= 20 else None
+        signed = parsed is not None and -(2**63) <= parsed < 2**63
+        unsigned = parsed is not None and 0 <= parsed < 2**64
+        require(signed or (copied and unsigned) or not copied)
+        extra = 8 if (signed or (copied and unsigned)) else len(child)
+    elif copied and kind == "handle":
+        require(state[2] < 64)
+        state[2] += 1
     elif kind == "string":
         extra = len(child.encode("utf-8"))
     elif kind == "bytes":
@@ -157,7 +160,7 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
     state[1] += extra
     require(depth <= 32 and state[0] <= 10_000 and state[1] <= META)
     if kind == "extension":
-        _portable_budget(child, depth + 1, state)
+        _portable_budget(child, depth + 1, state, copied=copied)
     elif kind == "list":
         for item in child:
             _portable_budget(item, depth + 1, state, copied=copied)
@@ -184,7 +187,7 @@ def arguments(operation):
     require(operation["ref"] is not None and set(payload) == {"type", "value"})
     pairs = payload["value"]
     require(type(pairs) is list and len(pairs) <= 64)
-    last, borrowed, state = "", False, [0, 0]
+    last, state = "", [0, 0, 0]
     for pair in pairs:
         require(type(pair) is list and len(pair) == 2)
         name, item = pair
@@ -192,8 +195,8 @@ def arguments(operation):
         last = name
         typed(item)
         if item["type"] == "handle":
-            require(not borrowed)
-            borrowed = True
+            require(state[2] < 64)
+            state[2] += 1
         else:
             _portable_budget(item, state=state, copied=True)
 

@@ -6,7 +6,7 @@ defmodule Snakepit.Core.Definition do
   """
   alias Snakepit.Core.{Error, Operation, Value}
   @enforce_keys [:ref, :binding_id, :adapter, :spec]
-  defstruct @enforce_keys ++ [result: :dynamic]
+  defstruct @enforce_keys ++ [result: :dynamic, consumes: []]
   @type t :: %__MODULE__{}
   @callback lower(t(), Value.t(), boolean()) :: {:ok, Operation.t()} | {:error, Error.t()}
   @callback validate_result(t(), Value.t()) :: :ok | :error
@@ -46,10 +46,21 @@ defmodule Snakepit.Core.Catalog do
 
   def new(_, _, _), do: {:error, Error.new(:invalid_catalog)}
 
-  defp valid?(%Definition{ref: ref, binding_id: id, adapter: adapter, result: result})
-       when result in [:copy, :handle, :dynamic] do
+  defp valid?(%Definition{
+         ref: ref,
+         binding_id: id,
+         adapter: adapter,
+         result: result,
+         consumes: consumes
+       })
+       when result in [:copy, :handle, :dynamic] and is_list(consumes) and length(consumes) <= 64 do
     OperationRef.valid?(ref) and Contract.id?(id) and is_atom(adapter) and
-      adapter not in [nil, true, false]
+      adapter not in [nil, true, false] and
+      Enum.uniq(consumes) == consumes and
+      Enum.all?(consumes, fn name ->
+        is_binary(name) and byte_size(name) in 1..64 and
+          Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name)
+      end)
   end
 
   defp valid?(_), do: false

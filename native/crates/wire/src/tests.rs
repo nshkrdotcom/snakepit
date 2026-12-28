@@ -115,3 +115,50 @@ fn lexical_integer_negative_zero_keeps_integer_semantics() {
     let (value, _) = decode(&framed(br#"{"type":"string","value":"-0"}"#), true, None).unwrap();
     assert_eq!(value["value"], "-0");
 }
+
+#[test]
+fn slots_allow_bounded_handles_extensions_and_u64() {
+    let handle = |id: &str| {
+        json!({
+            "type": "handle",
+            "value": {
+                "authority_id": "auth",
+                "authority_epoch": "11111111111111111111111111111111",
+                "domain_id": "worker",
+                "domain_epoch": "22222222222222222222222222222222",
+                "scope_id": "33333333333333333333333333333333",
+                "scope_generation": 0,
+                "owner_id": "owner",
+                "id": id,
+                "kind": "resource"
+            }
+        })
+    };
+    let h1 = handle("44444444444444444444444444444444");
+    let h2 = handle("55555555555555555555555555555555");
+    let op = |pairs: Value| {
+        json!({
+            "ref": {"operation_id": "op", "interface_id": "if"},
+            "payload": {"type": "slots", "value": pairs}
+        })
+    };
+    assert!(arguments(&op(json!([
+        ["a", h1],
+        ["b", h2],
+        ["flags", {"type": "integer", "value": "18446744073709551615"}],
+        ["nested", {"type": "extension", "namespace": "sb", "name": "rec", "value": {"type": "list", "value": [h1]}}]
+    ])))
+    .is_ok());
+    assert!(arguments(&op(json!([
+        ["too_many", {"type": "list", "value": vec![h1.clone(); 65]}]
+    ])))
+    .is_err());
+    assert!(arguments(&op(json!([
+        ["over", {"type": "integer", "value": "18446744073709551616"}]
+    ])))
+    .is_err());
+    assert!(arguments(&op(json!([
+        ["under", {"type": "integer", "value": "-9223372036854775809"}]
+    ])))
+    .is_err());
+}

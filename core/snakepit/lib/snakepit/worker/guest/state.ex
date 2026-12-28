@@ -1042,7 +1042,7 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp publish_terminal(next, active, action, outcome) do
-    case publish(next, active.owner, active.operation, outcome) do
+    case publish(next, active.owner, active.operation, active.definition, outcome) do
       {:ok, next} ->
         deliver_terminal(next, active, action, outcome)
 
@@ -1154,14 +1154,14 @@ defmodule Snakepit.Worker.Guest.State do
     packet(%{s | active: active}, "invoke", Map.put(s.session, "request", request))
   end
 
-  defp publish(s, _, _, %{status: :unknown}), do: {:ok, s}
-  defp publish(s, _, _, %{error: error}) when not is_nil(error), do: {:ok, s}
+  defp publish(s, _, _, _, %{status: :unknown}), do: {:ok, s}
 
   defp publish(
          s,
          owner,
          %Operation{namespace: "snakepit.resource", name: "open_scope", payload: value},
-         %{value: value}
+         _,
+         %{error: nil, value: value}
        ) do
     case Scope.from_map(value) do
       {:ok, scope} ->
@@ -1177,7 +1177,8 @@ defmodule Snakepit.Worker.Guest.State do
          s,
          _,
          %Operation{namespace: "snakepit.resource", name: "release", payload: handles},
-         %{value: nil}
+         _,
+         %{error: nil, value: nil}
        ),
        do: {:ok, %{s | handles: Map.drop(s.handles, Enum.map(handles, & &1.id))}}
 
@@ -1185,22 +1186,45 @@ defmodule Snakepit.Worker.Guest.State do
          %{owner: {_, monitor}} = s,
          _,
          %Operation{namespace: "snakepit.resource", name: "close_scope"},
-         %{value: nil}
+         _,
+         %{error: nil, value: nil}
        ),
        do: {:ok, %{unwatch(s, monitor) | handles: %{}, scope: nil, owner: nil}}
 
-  defp publish(_, _, %Operation{namespace: "snakepit.resource"}, _), do: :error
+  defp publish(s, _, %Operation{namespace: "snakepit.resource"}, _, %{error: error})
+       when not is_nil(error),
+       do: {:ok, s}
 
-  defp publish(s, _, _, %{value: %Handle{} = handle}) do
+  defp publish(_, _, %Operation{namespace: "snakepit.resource"}, _, _), do: :error
+
+  defp publish(s, _, operation, definition, %{error: error}) when not is_nil(error) do
+    {:ok, drop_consumed(s, operation, definition)}
+  end
+
+  defp publish(s, _, operation, definition, %{value: %Handle{} = handle}) do
+    s = drop_consumed(s, operation, definition)
+
     if Handle.valid_for?(handle, s.scope) and map_size(s.handles) < 32 and
          not Map.has_key?(s.handles, handle.id),
        do: {:ok, %{s | handles: Map.put(s.handles, handle.id, handle)}},
        else: :error
   end
 
-  defp publish(s, _, _, %{value: value}) do
+  defp publish(s, _, operation, definition, %{value: value}) do
+    s = drop_consumed(s, operation, definition)
     if Authority.contains_handle?(value), do: :error, else: {:ok, s}
   end
+
+  defp drop_consumed(
+         s,
+         %Operation{payload: %Operation.Slots{values: slots}},
+         %{consumes: [_ | _] = names}
+       ) do
+    ids = for name <- names, %Handle{id: id} <- [Map.get(slots, name)], do: id
+    %{s | handles: Map.drop(s.handles, ids)}
+  end
+
+  defp drop_consumed(s, _, _), do: s
 
   defp live?(%{lease: nil}), do: true
   defp live?(s), do: s.now < s.lease.until

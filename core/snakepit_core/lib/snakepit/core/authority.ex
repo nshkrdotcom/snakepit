@@ -46,17 +46,47 @@ defmodule Snakepit.Core.Authority do
 
   defp check_input(op, scope, inventory), do: operand_for(Request.input(op), scope, inventory)
 
-  # Invocation and lowered Operation both meter slots before use. Their meter
-  # rejects nested handles, extensions and a second borrow. Only a root borrow
-  # needs the live inventory, which the portable meter cannot see.
+  # Invocation and lowered Operation both meter slots before use, permitting
+  # bounded fenced handles (top-level or nested inside structured values). Every
+  # handle must match the active scope and live inventory before dispatch.
   defp check_slots(slots, scope, inventory) when not is_struct(slots) and map_size(slots) <= 64 do
-    case Enum.find(slots, fn {_, value} -> match?(%Handle{}, value) end) do
-      {_, handle} -> operand_for(handle, scope, inventory)
-      nil -> :ok
-    end
+    Enum.reduce_while(slots, :ok, fn {_, value}, :ok ->
+      case check_slot_value(value, scope, inventory) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp check_slots(_, _, _), do: {:error, Error.new(:invalid_value)}
+
+  defp check_slot_value(%Handle{} = handle, scope, inventory),
+    do: operand_for(handle, scope, inventory)
+
+  defp check_slot_value(%Value.Extension{value: value}, scope, inventory),
+    do: check_slot_value(value, scope, inventory)
+
+  defp check_slot_value(%_{}, _, _), do: :ok
+
+  defp check_slot_value(list, scope, inventory) when is_list(list) do
+    Enum.reduce_while(list, :ok, fn item, :ok ->
+      case check_slot_value(item, scope, inventory) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp check_slot_value(map, scope, inventory) when is_map(map) do
+    Enum.reduce_while(map, :ok, fn {_, item}, :ok ->
+      case check_slot_value(item, scope, inventory) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp check_slot_value(_, _, _), do: :ok
 
   # Catalog returns the original direct operation unchanged. Only a lowering
   # can introduce a second operand at this boundary.
@@ -77,8 +107,13 @@ defmodule Snakepit.Core.Authority do
 
   defp room(_, :attached), do: :ok
 
-  defp room(%{result: :handle}, handles) when map_size(handles) >= 32,
-    do: {:error, Error.new(:handle_capacity)}
+  defp room(%{result: :handle} = definition, handles) do
+    consumes = Map.get(definition, :consumes, [])
+
+    if map_size(handles) - length(consumes) >= 32,
+      do: {:error, Error.new(:handle_capacity)},
+      else: :ok
+  end
 
   defp room(%{result: result}, _) when result in [:copy, :handle], do: :ok
   defp room(_, _), do: {:error, Error.new(:unknown_resource_bound)}
