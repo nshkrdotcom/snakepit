@@ -71,3 +71,9 @@ See [execution boundaries](guides/execution_boundaries.md), [verification](guide
 ## License
 
 MIT License - see [LICENSE](https://github.com/nshkrdotcom/snakepit/blob/main/LICENSE) for details.
+
+## Building local Hex archives
+
+Run `mix hex.build` inside an active library project with no MIX_ENV override. Projects with workspace dependencies select the package environment for Hex builds. Use `MIX_ENV=package` explicitly in automated builds. Ordinary workspace development continues to use the checked-out sources. Inspect the archive requirements before release. Building an archive neither publishes it nor installs native programs.
+
+A generated client needs only `snakebridge_runtime`, which pulls in `snakepit_core`. The host application can add `snakebridge` and its chosen execution provider. Each Sub adapter also needs the corresponding Sub packages and a qualified native installation. Keep observer tools, Python environments and Rust builds on the author side. Use a private registry with the coordinated archives for installation checks. Earlier public versions are not a substitute for this development set.

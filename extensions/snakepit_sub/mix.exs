@@ -1,19 +1,33 @@
 defmodule Snakepit.Sub.MixProject do
   use Mix.Project
 
+  def cli, do: [preferred_envs: ["hex.build": :package, "hex.publish": :package]]
+
   def project do
     [
       app: :snakepit_sub,
+      description: "VM-bound Snakepit guest execution using Sub.",
+      package: [
+        licenses: ["MIT"],
+        links: %{
+          "Source" => "https://github.com/nshkrdotcom/snakepit/tree/main/extensions/snakepit_sub"
+        },
+        files: ~w(lib mix.exs)
+      ],
       version: "0.1.0",
       elixir: ">= 1.18.0",
       deps: [
-        {:snakepit, path: "../../core/snakepit"},
-        {:snakepit_core, path: "../../core/snakepit_core"},
-        {:sub_core, path: "../../../sub_pinned/core/sub_core"},
-        {:sub, path: "../../../sub_pinned/apps/sub"}
+        dep(:snakepit, "~> 1.0.0", "../../core/snakepit"),
+        dep(:snakepit_core, "~> 1.0.0", "../../core/snakepit_core"),
+        dep(:sub_core, "~> 0.1.0", "../../../sub_pinned/core/sub_core"),
+        dep(:sub, "~> 0.1.0", "../../../sub_pinned/apps/sub")
       ]
     ]
   end
 
   def application, do: [extra_applications: [:crypto]]
+
+  defp dep(app, requirement, path) do
+    if Mix.env() == :package, do: {app, requirement}, else: {app, path: path}
+  end
 end

@@ -2,7 +2,20 @@ defmodule SnakepitCore.MixProject do
   use Mix.Project
 
   def project do
-    [app: :snakepit_core, version: "1.0.0", elixir: "~> 1.18", deps: []]
+    [
+      app: :snakepit_core,
+      description: "Pure invocation, resource and settlement contracts for Snakepit clients.",
+      package: [
+        licenses: ["MIT"],
+        links: %{
+          "Source" => "https://github.com/nshkrdotcom/snakepit/tree/main/core/snakepit_core"
+        },
+        files: ~w(lib mix.exs)
+      ],
+      version: "1.0.0",
+      elixir: "~> 1.18",
+      deps: []
+    ]
   end
 
   def application, do: []
