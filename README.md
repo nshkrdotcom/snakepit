@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/snakepit.png" alt="Snakepit Logo" width="225" height="225">
+  <img src="assets/snakepit-225.jpg" alt="Snakepit Logo" width="225" height="225">
 </div>
 
 [![Hex Version](https://img.shields.io/hexpm/v/snakepit.svg)](https://hex.pm/packages/snakepit)
