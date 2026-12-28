@@ -351,19 +351,11 @@ fn check(v: &Value, pos: &mut usize, depth: usize, budget: &mut usize) -> Result
                 *budget = budget.checked_sub(key.len()).ok_or("metadata budget")?;
             }
             if v["type"] == "bytes" {
-                let d = &v["value"];
-                let n = d["length"].as_u64().ok_or("length")?;
-                if m.len() != 2
-                    || !fields(d, &["offset", "length"])
-                    || d["offset"].as_u64() != Some(*pos as u64)
-                    || n > META as u64
-                {
+                let range = byte_range(v)?;
+                if range.start != *pos {
                     return Err("slice");
                 }
-                *pos = pos
-                    .checked_add(n as usize)
-                    .filter(|n| *n <= CAP)
-                    .ok_or("tail")?;
+                *pos = range.end;
             } else {
                 // serde_json/preserve_order can be unified by another consumer.
                 let mut keys: Vec<_> = m.keys().collect();
@@ -391,14 +383,28 @@ fn check(v: &Value, pos: &mut usize, depth: usize, budget: &mut usize) -> Result
     }
     Ok(())
 }
-/// The unary bytes contract consumes exactly one full tail.
-pub fn unary_bytes<'a>(v: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
-    if v["type"] != "bytes" {
-        return Err("bytes");
+fn byte_range(v: &Value) -> Result<std::ops::Range<usize>> {
+    let d = &v["value"];
+    if v["type"] != "bytes" || !fields(v, &["type", "value"]) || !fields(d, &["offset", "length"]) {
+        return Err("slice");
     }
-    slices(v, raw)?;
-    Ok(raw)
+    let start = d["offset"]
+        .as_u64()
+        .filter(|n| *n <= CAP as u64)
+        .ok_or("offset")? as usize;
+    let len = d["length"]
+        .as_u64()
+        .filter(|n| *n <= META as u64)
+        .ok_or("length")? as usize;
+    let end = start.checked_add(len).filter(|n| *n <= CAP).ok_or("tail")?;
+    Ok(start..end)
 }
+
+/// Resolve one argument after the frame codec has checked global order and coverage.
+pub fn byte_slice<'a>(value: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
+    raw.get(byte_range(value)?).ok_or("tail")
+}
+
 fn slices(v: &Value, raw: &[u8]) -> Result<()> {
     let mut pos = 0;
     let mut budget = 2 * META;

@@ -81,3 +81,6 @@ A reviewed invocation supplies a local map of up to 64 named arguments. Only
 its lowered operation reaches the guest. A slots payload requires an operation
 reference and strictly sorted unique name/value pairs. The SDK checks their
 aggregate budget and borrow policy. A direct value cannot contain slots.
+The wire codec checks contiguous offsets across the entire message. Rust
+handlers use snakepit_wire::byte_slice for an individual value. The slice
+borrows the frame and may be empty or start at a nonzero offset.
