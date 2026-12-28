@@ -27,8 +27,8 @@ defmodule Snakepit.Core.GuestMessage do
     }
 
   defp payload(%Snakepit.Core.Operation.Slots{values: slots}) do
-    :ok = Value.validate_slots(slots)
-
+    # Only Catalog.prepare can supply Slots here. Operation.validate checked
+    # this immutable payload after lowering, including the shared budget.
     %{
       "type" => "slots",
       "value" => for({key, item} <- Enum.sort(slots), do: [key, Value.guest_root(item)])

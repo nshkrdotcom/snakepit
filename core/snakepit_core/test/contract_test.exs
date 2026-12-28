@@ -165,7 +165,22 @@ defmodule Snakepit.Core.ContractTest do
   test "invocation names are control and roots share the full copy allowance" do
     alias Snakepit.Core.Value
     bytes = %Value.Bytes{data: :binary.copy("x", 1_048_576)}
-    assert :ok = Value.validate_slots(%{"data" => bytes})
+
+    handle = %Snakepit.Core.Handle{
+      authority_id: "a",
+      authority_epoch: "e",
+      domain_id: "d",
+      domain_epoch: "e",
+      scope_id: "s",
+      scope_generation: 0,
+      owner_id: "o",
+      id: "h",
+      kind: "buffer"
+    }
+
+    assert :ok = Value.validate_slots(%{"data" => bytes, "buffer" => handle})
+    assert {:error, _} = Value.validate_slots(%{"a" => handle, "b" => handle})
+    assert {:error, _} = Value.validate_slots(%{"data" => [%{"buffer" => handle}]})
 
     assert :ok =
              Value.validate_slots(%{

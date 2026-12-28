@@ -46,14 +46,17 @@ defmodule Snakepit.Core.Authority do
 
   defp check_input(op, scope, inventory), do: operand_for(Request.input(op), scope, inventory)
 
-  defp check_slots(slots, scope, inventory) do
-    Enum.reduce_while(slots, :ok, fn {_, value}, _ ->
-      case operand_for(value, scope, inventory) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+  # Invocation and lowered Operation both meter slots before use. Their meter
+  # rejects nested handles, extensions and a second borrow. Only a root borrow
+  # needs the live inventory, which the portable meter cannot see.
+  defp check_slots(slots, scope, inventory) when not is_struct(slots) and map_size(slots) <= 64 do
+    case Enum.find(slots, fn {_, value} -> match?(%Handle{}, value) end) do
+      {_, handle} -> operand_for(handle, scope, inventory)
+      nil -> :ok
+    end
   end
+
+  defp check_slots(_, _, _), do: {:error, Error.new(:invalid_value)}
 
   # Catalog returns the original direct operation unchanged. Only a lowering
   # can introduce a second operand at this boundary.
