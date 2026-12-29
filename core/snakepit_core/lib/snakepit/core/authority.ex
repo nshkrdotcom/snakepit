@@ -36,7 +36,8 @@ defmodule Snakepit.Core.Authority do
     with :ok <- check_input(request.operation, request.scope, inventory),
          {:ok, prepared} <- Catalog.prepare(catalog, request),
          :ok <- check_lowered(prepared, request.scope, inventory),
-         :ok <- room(prepared.definition, inventory) do
+         {:ok, ids} <- consumed_ids(prepared.operation, prepared.definition),
+         :ok <- room(prepared.definition, inventory, ids) do
       {:ok, prepared}
     end
   end
@@ -105,18 +106,41 @@ defmodule Snakepit.Core.Authority do
   defp operand_for(value, scope, :attached), do: validate_handles(value, scope)
   defp operand_for(value, scope, inventory), do: operand(value, scope, inventory)
 
-  defp room(_, :attached), do: :ok
+  def consumed_ids(_, %{consumes: [], mutates: []}), do: {:ok, []}
+  def consumed_ids(_, nil), do: {:ok, []}
 
-  defp room(%{result: :handle} = definition, handles) do
-    consumes = Map.get(definition, :consumes, [])
+  def consumed_ids(%{payload: %Snakepit.Core.Operation.Slots{values: slots}}, defn) do
+    exclusive = defn.consumes ++ defn.mutates
+    counts = Enum.frequencies(handle_ids(slots))
 
-    if map_size(handles) - length(consumes) >= 32,
-      do: {:error, Error.new(:handle_capacity)},
-      else: :ok
+    if Enum.all?(exclusive, fn name ->
+         case slots[name] do
+           %Handle{id: id} -> counts[id] == 1
+           _ -> false
+         end
+       end) do
+      {:ok, Enum.map(defn.consumes, &slots[&1].id)}
+    else
+      {:error, Error.new(:invalid_arguments)}
+    end
   end
 
-  defp room(%{result: result}, _) when result in [:copy, :handle], do: :ok
-  defp room(_, _), do: {:error, Error.new(:unknown_resource_bound)}
+  def consumed_ids(_, _), do: {:error, Error.new(:invalid_arguments)}
+
+  defp handle_ids(%Handle{id: id}), do: [id]
+  defp handle_ids(%Value.Extension{value: value}), do: handle_ids(value)
+  defp handle_ids(%_{}), do: []
+  defp handle_ids(v) when is_list(v), do: Enum.flat_map(v, &handle_ids/1)
+  defp handle_ids(v) when is_map(v), do: Enum.flat_map(v, fn {_, child} -> handle_ids(child) end)
+  defp handle_ids(_), do: []
+
+  defp room(_, :attached, _), do: :ok
+
+  defp room(%{result: :handle}, handles, ids) when map_size(handles) - length(ids) >= 32,
+    do: {:error, Error.new(:handle_capacity)}
+
+  defp room(%{result: result}, _, _) when result in [:copy, :handle], do: :ok
+  defp room(_, _, _), do: {:error, Error.new(:unknown_resource_bound)}
 
   def grant(now, deadline, _) when deadline <= now, do: {:error, Error.new(:deadline_exceeded)}
   def grant(_, _, nil), do: :ok

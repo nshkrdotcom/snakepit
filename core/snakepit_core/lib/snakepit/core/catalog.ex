@@ -6,7 +6,7 @@ defmodule Snakepit.Core.Definition do
   """
   alias Snakepit.Core.{Error, Operation, Value}
   @enforce_keys [:ref, :binding_id, :adapter, :spec]
-  defstruct @enforce_keys ++ [result: :dynamic, consumes: []]
+  defstruct @enforce_keys ++ [result: :dynamic, consumes: [], mutates: []]
   @type t :: %__MODULE__{}
   @callback lower(t(), Value.t(), boolean()) :: {:ok, Operation.t()} | {:error, Error.t()}
   @callback validate_result(t(), Value.t()) :: :ok | :error
@@ -51,9 +51,13 @@ defmodule Snakepit.Core.Catalog do
          binding_id: id,
          adapter: adapter,
          result: result,
-         consumes: consumes
+         consumes: consumes,
+         mutates: mutates
        })
-       when result in [:copy, :handle, :dynamic] and is_list(consumes) and length(consumes) <= 64 do
+       when result in [:copy, :handle, :dynamic] and is_list(consumes) and is_list(mutates) and
+              length(consumes) + length(mutates) <= 64 do
+    consumes = consumes ++ mutates
+
     OperationRef.valid?(ref) and Contract.id?(id) and is_atom(adapter) and
       adapter not in [nil, true, false] and
       Enum.uniq(consumes) == consumes and

@@ -45,6 +45,12 @@ defmodule Snakepit.Core.Settlement do
       ),
       do: %{receipt | result_validity: :invalid, resource_safety: :quarantine}
 
+  def assess(
+        %Outcome{status: :completed, error: %Error{code: "cleanup_unresolved"}} = receipt,
+        _
+      ),
+      do: %{receipt | resource_safety: :quarantine}
+
   def assess(%Outcome{status: :unknown} = receipt, _),
     do: %{receipt | resource_safety: :quarantine}
 

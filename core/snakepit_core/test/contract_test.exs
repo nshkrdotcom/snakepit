@@ -302,6 +302,20 @@ defmodule Snakepit.Core.ContractTest do
     live = Map.values(full) |> hd()
     assert {:ok, _} = Authority.prepare(catalog, req.(%{"a" => live}), full)
 
+    for slots <- [
+          %{"b" => live},
+          %{"a" => 1},
+          %{"a" => live, "b" => live},
+          %{"a" => live, "b" => [live]}
+        ] do
+      assert {:error, %{code: :invalid_arguments}} = Authority.prepare(catalog, req.(slots), full)
+    end
+
+    {:ok, mut} = Catalog.new("cat", "dep", [%{defn | consumes: [], mutates: ["a"]}])
+
+    assert {:error, %{code: :invalid_arguments}} =
+             Authority.prepare(mut, req.(%{"a" => live, "b" => live}), full)
+
     non_consuming = %{defn | consumes: []}
     {:ok, catalog2} = Catalog.new("cat", "dep", [non_consuming])
 

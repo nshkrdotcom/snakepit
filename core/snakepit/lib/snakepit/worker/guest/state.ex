@@ -1215,16 +1215,10 @@ defmodule Snakepit.Worker.Guest.State do
     if Authority.contains_handle?(value), do: :error, else: {:ok, s}
   end
 
-  defp drop_consumed(
-         s,
-         %Operation{payload: %Operation.Slots{values: slots}},
-         %{consumes: [_ | _] = names}
-       ) do
-    ids = for name <- names, %Handle{id: id} <- [Map.get(slots, name)], do: id
+  defp drop_consumed(s, operation, definition) do
+    {:ok, ids} = Authority.consumed_ids(operation, definition)
     %{s | handles: Map.drop(s.handles, ids)}
   end
-
-  defp drop_consumed(s, _, _), do: s
 
   defp live?(%{lease: nil}), do: true
   defp live?(s), do: s.now < s.lease.until
