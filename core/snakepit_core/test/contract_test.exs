@@ -316,6 +316,25 @@ defmodule Snakepit.Core.ContractTest do
     assert {:error, %{code: :invalid_arguments}} =
              Authority.prepare(mut, req.(%{"a" => live, "b" => live}), full)
 
+    request = req.(%{"a" => live})
+
+    for {code, safety} <- [
+          {"cleanup_unresolved", :quarantine},
+          {:invalid_foreign_result, :quarantine},
+          {"foreign_error", :unassessed}
+        ] do
+      failed = Outcome.failed(request, Error.new(code))
+
+      assert %{status: :completed, resource_safety: ^safety} =
+               receipt =
+               Authority.assess(request, defn, failed)
+
+      assert Outcome.valid_for?(receipt, request)
+    end
+
+    assert %{status: :unknown, resource_safety: :quarantine} =
+             Authority.assess(request, defn, Outcome.unknown(request, :deadline))
+
     non_consuming = %{defn | consumes: []}
     {:ok, catalog2} = Catalog.new("cat", "dep", [non_consuming])
 
