@@ -101,8 +101,20 @@ defmodule Snakepit.Direct do
 
   defp channel(:stdio), do: :ok
 
+  defp channel(:local) do
+    if Snakepit.Carrier.LocalSocket.available?(),
+      do: :ok,
+      else: {:error, Error.new(:invalid_channel)}
+  end
+
   defp channel({:local, path}) when is_binary(path) do
     if Path.type(path) == :absolute and File.regular?(path),
+      do: :ok,
+      else: {:error, Error.new(:invalid_channel)}
+  end
+
+  defp channel({:carrier, module, spec}) do
+    if Snakepit.Carrier.valid?(module, spec),
       do: :ok,
       else: {:error, Error.new(:invalid_channel)}
   end

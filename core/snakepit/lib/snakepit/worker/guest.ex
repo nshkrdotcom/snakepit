@@ -6,9 +6,9 @@ defmodule Snakepit.Worker.Guest do
   alias Snakepit.Core.{Contract, Error, Frame, Invocation, Outcome, Request, Target}
 
   alias Snakepit.Core.{Authority, Catalog, Operation, Scope}
-  alias Snakepit.Inbox
+  alias Snakepit.{Carrier, Inbox}
   alias Snakepit.Worker.Guest.State
-  alias Snakepit.Worker.{Local, Publication}
+  alias Snakepit.Worker.Publication
   @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
@@ -205,6 +205,7 @@ defmodule Snakepit.Worker.Guest do
       state: logical,
       adapter: adapter,
       custody: nil,
+      carrier: nil,
       local: nil,
       table: Inbox.new(1),
       timers: %{},
@@ -337,20 +338,32 @@ defmodule Snakepit.Worker.Guest do
 
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
 
-  def handle_info({port, {:data, bytes}}, %{local: {port, _}} = shell),
-    do: react(shell, {:local, bytes})
-
-  def handle_info({port, {:exit_status, _}}, %{local: {port, _}} = shell),
-    do: react(shell, :local_lost)
-
   def handle_info({:DOWN, actual, :process, pid, _} = message, shell) do
     case Map.pop(shell.monitors, actual) do
-      {nil, _} -> adapter_message(shell, message)
+      {nil, _} -> carrier_or_adapter_message(shell, message)
       {token, monitors} -> react(%{shell | monitors: monitors}, {:down, token, pid})
     end
   end
 
-  def handle_info(message, shell), do: adapter_message(shell, message)
+  def handle_info(message, shell), do: carrier_or_adapter_message(shell, message)
+
+  defp carrier_or_adapter_message(%{carrier: {mod, cstate}} = shell, message) do
+    case mod.handle_info(cstate, message) do
+      {:frame, bytes, next_cstate} ->
+        react(%{shell | carrier: {mod, next_cstate}}, {:local, bytes})
+
+      {:lost, next_cstate} ->
+        react(%{shell | carrier: {mod, next_cstate}}, :local_lost)
+
+      {:noop, next_cstate} ->
+        {:noreply, %{shell | carrier: {mod, next_cstate}}}
+
+      :unmatched ->
+        adapter_message(shell, message)
+    end
+  end
+
+  defp carrier_or_adapter_message(shell, message), do: adapter_message(shell, message)
 
   defp adapter_message(%{custody: nil} = shell, _), do: {:noreply, shell}
 
@@ -412,14 +425,17 @@ defmodule Snakepit.Worker.Guest do
       else: shell
   end
 
-  defp effect(shell, {:local_open, token, path, pid}) do
+  defp effect(shell, {:local_open, token, channel, pid}) do
     if State.pending?(shell.state, token) do
-      case Local.open(path, pid) do
-        {:ok, port, bootstrap, ^pid} ->
-          prepend(%{shell | local: {port, :binding}}, [
-            {:event, {:local_opened, token, {:ok, bootstrap, pid}}}
-          ])
+      with {:ok, mod, spec} <- Carrier.resolve(channel),
+           {:ok, cstate, bootstrap, ^pid} <- mod.open(spec, pid) do
+        handle =
+          if function_exported?(mod, :handle, 1), do: mod.handle(cstate), else: cstate
 
+        prepend(%{shell | carrier: {mod, cstate}, local: {handle, :binding}}, [
+          {:event, {:local_opened, token, {:ok, bootstrap, pid}}}
+        ])
+      else
         error ->
           prepend(shell, [{:event, {:local_opened, token, error}}])
       end
@@ -437,18 +453,20 @@ defmodule Snakepit.Worker.Guest do
         refuse_dispatch(shell)
 
       true ->
-        result =
-          if now() < deadline and shell.local,
-            do: Local.send_frame(elem(shell.local, 0), bytes),
-            else: :lost
+        case {now() < deadline, shell.carrier} do
+          {true, {mod, cstate}} ->
+            {result, next_cstate} = mod.send_frame(cstate, bytes)
+            prepend(%{shell | carrier: {mod, next_cstate}}, [{:event, {:carrier, token, result}}])
 
-        prepend(shell, [{:event, {:carrier, token, result}}])
+          _ ->
+            prepend(shell, [{:event, {:carrier, token, :lost}}])
+        end
     end
   end
 
   defp effect(shell, :local_close) do
-    if shell.local, do: Local.close(elem(shell.local, 0))
-    %{shell | local: nil}
+    close_carrier(shell.carrier)
+    %{shell | carrier: nil, local: nil}
   end
 
   defp effect(shell, {:timer, token, deadline}) do
@@ -577,11 +595,14 @@ defmodule Snakepit.Worker.Guest do
     _ in [ArgumentError, FunctionClauseError, MatchError, ErlangError] -> {:error, :invalid_frame}
   end
 
+  defp close_carrier({mod, cstate}), do: mod.close(cstate)
+  defp close_carrier(nil), do: :ok
+
   @impl GenServer
   def terminate(_, shell) do
     Enum.each(shell.timers, fn {_, timer} -> Process.cancel_timer(timer) end)
     Enum.each(shell.monitors, fn {monitor, _} -> Process.demonitor(monitor, [:flush]) end)
-    if shell.local, do: Local.close(elem(shell.local, 0))
+    close_carrier(shell.carrier)
     if shell.custody, do: shell.adapter.terminate(shell.custody)
     :ok
   end

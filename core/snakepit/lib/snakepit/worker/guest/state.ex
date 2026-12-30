@@ -626,7 +626,7 @@ defmodule Snakepit.Worker.Guest.State do
       :stdio ->
         packet(next, "hello", s.hello)
 
-      {:local, path} ->
+      channel when channel == :local or is_tuple(channel) ->
         {token, next} = fresh(next)
 
         %{
@@ -641,7 +641,7 @@ defmodule Snakepit.Worker.Guest.State do
                 session: s.sid
               })
         }
-        |> emit({:local_open, token, path, facts.os_pid})
+        |> emit({:local_open, token, channel, facts.os_pid})
     end
   end
 
