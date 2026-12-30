@@ -7,7 +7,7 @@ A host can use the same approved serial guest pinned or scheduled. An invocation
 | snakepit_core | Portable request, outcome, scopes, catalog, policy and explicit Inbox infrastructure |
 | snakepit | Direct API, execution authority, serial guest framing and attached transports |
 | snakepit_sub | Local VM-bound acquisition through sub |
-| snakepit_sub_ind | Local or authenticated Independent acquisition, durable intent and cleanup through sub_ind_core. The host application selects sub_ind for local execution or sub_ind_remote for remote execution. |
+| snakepit_sub_ind | Local or authenticated Independent acquisition, durable intent and cleanup through `sub_ind_core`. The host application adds `apps/sub` (`:sub`) for `SubInd.Local` (local) or `SubIndRemote` (remote, with `config :sub, native: false` for zero-Rust controllers). |
 | snakepit_pool | Optional scheduling over Core targets or pinned member descriptors |
 | snakepit_runtime | Optional named resolution, supervision and lifecycle inventory |
 
