@@ -15,7 +15,7 @@ The future projects `extensions/snakepit_grpc` (attached gRPC) and
 `extensions/snakepit_jobs` (job persistence) are separate Mix packages with
 standalone tests. Neither is selected by the active workspace.
 
-The host installs either provider or both. Supply the provider in the custody map. Only the Independent provider keeps intent records. Physical proof comes from the selected Sub product. Runtime can use Pool when explicitly included. A pinned guest starts no Snakepit Runtime authority registry, scheduler, gRPC or durable service manager. The selected custody application's baseline is separate: ordinary Sub starts its own registry and supervisors.
+The host selects either Snakepit adapter or both. The Independent adapter depends on the BEAM controller core. The host adds `apps/sub` for provider implementations. By default it builds both local helpers. A remote controller can set `config :sub, native: false` to omit both executables while keeping the `sub_host` modules. Supply the provider in the custody map. Only the Independent provider keeps intent records. Physical proof comes from the selected Sub provider. Runtime can use Pool when explicitly included. A pinned guest starts no Snakepit Runtime authority registry, scheduler, gRPC or durable service manager. The selected custody application's baseline is separate: ordinary Sub starts its own registry and supervisors.
 
 ## Scheduling
 
