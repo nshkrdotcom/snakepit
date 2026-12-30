@@ -296,8 +296,13 @@ defmodule Snakepit.Custody do
     read = plain(read)
 
     if read[:channel] == channel and read[:cursor] == cursor and is_binary(read[:data]) and
-         byte_size(read.data) <= maximum,
-       do: {:ok, :read, Map.take(read, [:channel, :cursor, :next_cursor, :data, :eof?, :gap])},
+         byte_size(read.data) <= maximum and
+         (is_nil(read[:truncation]) or
+            (read[:truncation] in [:read_failure, :drain_timeout] and read[:eof?] == true and
+               read.data == "" and read[:gap] == nil and read[:next_cursor] == cursor)),
+       do:
+         {:ok, :read,
+          Map.take(read, [:channel, :cursor, :next_cursor, :data, :eof?, :gap, :truncation])},
        else: :error
   end
 

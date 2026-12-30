@@ -746,18 +746,31 @@ defmodule Snakepit.Worker.Guest.State do
     end
   end
 
-  defp read(s, channel, cursor, %{
-         channel: channel,
-         cursor: cursor,
-         next_cursor: next,
-         data: data,
-         eof?: eof,
-         gap: gap
-       })
+  defp read(
+         s,
+         channel,
+         cursor,
+         %{
+           channel: channel,
+           cursor: cursor,
+           next_cursor: next,
+           data: data,
+           eof?: eof,
+           gap: gap
+         } = read
+       )
        when is_integer(next) and is_binary(data) and is_boolean(eof) do
     cond do
       cursor != s[channel] or next < cursor ->
         fail(s, :invalid_stream_cursor)
+
+      reason = read[:truncation] ->
+        s = emit(s, {:diagnostic, :stream_truncated, %{channel: channel, reason: reason}})
+
+        case channel do
+          :stdout -> fail(s, :stdout_truncated)
+          :stderr -> read_data(s, channel, cursor, next, data, eof)
+        end
 
       gap != nil ->
         read_gap(s, gap, channel, cursor, next, data, eof)

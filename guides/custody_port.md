@@ -66,6 +66,9 @@ Notifications are `{:observation, subscription, sequence, facts}`. Reads retain
 operation ID, input offset, accepted/written byte counts and receipt state.
 The native final result is projected without dropping root or stream evidence.
 
+A native drain timeout or read failure is a truncated end marker. Preserve the
+reason for diagnostics. End stderr without retry. Retire on truncated stdout
+and await separate physical cleanup evidence.
 A positive stderr gap advances and acknowledges the cursor with a diagnostic.
 A stdout gap loses protocol integrity. EOF is explicit; empty non-EOF cannot
 spin. Terminal bytes are consumed before acknowledgment. A copied receipt

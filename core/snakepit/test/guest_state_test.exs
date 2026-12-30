@@ -69,6 +69,36 @@ defmodule Snakepit.Worker.Guest.StateTest do
     refute Enum.any?(effects, &match?({:custody, _, {:read, _, _, _}, _, _}, &1))
   end
 
+  test "native truncation preserves the reason and ends protocol authority only for stdout" do
+    for channel <- [:stdout, :stderr], reason <- [:drain_timeout, :read_failure] do
+      {state, token} = reading(channel)
+
+      read = %{
+        channel: channel,
+        cursor: 0,
+        next_cursor: 0,
+        data: "",
+        eof?: true,
+        gap: nil,
+        truncation: reason
+      }
+
+      command = {:read, channel, 0, 100}
+      assert {:ok, :read, result} = Snakepit.Custody.result(command, {:ok, read}, %{})
+      {next, effects} = step(state, {:custody, {:result, token, :read, result}})
+      assert {:diagnostic, :stream_truncated, %{channel: channel, reason: reason}} in effects
+
+      if channel == :stdout do
+        assert next.phase == :closing
+        assert Enum.any?(effects, &match?({:custody, _, :kill, _, _}, &1))
+      else
+        assert next.phase == :ready and MapSet.member?(next.eof, :stderr)
+      end
+
+      assert :error = Snakepit.Custody.result(command, {:ok, %{read | eof?: false}}, %{})
+    end
+  end
+
   test "stderr gap is consumed and acknowledged, stdout gap retires custody" do
     for channel <- [:stderr, :stdout] do
       {state, token} = reading(channel)
