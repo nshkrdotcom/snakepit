@@ -2,6 +2,29 @@ defmodule Snakepit.Sub.Independent.CustodyAdapterTest do
   use ExUnit.Case, async: true
   alias Snakepit.Sub.Independent
 
+  test "reject invalid custody before reserving a record" do
+    client = %SubInd.Client{route: %{profiles: %{"guest" => "pin"}}, host: "host", provider: nil}
+
+    c = %{
+      client: client,
+      namespace: <<1::128>>,
+      containment: :strong,
+      profile: "guest",
+      record: Path.expand("unused")
+    }
+
+    assert Independent.valid?(c)
+
+    for invalid <- [
+          %{c | namespace: <<0::128>>},
+          put_in(c.client.host, ""),
+          %{c | profile: nil},
+          %{c | profile: "other"}
+        ] do
+      assert {:error, %{code: :invalid_custody}} = Independent.launch(%{}, invalid)
+    end
+  end
+
   test "safe failure of a later command cannot erase an accepted prepare" do
     ticket = make_ref()
     acquire = make_ref()

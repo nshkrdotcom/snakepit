@@ -38,13 +38,14 @@ defmodule Snakepit.Sub.Independent do
 
   def valid?(
         %{
-          client: %SubInd.Client{route: route},
-          namespace: <<_::128>>,
+          client: %SubInd.Client{host: host, route: route},
+          namespace: <<_::128>> = namespace,
           record: path,
           containment: scope
         } = c
       ) do
-    is_binary(path) and Path.type(path) == :absolute and
+    namespace != <<0::128>> and SubInd.Client.host?(host) and is_binary(path) and
+      Path.type(path) == :absolute and
       Map.keys(c) --
         [:client, :namespace, :record, :containment, :profile, :lease_ms, :reserve_ms] == [] and
       is_integer(Map.get(c, :lease_ms, 30_000)) and Map.get(c, :lease_ms, 30_000) in 3000..300_000 and
@@ -60,7 +61,7 @@ defmodule Snakepit.Sub.Independent do
       scope == Binding.containment() and not Map.has_key?(c, :profile)
     else
       scope in [:strong, :group] and is_map(route) and is_map(Map.get(route, :profiles)) and
-        Map.has_key?(route.profiles, c[:profile])
+        is_binary(c[:profile]) and c.profile != "" and Map.has_key?(route.profiles, c.profile)
     end
   end
 

@@ -26,7 +26,7 @@ mix test --warnings-as-errors --seed 41
 For the full path, keep `snakepit`, `snakebridge` and `sub_pinned` as sibling checkouts. Create the isolated Sub source checkout once from the parent directory.
 
 ```sh
-git clone --depth 1 --revision=cde80cda724a4778209df22e921ca4637747ba03 https://github.com/nshkrdotcom/sub.git sub_pinned
+git clone --depth 1 --revision=741bcfb75e3ecea2c9123eb74440445cea1d0cdf https://github.com/nshkrdotcom/sub.git sub_pinned
 ```
 
 Follow the [example prerequisites](https://github.com/nshkrdotcom/snakebridge/tree/main/examples#prerequisites) for uv, Cargo and the native toolchain. From the Snakepit root on Linux or WSL, run
