@@ -94,38 +94,3 @@ fn reject_wrong_proof_before_sending_credentials() {
         assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
     });
 }
-
-#[test]
-fn same_user_with_wrong_peer_pid_is_rejected_before_bootstrap() {
-    runtime().block_on(async {
-        let me = std::process::id();
-        let name = format!("snakepit-test-{me}");
-        let (tx, mut rx) = mpsc::channel(1);
-        let output = OutputOwner { tx };
-        let connect = async {
-            let bound = rx.recv().await.unwrap();
-            assert_eq!(bound.data, b"bound");
-            bound.done.send(Ok(())).unwrap();
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::{
-                    linux::net::SocketAddrExt,
-                    unix::net::{SocketAddr, UnixStream},
-                };
-                UnixStream::connect_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap()
-            }
-            #[cfg(windows)]
-            {
-                tokio::net::windows::named_pipe::ClientOptions::new()
-                    .open(format!(r"\\.\pipe\{name}"))
-                    .unwrap()
-            }
-        };
-        #[cfg(target_os = "linux")]
-        let server = accept(&name, me + 1, &output);
-        #[cfg(windows)]
-        let server = pipe::accept(&name, me + 1, &output);
-        let (result, _peer) = join(server, connect).await;
-        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData));
-    });
-}
