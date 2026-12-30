@@ -21,7 +21,7 @@ defmodule Snakepit.SubInd.MixProject do
         dep(:snakepit, "~> 1.0.0", "../../core/snakepit"),
         dep(:snakepit_core, "~> 1.0.0", "../../core/snakepit_core"),
         dep(:sub_core, "~> 0.1.0", "../../../sub_pinned/core/sub_core"),
-        dep(:sub_ind, "~> 0.1.0", "../../../sub_pinned/apps/sub_ind")
+        dep(:sub_ind_core, "~> 0.1.0", "../../../sub_pinned/core/sub_ind_core")
       ]
     ]
   end

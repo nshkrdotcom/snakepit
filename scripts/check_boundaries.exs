@@ -7,7 +7,7 @@ expected = %{
   "core/snakepit_runtime" => {:snakepit_runtime, [:snakepit, :snakepit_core]},
   "extensions/snakepit_sub" => {:snakepit_sub, [:snakepit_core, :snakepit, :sub_core, :sub]},
   "extensions/snakepit_sub_ind" =>
-    {:snakepit_sub_ind, [:snakepit_core, :snakepit, :sub_core, :sub_ind]},
+    {:snakepit_sub_ind, [:snakepit_core, :snakepit, :sub_core, :sub_ind_core]},
   "integration/contracts" => {:snakepit_contracts, [:snakepit, :snakepit_core]}
 }
 
