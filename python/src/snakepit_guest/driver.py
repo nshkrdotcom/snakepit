@@ -108,7 +108,7 @@ def receive(source, header=None):
 def response(packet, body):
     return encode(
         dict(
-            protocol=2,
+            protocol=3,
             kind="reply",
             status="ok",
             method=packet["method"],

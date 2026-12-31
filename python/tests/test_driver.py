@@ -14,7 +14,7 @@ SESSION = dict(worker_id="w", authority_epoch="2" * 32, domain_epoch="3" * 32,
 
 
 def packet(method, body):
-    return encode(dict(protocol=2, kind="request", method=method, call_id="6" * 32, body=body))
+    return encode(dict(protocol=3, kind="request", method=method, call_id="6" * 32, body=body))
 
 
 def hello(worker="w", **overrides):

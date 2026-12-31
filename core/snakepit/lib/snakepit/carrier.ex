@@ -2,7 +2,7 @@ defmodule Snakepit.Carrier do
   @moduledoc """
   Pluggable framed byte-carrier behaviour for serial guest channels.
 
-  A carrier owns moving opaque length-prefixed PG2 frames (and the local
+  A carrier owns moving opaque length-prefixed PG3 frames (and the local
   bootstrap/bind/connect handshake when applicable) between `Snakepit.Worker.Guest`
   and a guest process, independently of process custody (`Snakepit.Custody`).
   """

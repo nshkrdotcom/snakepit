@@ -91,7 +91,8 @@ pub fn read_frame(input: &mut impl Read) -> Result<(Value, Vec<u8>)> {
     if !fields(&v, "kind protocol method call_id body") || !valid_id(&v["call_id"], 32) {
         return Err("envelope");
     }
-    Ok((v, raw.to_vec()))
+    let owned_raw = if raw.is_empty() { Vec::new() } else { buf };
+    Ok((v, owned_raw))
 }
 
 use serde_json::json;
@@ -107,7 +108,7 @@ fn id() -> Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 fn response(packet: &Value, body: Value) -> Value {
-    let mut frame = json!({"protocol":2,"kind":"reply","method":packet["method"],"status":"ok","call_id":packet["call_id"]});
+    let mut frame = json!({"protocol":3,"kind":"reply","method":packet["method"],"status":"ok","call_id":packet["call_id"]});
     frame["body"] = body;
     frame
 }

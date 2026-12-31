@@ -19,7 +19,7 @@ defmodule Snakepit.Core.GuestMessage do
 
   def request(method, id, body),
     do: %{
-      "protocol" => 2,
+      "protocol" => 3,
       "kind" => "request",
       "method" => method,
       "call_id" => id,
@@ -63,7 +63,7 @@ defmodule Snakepit.Core.GuestMessage do
 
   def reply(
         %{
-          "protocol" => 2,
+          "protocol" => 3,
           "kind" => "reply",
           "method" => method,
           "status" => "ok",

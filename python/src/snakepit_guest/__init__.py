@@ -1,24 +1,66 @@
-"""Strict serial guest frames with bounded metadata and contiguous raw slices."""
+"""Strict serial PG3 (D03 compact binary) guest frames with bounded pre-allocation."""
 
-import json
-from json.decoder import scanstring as _scanstring
 import math
 import re
 import struct
 
 FRAME = 8_388_608
 META = 1_048_576
-JSON_LIMIT = 7 * META
-MAX_JSON_NODES = 131_072
-MAX_JSON_TEXT_BYTES = 2 * META
-MAX_JSON_DEPTH = 112
+PROTOCOL = 3
+MAGIC = b"PG3\x00"
+MAX_NODES = 131_072
+MAX_TEXT_BYTES = 2 * META
+MAX_DEPTH = 112
+MAX_TYPED_DEPTH = 32
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
+_U64_MIN = 1 << 63
+_U64_MAX = (1 << 64) - 1
+
+# Generic / envelope tags
+_T_NULL = 0x00
+_T_FALSE = 0x01
+_T_TRUE = 0x02
+_T_I64 = 0x03
+_T_U64 = 0x04
+_T_F64 = 0x05
+_T_STR = 0x06
+_T_LIST = 0x07
+_T_OBJ = 0x08
+
+# Compact typed guest value tags
+_V_NULL = 0x10
+_V_FALSE = 0x11
+_V_TRUE = 0x12
+_V_I64 = 0x13
+_V_U64 = 0x14
+_V_BIGINT = 0x15
+_V_F64 = 0x16
+_V_STR = 0x17
+_V_BYTES = 0x18
+_V_LIST = 0x19
+_V_MAP = 0x1A
+_V_HANDLE = 0x1B
+_V_EXT = 0x1C
+_V_SLOTS = 0x1D
+
+_PACK_U32 = struct.Struct(">I").pack
+_PACK_I64 = struct.Struct(">q").pack
+_PACK_U64 = struct.Struct(">Q").pack
+_PACK_F64 = struct.Struct(">d").pack
+_UNPACK_U32 = struct.Struct(">I").unpack_from
+_UNPACK_I64 = struct.Struct(">q").unpack_from
+_UNPACK_U64 = struct.Struct(">Q").unpack_from
+_UNPACK_F64 = struct.Struct(">d").unpack_from
+
 METHODS = frozenset(("hello", "invoke", "renew", "close", "cancel", "settlement"))
 _INTEGER = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
-_WS = re.compile(r"[ \t\n\r]*")
-_NUM = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-_HANDLE_FIELDS = frozenset(("authority_id", "authority_epoch", "domain_id", "domain_epoch",
-                            "scope_id", "scope_generation", "owner_id", "id", "kind"))
+_SLOT_IDENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
+_HANDLE_FIELDS = frozenset((
+    "authority_id", "authority_epoch", "domain_id", "domain_epoch",
+    "scope_id", "scope_generation", "owner_id", "id", "kind",
+))
 
 
 def require(condition):
@@ -39,182 +81,52 @@ def identity(value):
     return type(value) is str and _HEX_ID.fullmatch(value) is not None and value != "0" * 32
 
 
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
+def _utf8(value, maximum=META, minimum=0):
+    if type(value) is not str:
+        raise ValueError("expected string")
+    try:
+        raw = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("invalid utf-8") from exc
+    if not (minimum <= len(raw) <= maximum):
+        raise ValueError("string length")
+    return raw
 
 
-def _integer(raw):
-    require(len(raw) <= 20)
-    value = int(raw)
-    require(-(2**63) <= value < 2**64)
-    return value
-
-
-def _float(raw):
-    value = float(raw)
-    require(math.isfinite(value))
-    return value
-
-
-def _parse_bounded_json(raw_str):
-    """Streaming RFC-8259 JSON parser charging depth, nodes, UTF-8 text bytes,
-    and duplicate keys BEFORE materializing collections."""
-    n = len(raw_str)
-    ws_match = _WS.match
-    num_match = _NUM.match
-    nodes = 0
-    text_bytes = 0
-
-    def charge_node():
-        nonlocal nodes
-        nodes += 1
-        if nodes > MAX_JSON_NODES:
-            raise ValueError("json node budget")
-
-    def read_str(idx):
-        nonlocal text_bytes
-        charge_node()
+def _valid_slots(value):
+    if type(value) is not dict or value.get("type") != "slots" or set(value) != {"type", "value"}:
+        return False
+    pairs = value["value"]
+    if type(pairs) is not list or len(pairs) > 64:
+        return False
+    prev = None
+    for pair in pairs:
+        if type(pair) is not list or len(pair) != 2:
+            return False
+        name, item = pair
+        if type(name) is not str or _SLOT_IDENT.fullmatch(name) is None:
+            return False
+        if prev is not None and name <= prev:
+            return False
         try:
-            s, nxt = _scanstring(raw_str, idx + 1, True)
-        except json.JSONDecodeError as exc:
-            raise ValueError("invalid json string") from exc
-        # Reject lone surrogates and enforce per-string + cumulative UTF-8 byte caps.
-        try:
-            blen = len(s.encode("utf-8"))
-        except UnicodeEncodeError as exc:
-            raise ValueError("invalid utf-8 string") from exc
-        if blen > META:
-            raise ValueError("string too large")
-        text_bytes += blen
-        if text_bytes > MAX_JSON_TEXT_BYTES:
-            raise ValueError("json text budget")
-        return s, nxt
-
-    def parse_value(idx, depth):
-        if depth > MAX_JSON_DEPTH:
-            raise ValueError("json depth")
-        idx = ws_match(raw_str, idx).end()
-        if idx >= n:
-            raise ValueError("unexpected end of json")
-        ch = raw_str[idx]
-        if ch == '"':
-            return read_str(idx)
-        if ch == "{":
-            charge_node()
-            if depth + 1 > MAX_JSON_DEPTH + 1:
-                raise ValueError("json depth")
-            obj = {}
-            idx = ws_match(raw_str, idx + 1).end()
-            if idx < n and raw_str[idx] == "}":
-                return obj, idx + 1
-            while True:
-                if idx >= n or raw_str[idx] != '"':
-                    raise ValueError("expected object key")
-                key, idx = read_str(idx)
-                if key in obj:
-                    raise ValueError("duplicate key")
-                idx = ws_match(raw_str, idx).end()
-                if idx >= n or raw_str[idx] != ":":
-                    raise ValueError("expected colon")
-                val, idx = parse_value(idx + 1, depth + 1)
-                obj[key] = val
-                idx = ws_match(raw_str, idx).end()
-                if idx >= n:
-                    raise ValueError("unterminated object")
-                sep = raw_str[idx]
-                if sep == "}":
-                    return obj, idx + 1
-                if sep != ",":
-                    raise ValueError("expected comma or }")
-                idx = ws_match(raw_str, idx + 1).end()
-        if ch == "[":
-            charge_node()
-            if depth + 1 > MAX_JSON_DEPTH + 1:
-                raise ValueError("json depth")
-            arr = []
-            idx = ws_match(raw_str, idx + 1).end()
-            if idx < n and raw_str[idx] == "]":
-                return arr, idx + 1
-            while True:
-                val, idx = parse_value(idx, depth + 1)
-                arr.append(val)
-                idx = ws_match(raw_str, idx).end()
-                if idx >= n:
-                    raise ValueError("unterminated array")
-                sep = raw_str[idx]
-                if sep == "]":
-                    return arr, idx + 1
-                if sep != ",":
-                    raise ValueError("expected comma or ]")
-                idx += 1
-        if ch == "t" and raw_str.startswith("true", idx):
-            charge_node()
-            return True, idx + 4
-        if ch == "f" and raw_str.startswith("false", idx):
-            charge_node()
-            return False, idx + 5
-        if ch == "n" and raw_str.startswith("null", idx):
-            charge_node()
-            return None, idx + 4
-        if ch == "-" or ("0" <= ch <= "9"):
-            m = num_match(raw_str, idx)
-            if m is None:
-                raise ValueError("invalid number")
-            charge_node()
-            tok = m.group(0)
-            if "." in tok or "e" in tok or "E" in tok:
-                return _float(tok), m.end()
-            return _integer(tok), m.end()
-        raise ValueError("unexpected json token")
-
-    val, end = parse_value(0, 0)
-    end = ws_match(raw_str, end).end()
-    if end != n:
-        raise ValueError("trailing json data")
-    return val
+            typed(item)
+        except ValueError:
+            return False
+        prev = name
+    return True
 
 
-def walk(value, convert, depth=0, budget=None):
-    """Visit raw slices in UTF-8 key order; bound every metadata scalar."""
-    if budget is None:
-        budget = [2 * META]
-    budget[0] -= 1
-    if depth > 112 or budget[0] < 0:
-        raise ValueError("frame depth or size")
-    if type(value) is list:
-        if len(value) > budget[0]:
-            raise ValueError("frame size")
-        return [walk(v, convert, depth + 1, budget) for v in value]
-    if type(value) is dict:
-        require(all(text(k) for k in value))
-        if len(value) > budget[0]:
-            raise ValueError("frame size")
-        budget[0] -= sum(len(k.encode("utf-8")) for k in value)
-        if budget[0] < 0:
-            raise ValueError("frame size")
-        if value.get("type") == "bytes":
-            require(set(value) == {"type", "value"})
-            return {"type": "bytes", "value": convert(value["value"])}
-        return {k: walk(v, convert, depth + 1, budget) for k, v in sorted(value.items())}
-    if type(value) is str:
-        require(text(value))
-        budget[0] -= len(value.encode("utf-8"))
-    elif type(value) is int:
-        require(-(2**63) <= value < 2**64)
-    elif type(value) is float:
-        require(math.isfinite(value))
-    else:
-        require(value is None or type(value) is bool)
-    if budget[0] < 0:
-        raise ValueError("frame size")
-    return value
+def _is_typed(value):
+    try:
+        typed(value)
+        return True
+    except ValueError:
+        return False
 
 
 def typed(value, *, handles=True, depth=0):
     """Validate the wire Value grammar, independently of profile capabilities."""
-    require(depth <= 32 and type(value) is dict and type(value.get("type")) is str)
+    require(depth <= MAX_TYPED_DEPTH and type(value) is dict and type(value.get("type")) is str)
     kind = value["type"]
     if kind == "null":
         require(set(value) == {"type"})
@@ -258,8 +170,6 @@ def typed(value, *, handles=True, depth=0):
 
 
 def _portable_budget(value, depth=0, state=None, *, copied=False):
-    # Same semantic budget as Core.Value: keys are nodes and byte payloads
-    # count once. This is independent of JSON framing depth/metadata size.
     if state is None:
         state = [0, 0, 0]
     kind = value["type"]
@@ -267,8 +177,8 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
     extra = {"boolean": 1, "float": 8}.get(kind, 0)
     if kind == "integer":
         parsed = int(child) if len(child) <= 20 else None
-        signed = parsed is not None and -(2**63) <= parsed < 2**63
-        unsigned = parsed is not None and 0 <= parsed < 2**64
+        signed = parsed is not None and _I64_MIN <= parsed <= _I64_MAX
+        unsigned = parsed is not None and 0 <= parsed <= _U64_MAX
         require(signed or (copied and unsigned) or not copied)
         extra = 8 if (signed or (copied and unsigned)) else len(child)
     elif copied and kind == "handle":
@@ -282,23 +192,22 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
         extra = len(value["namespace"].encode()) + len(value["name"].encode())
     state[0] += 1
     state[1] += extra
-    require(depth <= 32 and state[0] <= 10_000 and state[1] <= META)
+    require(depth <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
     if kind == "extension":
         _portable_budget(child, depth + 1, state, copied=copied)
     elif kind == "list":
         for item in child:
             _portable_budget(item, depth + 1, state, copied=copied)
     elif kind == "handle":
-        # Core represents an inert handle as its ordinary nine-field map.
         for key, item in child.items():
             state[0] += 2
             state[1] += len(key.encode()) + (8 if type(item) is int else len(item.encode()))
-            require(depth + 1 <= 32 and state[0] <= 10_000 and state[1] <= META)
+            require(depth + 1 <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
     elif kind == "map":
         for key, item in child:
             state[0] += 1
             state[1] += len(key.encode("utf-8"))
-            require(depth + 1 <= 32 and state[0] <= 10_000 and state[1] <= META)
+            require(depth + 1 <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
             _portable_budget(item, depth + 1, state, copied=copied)
 
 
@@ -315,7 +224,7 @@ def arguments(operation):
     for pair in pairs:
         require(type(pair) is list and len(pair) == 2)
         name, item = pair
-        require(type(name) is str and name > last and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", name))
+        require(type(name) is str and name > last and _SLOT_IDENT.fullmatch(name) is not None)
         last = name
         typed(item)
         if item["type"] == "handle":
@@ -344,7 +253,7 @@ def validate_root(message):
     if "type" in message:
         typed(message)
         return
-    require(type(message.get("protocol")) is int and message["protocol"] == 2)
+    require(type(message.get("protocol")) is int and message["protocol"] == PROTOCOL)
     require(type(message.get("method")) is str and message["method"] in METHODS)
     require(identity(message.get("call_id")))
     common = {"protocol", "kind", "method", "call_id"}
@@ -377,44 +286,457 @@ def _context(message, linked, request):
 def encode(value):
     validate_root(value)
     _context(value, True, None)
-    raw = bytearray()
+    out = bytearray(b"\x00\x00\x00\x00" + MAGIC)
+    nodes = 0
+    text_bytes = 0
 
-    def pack(data):
-        require(type(data) is bytes and len(data) <= META and len(raw) + len(data) <= FRAME)
-        descriptor = dict(offset=len(raw), length=len(data))
-        raw.extend(data)
-        return descriptor
+    def charge_nodes(delta):
+        nonlocal nodes
+        nodes += delta
+        if nodes > MAX_NODES:
+            raise ValueError("node budget")
 
-    meta = json.dumps(walk(value, pack), ensure_ascii=False, separators=(",", ":"),
-                      allow_nan=False).encode("utf-8")
-    size = 4 + len(meta) + len(raw)
-    if len(meta) > JSON_LIMIT or size > FRAME:
+    def write_str(s, maximum=META, minimum=0):
+        nonlocal text_bytes
+        raw = _utf8(s, maximum, minimum)
+        text_bytes += len(raw)
+        if text_bytes > MAX_TEXT_BYTES:
+            raise ValueError("text budget")
+        out.extend(_PACK_U32(len(raw)))
+        out.extend(raw)
+
+    def enc_generic(v, depth):
+        if depth > MAX_DEPTH:
+            raise ValueError("depth")
+        if v is None:
+            charge_nodes(1)
+            out.append(_T_NULL)
+        elif type(v) is bool:
+            charge_nodes(1)
+            out.append(_T_TRUE if v else _T_FALSE)
+        elif type(v) is int:
+            charge_nodes(1)
+            if _I64_MIN <= v <= _I64_MAX:
+                out.append(_T_I64)
+                out.extend(_PACK_I64(v))
+            elif _U64_MIN <= v <= _U64_MAX:
+                out.append(_T_U64)
+                out.extend(_PACK_U64(v))
+            else:
+                raise ValueError("integer range")
+        elif type(v) is float:
+            require(math.isfinite(v))
+            charge_nodes(1)
+            out.append(_T_F64)
+            out.extend(_PACK_F64(v))
+        elif type(v) is str:
+            charge_nodes(1)
+            out.append(_T_STR)
+            write_str(v)
+        elif type(v) is list:
+            charge_nodes(1)
+            if nodes + len(v) > MAX_NODES:
+                raise ValueError("node budget")
+            out.append(_T_LIST)
+            out.extend(_PACK_U32(len(v)))
+            for item in v:
+                enc_generic(item, depth + 1)
+        elif type(v) is dict:
+            if "type" in v:
+                if _valid_slots(v):
+                    enc_slots(v["value"], depth)
+                    return
+                if _is_typed(v):
+                    enc_typed(v, depth, 0)
+                    return
+                if v.get("type") == "bytes":
+                    raise ValueError("invalid bytes")
+            charge_nodes(1)
+            if nodes + len(v) * 2 > MAX_NODES:
+                raise ValueError("node budget")
+            out.append(_T_OBJ)
+            out.extend(_PACK_U32(len(v)))
+            for k in sorted(v.keys()):
+                charge_nodes(1)
+                write_str(k)
+                enc_generic(v[k], depth + 1)
+        else:
+            raise ValueError("unsupported type")
+        if len(out) > FRAME + 4:
+            raise ValueError("frame size")
+
+    def enc_slots(pairs, depth):
+        charge_nodes(1)
+        out.append(_V_SLOTS)
+        out.extend(_PACK_U32(len(pairs)))
+        for name, item in pairs:
+            charge_nodes(1)
+            write_str(name, 64, 1)
+            enc_typed(item, depth + 1, 0)
+
+    def enc_typed(v, depth, tdepth):
+        if depth > MAX_DEPTH or tdepth > MAX_TYPED_DEPTH:
+            raise ValueError("depth")
+        kind = v["type"]
+        if kind == "null":
+            charge_nodes(1)
+            out.append(_V_NULL)
+        elif kind == "boolean":
+            charge_nodes(1)
+            out.append(_V_TRUE if v["value"] else _V_FALSE)
+        elif kind == "integer":
+            charge_nodes(1)
+            digits = v["value"]
+            if len(digits) <= 20:
+                n = int(digits)
+                if _I64_MIN <= n <= _I64_MAX:
+                    out.append(_V_I64)
+                    out.extend(_PACK_I64(n))
+                elif _U64_MIN <= n <= _U64_MAX:
+                    out.append(_V_U64)
+                    out.extend(_PACK_U64(n))
+                else:
+                    out.append(_V_BIGINT)
+                    write_str(digits, 4096, 1)
+            else:
+                out.append(_V_BIGINT)
+                write_str(digits, 4096, 1)
+        elif kind == "float":
+            charge_nodes(1)
+            out.append(_V_F64)
+            out.extend(_PACK_F64(v["value"]))
+        elif kind == "string":
+            charge_nodes(1)
+            out.append(_V_STR)
+            write_str(v["value"])
+        elif kind == "bytes":
+            charge_nodes(1)
+            b = v["value"]
+            out.append(_V_BYTES)
+            out.extend(_PACK_U32(len(b)))
+            out.extend(b)
+        elif kind == "list":
+            charge_nodes(1)
+            items = v["value"]
+            out.append(_V_LIST)
+            out.extend(_PACK_U32(len(items)))
+            for item in items:
+                enc_typed(item, depth + 1, tdepth + 1)
+        elif kind == "map":
+            charge_nodes(1)
+            pairs = v["value"]
+            out.append(_V_MAP)
+            out.extend(_PACK_U32(len(pairs)))
+            for k, item in pairs:
+                charge_nodes(1)
+                write_str(k)
+                enc_typed(item, depth + 1, tdepth + 1)
+        elif kind == "handle":
+            charge_nodes(10)
+            h = v["value"]
+            out.append(_V_HANDLE)
+            write_str(h["authority_id"], 256, 1)
+            out.extend(bytes.fromhex(h["authority_epoch"]))
+            write_str(h["domain_id"], 256, 1)
+            out.extend(bytes.fromhex(h["domain_epoch"]))
+            out.extend(bytes.fromhex(h["scope_id"]))
+            out.extend(_PACK_U32(h["scope_generation"]))
+            write_str(h["owner_id"], 256, 1)
+            out.extend(bytes.fromhex(h["id"]))
+            write_str(h["kind"], 256, 1)
+        elif kind == "extension":
+            charge_nodes(3)
+            out.append(_V_EXT)
+            write_str(v["namespace"], 256, 1)
+            write_str(v["name"], 256, 1)
+            enc_typed(v["value"], depth + 1, tdepth + 1)
+        else:
+            raise ValueError("typed value")
+        if len(out) > FRAME + 4:
+            raise ValueError("frame size")
+
+    enc_generic(value, 0)
+    size = len(out) - 4
+    if not (5 <= size <= FRAME):
         raise ValueError("frame size")
-    return struct.pack(">II", size, len(meta)) + meta + raw
+    struct.pack_into(">I", out, 0, size)
+    return bytes(out)
 
 
 def decode(frame, *, linked=False, request=None):
     require(type(frame) is bytes and 9 <= len(frame) <= FRAME + 4)
-    size, n = struct.unpack_from(">II", frame)
-    require(5 <= size <= FRAME and size == len(frame) - 4 and 1 <= n <= min(size - 4, JSON_LIMIT))
-    pos = n + 8
+    size = _UNPACK_U32(frame, 0)[0]
+    require(5 <= size <= FRAME and size == len(frame) - 4)
+    require(frame[4:8] == MAGIC)
 
-    def unpack(d):
+    total_len = len(frame)
+    pos = 8
+    nodes = 0
+    text_bytes = 0
+
+    def charge_nodes(delta):
+        nonlocal nodes
+        nodes += delta
+        if nodes > MAX_NODES:
+            raise ValueError("node budget")
+
+    def read_u32():
         nonlocal pos
-        require(type(d) is dict and set(d) == {"offset", "length"}
-                and type(d["offset"]) is int and d["offset"] == pos - n - 8
-                and type(d["length"]) is int and 0 <= d["length"] <= META)
-        start = pos
-        pos += d["length"]
-        require(pos <= len(frame))
-        return frame[start:pos]
+        if pos + 4 > total_len:
+            raise ValueError("truncated")
+        val = _UNPACK_U32(frame, pos)[0]
+        pos += 4
+        return val
+
+    def read_str(minimum=0, maximum=META):
+        nonlocal pos, text_bytes
+        length = read_u32()
+        if not (minimum <= length <= maximum) or pos + length > total_len:
+            raise ValueError("string length")
+        text_bytes += length
+        if text_bytes > MAX_TEXT_BYTES:
+            raise ValueError("text budget")
+        raw = frame[pos:pos + length]
+        pos += length
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("utf-8") from exc
+
+    def read_id16():
+        nonlocal pos
+        if pos + 16 > total_len:
+            raise ValueError("truncated")
+        raw = frame[pos:pos + 16]
+        pos += 16
+        if raw == b"\x00" * 16:
+            raise ValueError("zero id")
+        return raw.hex()
+
+    def read_f64():
+        nonlocal pos
+        if pos + 8 > total_len:
+            raise ValueError("truncated")
+        val = _UNPACK_F64(frame, pos)[0]
+        pos += 8
+        if not math.isfinite(val):
+            raise ValueError("non-finite float")
+        return val
+
+    def dec_generic(depth):
+        nonlocal pos
+        if depth > MAX_DEPTH or pos >= total_len:
+            raise ValueError("depth or truncated")
+        tag = frame[pos]
+        pos += 1
+        if tag == _T_NULL:
+            charge_nodes(1)
+            return None
+        if tag == _T_FALSE:
+            charge_nodes(1)
+            return False
+        if tag == _T_TRUE:
+            charge_nodes(1)
+            return True
+        if tag == _T_I64:
+            charge_nodes(1)
+            if pos + 8 > total_len:
+                raise ValueError("truncated")
+            val = _UNPACK_I64(frame, pos)[0]
+            pos += 8
+            return val
+        if tag == _T_U64:
+            charge_nodes(1)
+            if pos + 8 > total_len:
+                raise ValueError("truncated")
+            val = _UNPACK_U64(frame, pos)[0]
+            pos += 8
+            if val < _U64_MIN:
+                raise ValueError("non-canonical u64")
+            return val
+        if tag == _T_F64:
+            charge_nodes(1)
+            return read_f64()
+        if tag == _T_STR:
+            charge_nodes(1)
+            return read_str()
+        if tag == _T_LIST:
+            charge_nodes(1)
+            count = read_u32()
+            if count > total_len - pos or nodes + count > MAX_NODES:
+                raise ValueError("list budget")
+            return [dec_generic(depth + 1) for _ in range(count)]
+        if tag == _T_OBJ:
+            charge_nodes(1)
+            count = read_u32()
+            if count * 5 > total_len - pos or nodes + count * 2 > MAX_NODES:
+                raise ValueError("object budget")
+            obj = {}
+            prev = None
+            for _ in range(count):
+                charge_nodes(1)
+                key = read_str()
+                if prev is not None and key <= prev:
+                    raise ValueError("object key order")
+                prev = key
+                obj[key] = dec_generic(depth + 1)
+            if "type" in obj and (obj["type"] == "bytes" or _is_typed(obj) or _valid_slots(obj)):
+                raise ValueError("non-canonical object")
+            return obj
+        if tag == _V_SLOTS:
+            charge_nodes(1)
+            count = read_u32()
+            if count > 64 or count * 6 > total_len - pos or nodes + count * 2 > MAX_NODES:
+                raise ValueError("slots budget")
+            pairs = []
+            prev = None
+            for _ in range(count):
+                charge_nodes(1)
+                name = read_str(1, 64)
+                if _SLOT_IDENT.fullmatch(name) is None or (prev is not None and name <= prev):
+                    raise ValueError("slot name")
+                prev = name
+                if pos >= total_len:
+                    raise ValueError("truncated")
+                vtag = frame[pos]
+                pos += 1
+                pairs.append([name, dec_typed(vtag, depth + 1, 0)])
+            return {"type": "slots", "value": pairs}
+        if _V_NULL <= tag <= _V_EXT:
+            return dec_typed(tag, depth, 0)
+        raise ValueError("unknown tag")
+
+    def dec_typed(tag, depth, tdepth):
+        nonlocal pos
+        if depth > MAX_DEPTH or tdepth > MAX_TYPED_DEPTH:
+            raise ValueError("depth")
+        if tag == _V_NULL:
+            charge_nodes(1)
+            return {"type": "null"}
+        if tag == _V_FALSE:
+            charge_nodes(1)
+            return {"type": "boolean", "value": False}
+        if tag == _V_TRUE:
+            charge_nodes(1)
+            return {"type": "boolean", "value": True}
+        if tag == _V_I64:
+            charge_nodes(1)
+            if pos + 8 > total_len:
+                raise ValueError("truncated")
+            val = _UNPACK_I64(frame, pos)[0]
+            pos += 8
+            return {"type": "integer", "value": str(val)}
+        if tag == _V_U64:
+            charge_nodes(1)
+            if pos + 8 > total_len:
+                raise ValueError("truncated")
+            val = _UNPACK_U64(frame, pos)[0]
+            pos += 8
+            if val < _U64_MIN:
+                raise ValueError("non-canonical u64")
+            return {"type": "integer", "value": str(val)}
+        if tag == _V_BIGINT:
+            charge_nodes(1)
+            digits = read_str(1, 4096)
+            if _INTEGER.fullmatch(digits) is None:
+                raise ValueError("invalid bigint")
+            if len(digits) <= 20:
+                n = int(digits)
+                if _I64_MIN <= n <= _U64_MAX:
+                    raise ValueError("non-canonical bigint")
+            return {"type": "integer", "value": digits}
+        if tag == _V_F64:
+            charge_nodes(1)
+            return {"type": "float", "value": read_f64()}
+        if tag == _V_STR:
+            charge_nodes(1)
+            return {"type": "string", "value": read_str()}
+        if tag == _V_BYTES:
+            charge_nodes(1)
+            length = read_u32()
+            if length > META or pos + length > total_len:
+                raise ValueError("bytes length")
+            data = frame[pos:pos + length]
+            pos += length
+            return {"type": "bytes", "value": data}
+        if tag == _V_LIST:
+            charge_nodes(1)
+            count = read_u32()
+            if count > 10_000 or count > total_len - pos or nodes + count > MAX_NODES:
+                raise ValueError("list budget")
+            items = []
+            for _ in range(count):
+                if pos >= total_len:
+                    raise ValueError("truncated")
+                t = frame[pos]
+                pos += 1
+                items.append(dec_typed(t, depth + 1, tdepth + 1))
+            return {"type": "list", "value": items}
+        if tag == _V_MAP:
+            charge_nodes(1)
+            count = read_u32()
+            if count > 10_000 or count * 5 > total_len - pos or nodes + count * 2 > MAX_NODES:
+                raise ValueError("map budget")
+            pairs = []
+            seen = set()
+            for _ in range(count):
+                charge_nodes(1)
+                key = read_str()
+                if key in seen:
+                    raise ValueError("duplicate map key")
+                seen.add(key)
+                if pos >= total_len:
+                    raise ValueError("truncated")
+                t = frame[pos]
+                pos += 1
+                pairs.append([key, dec_typed(t, depth + 1, tdepth + 1)])
+            return {"type": "map", "value": pairs}
+        if tag == _V_HANDLE:
+            charge_nodes(10)
+            auth_id = read_str(1, 256)
+            auth_ep = read_id16()
+            dom_id = read_str(1, 256)
+            dom_ep = read_id16()
+            scope_id = read_id16()
+            scope_gen = read_u32()
+            owner_id = read_str(1, 256)
+            hid = read_id16()
+            hkind = read_str(1, 256)
+            return {
+                "type": "handle",
+                "value": {
+                    "authority_id": auth_id,
+                    "authority_epoch": auth_ep,
+                    "domain_id": dom_id,
+                    "domain_epoch": dom_ep,
+                    "scope_id": scope_id,
+                    "scope_generation": scope_gen,
+                    "owner_id": owner_id,
+                    "id": hid,
+                    "kind": hkind,
+                },
+            }
+        if tag == _V_EXT:
+            charge_nodes(3)
+            ns = read_str(1, 256)
+            name = read_str(1, 256)
+            if pos >= total_len:
+                raise ValueError("truncated")
+            t = frame[pos]
+            pos += 1
+            return {
+                "type": "extension",
+                "namespace": ns,
+                "name": name,
+                "value": dec_typed(t, depth + 1, tdepth + 1),
+            }
+        raise ValueError("invalid typed tag")
 
     try:
-        meta = _parse_bounded_json(frame[8:pos].decode("utf-8"))
-        message = walk(meta, unpack)
-    except (UnicodeError, RecursionError) as exc:
+        message = dec_generic(0)
+    except RecursionError as exc:
         raise ValueError("invalid guest frame") from exc
-    require(pos == len(frame))
+    require(pos == total_len)
     validate_root(message)
     _context(message, linked, request)
     return message

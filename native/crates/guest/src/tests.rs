@@ -74,7 +74,7 @@ impl Write for Sink {
     }
 }
 fn request(method: &str, body: Value) -> Vec<u8> {
-    encode(&json!({"protocol":2,"kind":"request","method":method,"call_id":"11111111111111111111111111111111","body":body}), &[]).unwrap()
+    encode(&json!({"protocol":3,"kind":"request","method":method,"call_id":"11111111111111111111111111111111","body":body}), &[]).unwrap()
 }
 fn hello(worker: &str, leased: bool) -> Vec<u8> {
     request(

@@ -3,7 +3,7 @@ from snakepit_guest import META, arguments, encode, decode, error
 
 
 def failure(details):
-    return dict(protocol=2, kind="reply", method="invoke", call_id="1" * 32,
+    return dict(protocol=3, kind="reply", method="invoke", call_id="1" * 32,
                 status="unknown", error=dict(code="test", message="", details=details))
 
 
