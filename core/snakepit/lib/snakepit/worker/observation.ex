@@ -1,134 +1,103 @@
 defmodule Snakepit.Worker.Observation do
-  @moduledoc "Bounded best-effort diagnostics. Observations grant no authority."
-  # Each owning shell reserves one fixed callback worker for its lifetime.
-  # There is one admitted event and no waiting queue. A slow callback drops
-  # further observations; no timeout creates replacement diagnostic capacity.
-  @keys [:worker_id, :request_id, :attempt_id, :call_id, :delivery_seq, :session_id,
-    :incarnation_id, :knowledge_revision, :execution_status, :result_validity,
-    :resource_safety, :delivery_status, :admission, :readiness, :status, :reason]
+  @moduledoc """
+  Lossy diagnostics with one charged callback owner per preparing host process.
 
-  alias __MODULE__.Account
+  No callback runs in the execution, custody or scheduling control owner. There
+  is one accepted notification, including a running callback, and no queue. A
+  blocked callback retains that slot and its original worker; later events are
+  dropped. Callback completion, owner loss and worker termination never create
+  an execution or cleanup receipt. A dead diagnostic worker is not replaced.
+  """
+  @key {__MODULE__, :owner}
+  @metadata ~w(worker_id admission readiness status reason request_id attempt_id call_id delivery_seq session_id incarnation_id knowledge_revision execution_status result_validity resource_safety delivery_status)a
 
-  def open(nil), do: nil
-  def open(sink) when is_function(sink, 3) do
-    case Account.reserve(self(), sink, __MODULE__) do
-      nil -> nil
-      state -> Map.put(state, :monitor, Process.monitor(state.owner))
-    end
+  @doc "Prepare once in a stable host/supervisor; retain this lane in restarted child specifications."
+  def prepare(nil), do: nil
+  def prepare({:snakepit_diagnostic, worker, gate} = lane) when is_pid(worker) and is_reference(gate), do: lane
+  def prepare(sink) when is_function(sink, 3) do
+    {worker, gate, original} = owner(sink)
+    if sink === original, do: {:snakepit_diagnostic, worker, gate}, else: nil
   end
+  def prepare(_), do: nil
 
   def emit(nil, _, _, _), do: :ok
-  def emit(%{owner: owner, gate: gate}, event, measurements, metadata) do
-    if valid?(event, measurements, metadata) and :atomics.compare_exchange(gate, 1, 0, 1) == :ok do
-      send(owner, {:observation, event, measurements, metadata})
+
+  def emit(sink, event, measurements, metadata) when is_function(sink, 3) do
+    emit(prepare(sink), event, measurements, metadata)
+  end
+
+  def emit({:snakepit_diagnostic, worker, gate}, event, measurements, metadata) do
+    if bounded?(event, measurements, metadata) do
+      if Process.alive?(worker) and :atomics.compare_exchange(gate, 1, 0, 1) == :ok do
+        :atomics.add(gate, 2, 1)
+        send(worker, {:observation, event, measurements, metadata})
+      else
+        :atomics.add(gate, 3, 1)
+      end
     end
     :ok
   end
 
-  def pending?(nil), do: false
-  def pending?(%{gate: gate}), do: :atomics.get(gate, 1) != 0
-
-  def close(nil), do: :ok
-  def close(%{owner: owner, monitor: old_monitor}) do
-    Process.demonitor(old_monitor, [:flush])
-    monitor = Process.monitor(owner)
-    send(owner, :close)
-    # Actual callback completion and worker DOWN own retirement. This may
-    # remain unresolved after the caller has stopped accepting observations.
-    receive do {:DOWN, ^monitor, :process, ^owner, _} -> :ok end
-  end
-
-  defp valid?(event, measurements, metadata) do
-    event?(event) and measurements == %{} and
-      is_map(metadata) and not is_struct(metadata) and map_size(metadata) <= length(@keys) and
-      Enum.all?(metadata, fn {key, value} -> key in @keys and scalar?(value) end)
-  end
-  defp event?([:snakepit, a]), do: is_atom(a)
-  defp event?([:snakepit, a, b]), do: is_atom(a) and is_atom(b)
-  defp event?([:snakepit, a, b, c]), do: is_atom(a) and is_atom(b) and is_atom(c)
-  defp event?(_), do: false
-  defp scalar?(value) when is_binary(value), do: byte_size(value) <= 256
-  defp scalar?(value), do: is_atom(value) or (is_integer(value) and value >= 0 and value <= 18_446_744_073_709_551_615)
+  def emit(_, _, _, _), do: :ok
 
   @doc false
-  def run(parent, gate, sink), do: loop(parent, Process.monitor(parent), gate, sink)
+  def snapshot do
+    case Process.get(@key) do
+      nil -> %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
+      {worker, gate, _} -> %{capacity: 1, workers: if(Process.alive?(worker), do: 1, else: 0),
+        outstanding: :atomics.get(gate, 1), accepted: :atomics.get(gate, 2),
+        dropped: :atomics.get(gate, 3), completed: :atomics.get(gate, 4)}
+    end
+  end
 
-  defp loop(parent, monitor, gate, sink) do
+  @doc false
+  def snapshot({:snakepit_diagnostic, worker, gate}),
+    do: %{capacity: 1, workers: if(Process.alive?(worker), do: 1, else: 0),
+      outstanding: :atomics.get(gate, 1), accepted: :atomics.get(gate, 2),
+      dropped: :atomics.get(gate, 3), completed: :atomics.get(gate, 4)}
+  def snapshot(_), do: %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
+
+  defp owner(sink) do
+    case Process.get(@key) do
+      nil ->
+        parent = self()
+        gate = :atomics.new(4, signed: false)
+        worker = spawn(fn -> loop(sink, gate, Process.monitor(parent)) end)
+        entry = {worker, gate, sink}
+        Process.put(@key, entry)
+        entry
+      entry -> entry
+    end
+  end
+
+  defp loop(sink, gate, monitor) do
     receive do
       {:observation, event, measurements, metadata} ->
-        try do sink.(event, measurements, metadata)
-        rescue _ -> :ok
-        catch _, _ -> :ok end
+        try do
+          sink.(event, measurements, metadata)
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+        # Only the actual return from the callback frees its bounded slot.
+        :atomics.add(gate, 4, 1)
         :atomics.put(gate, 1, 0)
-        loop(parent, monitor, gate, sink)
-      :close -> :ok
-      {:DOWN, ^monitor, :process, ^parent, _} -> :ok
+        loop(sink, gate, monitor)
+      {:DOWN, ^monitor, :process, _, _} ->
+        :atomics.put(gate, 1, 1)
+        :ok
     end
   end
 
-  # Worker and Pool packages share one node-local effect account without a
-  # dependency from the neutral Core to either shell. At most 64 callback
-  # workers, including retiring or orphaned workers, exist under this account.
-  # The table's VM heir preserves every charge if the account itself crashes.
-  # A reservation interrupted before its PID was recorded remains fail-closed.
-  defmodule Account do
-    use GenServer
-    @name :snakepit_diagnostic_account
-    @table :snakepit_diagnostic_obligations
-    @capacity 64
-
-    def reserve(parent, sink, implementation) do
-      case GenServer.start(__MODULE__, nil, name: @name) do
-        {:ok, pid} -> request(pid, parent, sink, implementation)
-        {:error, {:already_started, pid}} -> request(pid, parent, sink, implementation)
-        _ -> nil
-      end
-    end
-    defp request(account, parent, sink, implementation) do
-      GenServer.call(account, {:reserve, parent, sink, implementation}, 5000)
-    catch :exit, _ -> nil end
-
-    @impl true
-    def init(nil) do
-      if :ets.whereis(@table) == :undefined do
-        :ets.new(@table, [:named_table, :public, :set, {:heir, Process.whereis(:init), :diagnostic_obligations}])
-        for slot <- 0..(@capacity - 1), do: :ets.insert(@table, {slot, :free})
-      end
-      monitors = Enum.reduce(:ets.tab2list(@table), %{}, fn
-        {slot, reference, pid}, acc when is_pid(pid) -> Map.put(acc, Process.monitor(pid), {slot, reference, pid})
-        _, acc -> acc
+  defp bounded?(event, measurements, metadata) do
+    is_list(event) and length(event) in 1..8 and Enum.all?(event, &is_atom/1) and
+      is_map(measurements) and map_size(measurements) <= 16 and
+      Enum.all?(measurements, fn {key, value} -> is_atom(key) and is_number(value) end) and
+      is_map(metadata) and map_size(metadata) <= 32 and
+      Enum.all?(metadata, fn {key, value} ->
+        key in @metadata and (is_atom(value) or is_integer(value) or
+          (is_binary(value) and byte_size(value) <= 256))
       end)
-      {:ok, monitors}
-    end
-
-    @impl true
-    def handle_call({:reserve, parent, sink, implementation}, _, monitors) do
-      available = Enum.find(:ets.tab2list(@table), &match?({_, :free}, &1))
-      if Process.alive?(parent) and available != nil do
-        {slot, :free} = available
-        reference = make_ref()
-        true = :ets.insert(@table, {slot, reference, :reserved})
-        gate = :atomics.new(1, signed: false)
-        worker = spawn(fn -> implementation.run(parent, gate, sink) end)
-        monitor = Process.monitor(worker)
-        true = :ets.insert(@table, {slot, reference, worker})
-        {:reply, %{owner: worker, gate: gate}, Map.put(monitors, monitor, {slot, reference, worker})}
-      else
-        {:reply, nil, monitors}
-      end
-    end
-    @impl true
-    def handle_info({:DOWN, monitor, :process, pid, _}, monitors) do
-      case Map.pop(monitors, monitor) do
-        {{slot, reference, ^pid}, remaining} ->
-          # Only actual DOWN for the original monitor/PID discharges this cell.
-          if :ets.lookup(@table, slot) == [{slot, reference, pid}],
-            do: :ets.insert(@table, {slot, :free})
-          {:noreply, remaining}
-        _ -> {:noreply, monitors}
-      end
-    end
-    def handle_info(_, monitors), do: {:noreply, monitors}
   end
-
 end

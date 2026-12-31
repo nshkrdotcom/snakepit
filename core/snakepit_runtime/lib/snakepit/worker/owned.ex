@@ -8,8 +8,9 @@ defmodule Snakepit.Worker.Owned do
   Endpoint names and custodian names may use the host's existing Registry.
 
   Initial endpoint failure leaves the custodian and this supervisor alive while
-  reclamation runs. A started Endpoint retains its unavailable control owner, and
-  neither successful cleanup nor an uncertain launch triggers a replacement.
+  reclamation runs. A created Endpoint remains visibly unavailable while its
+  original connection work retires; a refusal before creation leaves the child
+  `:undefined`. Neither cleanup nor uncertain launch triggers a replacement.
   The host explicitly restarts the whole pair after proof permits it.
 
   Before starting a host cohort, call the configured provider's `reconcile/1`.
@@ -19,9 +20,10 @@ defmodule Snakepit.Worker.Owned do
   use Supervisor
   alias Snakepit.Worker.{Endpoint, Lifecycle}
 
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  def start_link(opts), do: Supervisor.start_link(__MODULE__, prepare_diagnostics(opts), Keyword.take(opts, [:name]))
 
   def child_spec(opts) do
+    opts = prepare_diagnostics(opts)
     endpoint = Keyword.fetch!(opts, :endpoint)
 
     %{
@@ -31,12 +33,21 @@ defmodule Snakepit.Worker.Owned do
     }
   end
 
+  defp prepare_diagnostics(opts) do
+    opts = Keyword.put_new_lazy(opts, :effect_owner, fn -> Snakepit.Worker.Lifecycle.Effects.new(self()) end)
+    Keyword.update!(opts, :endpoint, fn endpoint ->
+      Keyword.update(endpoint, :telemetry_sink, nil, &Snakepit.Worker.Observation.prepare/1)
+    end)
+  end
+
   @impl true
   def init(opts) do
     custodian_name = Keyword.fetch!(opts, :custodian_name)
 
     lifecycle = [
       name: custodian_name,
+      effect_owner: Keyword.fetch!(opts, :effect_owner),
+      runtime_authority: Keyword.get(opts, :runtime_authority),
       provider: Keyword.fetch!(opts, :provider),
       intent: Keyword.fetch!(opts, :intent),
       provider_options: Keyword.get(opts, :provider_options, []),
@@ -44,6 +55,8 @@ defmodule Snakepit.Worker.Owned do
       shutdown_timeout_ms: Keyword.get(opts, :shutdown_timeout_ms, 10_000),
       telemetry_sink: Keyword.get(Keyword.fetch!(opts, :endpoint), :telemetry_sink)
     ]
+
+    lifecycle = if is_integer(opts[:original_end]), do: Keyword.put(lifecycle, :original_end, opts[:original_end]), else: lifecycle
 
     endpoint =
       opts |> Keyword.fetch!(:endpoint) |> Keyword.put(:ownership, {:owned, custodian_name})
@@ -68,8 +81,7 @@ defmodule Snakepit.Worker.Owned.EndpointStart do
   @moduledoc false
   alias Snakepit.Worker.{Endpoint, Lifecycle}
 
-  # This adapter handles configuration failure before an Endpoint owner exists.
-  # Its asynchronous binding startup keeps that owner alive on failure. A started Endpoint is
+  # This adapter changes only initial child-start failure. A started Endpoint is
   # still the supervised permanent child, so operational failures restart the
   # one_for_all pair and pass through the provider's recovery barrier.
   def start_link(options, custodian) do

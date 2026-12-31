@@ -101,40 +101,37 @@ if os.name != "nt":
             finally:driver._PERMIT_LOCK.release();os.close(reader)
 else:
     class NativeWindowsDeadlines(unittest.TestCase):
-        def test_startup_expiry_retains_exact_worker_until_real_join(self):
-            original = _PipeWorker._run
+        def test_missing_startup_signal_keeps_original_worker_until_actual_join(self):
             entered, release = threading.Event(), threading.Event()
-            owners, outcomes = [], []
-            def blocked_start(worker):
-                owners.append(worker)
+            original = _PipeWorker._run
+            workers, outcomes = [], []
+            def delayed(worker):
+                workers.append(worker)
                 entered.set()
                 release.wait()
                 original(worker)
             def construct():
                 try:
-                    _PipeWorker(time.monotonic() + 0.15)
+                    _PipeWorker(time.monotonic() + 0.1)
                 except BaseException as error:
                     outcomes.append(error)
-            with patch.object(_PipeWorker, "_run", blocked_start):
+            with patch.object(_PipeWorker, "_run", delayed):
                 caller = threading.Thread(target=construct)
                 caller.start()
                 try:
                     self.assertTrue(entered.wait(2))
-                    worker = owners[0]
-                    self.assertTrue(worker.startup_expired.wait(2))
+                    worker = workers[0]
+                    self.assertTrue(worker.cancel_requested.wait(2))
                     self.assertTrue(worker.retired)
-                    self.assertTrue(caller.is_alive())
+                    self.assertTrue(worker.stopping)
                     self.assertTrue(worker.thread.is_alive())
-                    self.assertFalse(worker.ready.is_set())
+                    self.assertTrue(caller.is_alive())
                     self.assertFalse(worker.joined.is_set())
                     self.assertEqual(worker.generation, 0)
                     self.assertEqual(outcomes, [])
-                    with self.assertRaises(ValueError):
-                        worker.perform("read", -1, 1, time.monotonic() + 1)
                     release.set()
                     caller.join(2)
                     self.assertFalse(caller.is_alive())
-                    self.assertFalse(worker.thread.is_alive())
                     self.assertTrue(worker.joined.is_set())
                     self.assertIsNone(worker.thread_handle)
                     self.assertEqual(len(outcomes), 1)
@@ -143,10 +140,40 @@ else:
                     release.set()
                     caller.join(2)
 
-        def test_expired_startup_does_not_allocate_a_worker(self):
-            with patch.object(threading.Thread, "start", side_effect=AssertionError("late worker")):
+        def test_expired_startup_never_allocates_another_worker(self):
+            with patch.object(threading.Thread, "start", side_effect=AssertionError("thread allocated after expiry")):
                 with self.assertRaises(DeadlineExpired):
                     _PipeWorker(time.monotonic())
+
+        def test_completed_read_observed_after_original_end_retires_exact_worker(self):
+            reader, writer = os.pipe()
+            worker = _PipeWorker(time.monotonic() + 2)
+            io = WindowsIO(worker, reader)
+            started = time.monotonic()
+            try:
+                os.write(writer, b"x")
+                # The native read really completes. The controlled acceptance
+                # clock crosses the same original end before its result can be
+                # returned, exercising the queued-completion race separately
+                # from cancellation acceptance and worker startup.
+                with patch("snakepit_guest.transport.monotonic",
+                           side_effect=[started, started, started + 3]):
+                    with self.assertRaises(DeadlineExpired):
+                        io.read(1, started + 2)
+                self.assertTrue(worker.completed.is_set())
+                self.assertEqual(worker.result, (1, b"x"))
+                self.assertTrue(worker.retired)
+                self.assertTrue(worker.joined.is_set())
+                self.assertFalse(worker.thread.is_alive())
+                self.assertIsNone(worker.thread_handle)
+                self.assertEqual(worker.owned, set())
+                with self.assertRaises(ValueError):
+                    io.read(1, time.monotonic() + 1)
+                self.assertEqual(worker.generation, 1)
+            finally:
+                worker.close()
+                os.close(writer)
+
         def cancellation_history(self, before_entry):
             reader,writer=os.pipe();worker=_PipeWorker(time.monotonic()+2);io=WindowsIO(worker,reader)
             original=worker.kernel.ReadFile;entered=threading.Event();release=threading.Event();outcome=[]

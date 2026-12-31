@@ -58,8 +58,8 @@ defmodule Snakepit.Worker.Guest.State do
       reading: MapSet.new(),
       local_phase: nil,
       carrier: nil,
-      carrier_owner: nil,
-      carrier_closing: false,
+      carrier_preparation: nil,
+      carrier_owned: false,
       final: nil,
       last_outcome: nil,
       recent_attempt: nil,
@@ -133,27 +133,14 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(s, :start) do
     {timer, s} = timer(s, s.startup_deadline)
     {token, s} = fresh(s)
-    %{s | startup_timer: timer, local_phase: :prepared,
+    %{s | startup_timer: timer, local_phase: :prepared, carrier_preparation: token,
       pending: Map.put(s.pending, token, %{command: :prepare_carrier, accepted: false,
         deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
     |> emit({:prepare_carrier, token, s.startup_deadline})
   end
 
-  defp event(s, {:carrier_owner_started, token}), do: %{s | carrier_owner: token}
-
-  defp event(%{carrier_owner: token} = s, {:carrier_retired, token, reason}) do
-    next = forget_token(%{s | carrier_owner: nil, carrier_closing: false}, token)
-    cond do
-      next.closure_result != nil ->
-        result = if reason == :normal, do: next.closure_result,
-          else: {:error, Error.new(:carrier_cleanup_unconfirmed)}
-        closed(%{next | closure_result: nil}, result)
-      next.phase == :closed -> next
-      true -> fail(next, :local_lost)
-    end
-  end
-
-  defp event(s, {:carrier_prepared, token, {:ok, bootstrap}}) do
+  defp event(%{carrier_preparation: token} = s, {:carrier_prepared, token, {:ok, bootstrap}}) do
+    s = %{s | carrier_preparation: nil, carrier_owned: Map.get(s.profile, :channel, :stdio) != :stdio}
     if pending?(s, token) and s.phase == :starting and s.now < s.startup_deadline do
       s = forget_token(s, token)
       {acquire, s} = fresh(s)
@@ -161,10 +148,18 @@ defmodule Snakepit.Worker.Guest.State do
         pending: Map.put(s.pending, acquire, %{command: :begin, accepted: false,
           deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
       |> emit({:begin, acquire, s.startup_deadline})
-    else closed(forget_token(s, token), {:error, Error.new(:startup_expired)}) end
+    else closed(forget_token(s, token), s.closure_result || {:error, Error.new(:startup_expired)}) end
   end
-  defp event(s, {:carrier_prepared, token, _}),
-    do: closed(forget_token(s, token), {:error, Error.new(:carrier_preparation_failed)})
+  defp event(%{carrier_preparation: token} = s, {:carrier_prepared, token, _}) do
+    s = %{s | carrier_preparation: nil}
+    closed(forget_token(s, token), s.closure_result || {:error, Error.new(:carrier_preparation_failed)})
+  end
+  defp event(s, {:carrier_prepared, _, _}), do: s
+
+  defp event(s, :carrier_retired) do
+    s = %{s | carrier_owned: false, local_phase: :closed}
+    if s.closure_result, do: closed(s, s.closure_result), else: s
+  end
 
   defp event(s, {:carrier_bound, token, :ok}) do
     if pending?(s, token), do: issue(forget_token(s, token), :monitor, s.startup_deadline),
@@ -1594,13 +1589,13 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp closed(s, result) do
     s = settle_waiters(s, :endpoint_lost)
-    if preparation_pending?(s) or s.carrier_owner != nil do
+    if preparation_pending?(s) or s.carrier_preparation != nil or s.carrier_owned do
       # Native cessation cannot release the independent preparation worker's
       # capacity. Its original owner and Pool disposition remain until DOWN.
       next = cancel(s, if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
       next = %{next | phase: :closing, closure_result: result, cleanup_timer: nil}
-      if next.carrier_owner != nil and not next.carrier_closing,
-        do: emit(%{next | carrier_closing: true}, :local_close), else: next
+      if next.carrier_owned and next.local_phase != :closed,
+        do: %{next | local_phase: :closed} |> emit(:local_close), else: next
     else
       finish_closed(s, result)
     end

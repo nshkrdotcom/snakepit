@@ -13,5 +13,21 @@ defmodule Mix.Tasks.Snakepit.Qualify do
     Mix.shell().info(JSON.encode!(Map.take(result, ~w(schema selection target state qualified))))
     unless result["state"] == "executed_passed", do: Mix.raise("foundation gate remains open; read results.json")
   end
-  def run(_), do: Mix.raise("usage: mix snakepit.qualify run --case Q-10|all-pit --host-manifest PATH --output DIR")
+  def run(["prepare-native-renewal" | arguments]) do
+    options = exact(arguments, [host_manifest: :string, specification: :string, output: :string])
+    result = Snakepit.Qualification.NativeRenewal.prepare(options[:host_manifest], options[:specification], options[:output])
+    Mix.shell().info(JSON.encode!(Map.take(result, ~w(schema root target))))
+  end
+  def run(["assemble-native-renewal" | arguments]) do
+    options = exact(arguments, [controller: :string, deployment: :string, output: :string])
+    result = Snakepit.Qualification.NativeRenewal.assemble(options[:controller], options[:deployment], options[:output])
+    Mix.shell().info(JSON.encode!(Map.take(result, ~w(schema host))))
+  end
+  def run(_), do: Mix.raise("usage: mix snakepit.qualify run|prepare-native-renewal|assemble-native-renewal; see qualification/native-renewal.md")
+  defp exact(arguments, schema) do
+    {options, rest, bad} = OptionParser.parse(arguments, strict: schema)
+    unless rest == [] and bad == [] and Enum.sort(Keyword.keys(options)) == Enum.sort(Keyword.keys(schema)),
+      do: Mix.raise("required finite arguments must each be supplied exactly once")
+    options
+  end
 end

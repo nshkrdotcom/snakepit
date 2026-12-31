@@ -211,7 +211,6 @@ class PosixIO:
 class _PipeWorker:
     """One fixed synchronous Windows I/O owner; never replaced after timeout."""
     def __init__(self, end):
-        # Startup belongs to the original readiness budget, before bootstrap.
         remaining(end)
         import ctypes
         from ctypes import wintypes
@@ -231,28 +230,25 @@ class _PipeWorker:
         self.lock = threading.Condition()
         self.ready, self.completed = threading.Event(), threading.Event()
         self.entered, self.cancel_requested, self.joined = threading.Event(), threading.Event(), threading.Event()
-        self.startup_expired = threading.Event()
-        self.thread_handle = None
         self.command = self.result = None
         self.generation = 0
         self.retired = False
         self.stopping = False
         self.owned = set()
-        remaining(end)
+        self.thread_handle = None
         self.thread = threading.Thread(target=self._run, name="snakepit-pipe-io", daemon=False)
         self.thread.start()
-        started = self.ready.wait(max(0, end - monotonic()))
-        if not started or monotonic() >= end:
+        # Readiness is part of the original bootstrap/Hello phase.  Expiry
+        # closes logical admission immediately, but never abandons a live
+        # worker or its eventual OpenThread handle.  The join below is physical
+        # retirement, not another readiness interval or a successful startup.
+        if not self.ready.wait(max(0, end - monotonic())) or monotonic() >= end:
             with self.lock:
-                self.retired = True
-                self.stopping = True
+                self.retired = self.stopping = True
                 self.lock.notify()
-            self.startup_expired.set()
-            # Keep this constructor, exact thread and eventual thread handle
-            # owned through actual join. Startup timeout cannot return a fresh
-            # serving permission or leave an untracked replacement worker.
+            self.cancel_requested.set()
             self.close()
-            raise DeadlineExpired("pipe startup deadline; original worker retired")
+            raise DeadlineExpired("pipe worker startup deadline; original owner retired")
         if self.thread_handle is None:
             self.close()
             raise OSError("cannot own synchronous I/O thread")
@@ -265,12 +261,15 @@ class _PipeWorker:
         return fd
 
     def _run(self):
-        import msvcrt
-        c, w = self.ctypes, self.wintypes
-        # THREAD_TERMINATE is the access required by CancelSynchronousIo.
-        self.thread_handle = self.kernel.OpenThread(0x00100001, False, threading.get_native_id())
-        self.ready.set()
         try:
+            import msvcrt
+            c, w = self.ctypes, self.wintypes
+            # THREAD_TERMINATE is required by CancelSynchronousIo.  The handle
+            # belongs to this exact worker even if startup already expired.
+            self.thread_handle = self.kernel.OpenThread(0x00100001, False, threading.get_native_id())
+            self.ready.set()
+            if self.thread_handle is None:
+                return
             while True:
                 with self.lock:
                     self.lock.wait_for(lambda: self.command is not None or self.stopping)
@@ -310,6 +309,7 @@ class _PipeWorker:
                     if self.retired:
                         break
         finally:
+            self.ready.set()
             for fd in self.owned:
                 os.close(fd)
             self.owned.clear()
@@ -326,7 +326,10 @@ class _PipeWorker:
             self.entered.clear()
             self.command = (generation, op, fd, value)
             self.lock.notify()
-        if not self.completed.wait(max(0, end - monotonic())):
+        completed = self.completed.wait(max(0, end - monotonic()))
+        with self.lock:
+            observed = self.result
+        if not completed or monotonic() >= end:
             with self.lock:
                 self.retired = True  # logical admission closes before cancellation
                 self.stopping = True
@@ -336,14 +339,16 @@ class _PipeWorker:
             self.kernel.CancelSynchronousIo(self.thread_handle)
             # May remain unresolved indefinitely if the OS cannot complete it.
             # No next command, new worker, returned termination or handle release.
-            self.thread.join()
+            self.close()
             raise DeadlineExpired("pipe deadline; original operation retired")
-        with self.lock:
-            observed = self.result
-        require(observed is not None and observed[0] == generation)
+        if observed is None or observed[0] != generation:
+            with self.lock:
+                self.retired = self.stopping = True
+                self.lock.notify()
+            self.close()
+            raise ValueError("pipe completion does not own the original generation")
         if isinstance(observed[1], BaseException):
             raise observed[1]
-        remaining(end)
         return observed[1]
 
     def close(self):
@@ -536,7 +541,6 @@ def _decode_bootstrap(blob):
 def open_transport(config, end):
     """Return concrete I/O, owning listener if any, and private launch binding."""
     require(type(config) is TransportConfig)
-    remaining(end)
     worker = _PipeWorker(end) if os.name == "nt" and (config.kind != "tls" or config.bootstrap) else None
     owned = None
     loose_fds = []

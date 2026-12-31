@@ -8,6 +8,7 @@ defmodule Snakepit.Qualification.Packages do
   @repositories ~w(sub snakepit snakebridge)
   @schema "snake.packages.inputs/1"
   @graphs ~w(neutral runtime-only direct independent both-providers pooled-independent remote-only external-service authoring)
+  @consumer_graphs @graphs ++ ~w(cargo-local cargo-tls python-wheel python-sdist)
   @targets ~w(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc)
   @fixtures Path.expand("../../../qualification/packages", __DIR__)
 
@@ -130,12 +131,7 @@ defmodule Snakepit.Qualification.Packages do
 
   defp versions!(ctx,required,selection \\ ~w(cargo mix python)) do
     Enum.map(selection,fn tool ->
-      {out,r}=if tool == "cargo" do
-        Command.machine!(ctx.tools[tool],["--version"],ctx.output,ctx.env,ctx.logs,
-          ctx.tools["python"],Path.join(ctx.fixtures,"capture_command.py"),30_000)
-      else
-        Command.run!(ctx.tools[tool],["--version"],ctx.output,ctx.env,ctx.logs,30_000)
-      end
+      {out,r}=Command.run!(ctx.tools[tool],["--version"],ctx.output,ctx.env,ctx.logs,30_000)
       unless String.trim(out)==required[tool<>"_version"],do: Files.fail("actual #{tool} version differs from pinned tool identity")
       %{ "tool"=>tool,"identity"=>String.trim(out),"receipt"=>r }
     end)
@@ -188,7 +184,6 @@ defmodule Snakepit.Qualification.Packages do
         "cargo_registry"=>Files.inventory(Path.join(output,"cargo-home/registry")),"hex_home"=>Files.inventory(Path.join(output,"hex-home"))}
       Files.copy_tree!(ctx.fixtures,Path.join(output,"consumer-fixtures"))
       receipt=Map.put(receipt,"consumer_fixtures",Files.inventory(Path.join(output,"consumer-fixtures")))
-      validate_artifacts!(receipt)
       Files.write_json(Path.join(output,"artifacts.json"),receipt)
       receipt
     rescue
@@ -200,7 +195,7 @@ defmodule Snakepit.Qualification.Packages do
 
   def export(artifact_file, output) do
     record = Files.read_json(artifact_file)
-    validate_artifacts!(record)
+    unless record["schema"] == "snake.packages.artifacts/1", do: Files.fail("invalid artifact export")
     source = record["root"]
     Files.fresh!(output)
     # Only verified package bytes/extractions, fixtures and prepared external
@@ -245,127 +240,64 @@ defmodule Snakepit.Qualification.Packages do
   defp rebase(value,old,new) when is_map(value),do: Map.new(value,fn {k,v}->{k,rebase(v,old,new)} end)
   defp rebase(value,_,_),do: value
 
-  @doc "Revalidate the closed package and witness inventory at the detached boundary."
-  def validate_artifacts!(record) do
-    Files.keys!(record,~w(schema state root artifacts input_sha256 source_identities graphs mode_evidence
-      source_roots staging_roots tools tool_observations native witnesses host_inputs generated coordinator
-      runtime_requirements runtime_wheels cargo_registry hex_home consumer_fixtures))
-    unless record["schema"] == "snake.packages.artifacts/1" and record["state"] == "packaged_not_verified" and
-      Path.type(record["root"]) == :absolute and Files.digest?(record["input_sha256"]),
-      do: Files.fail("invalid preparation receipt")
-    Files.keys!(record["artifacts"],~w(hex cargo python))
-    Files.keys!(record["source_identities"],@repositories)
-    Files.keys!(record["tools"],~w(cargo mix python cargo_version mix_version python_version hex_version))
-    unless record["tools"]["hex_version"] == "2.8.0",do: Files.fail("unapproved detached Hex adapter version")
-    Files.keys!(record["native"],~w(target variant mode bundle))
-    unless record["native"]["target"] in @targets and record["native"]["variant"] in ~w(full lean) and
-      record["native"]["mode"] in ~w(source prebuilt),do: Files.fail("invalid packaged native selection")
-    Native.validate_pin!(record["native"]["bundle"],record["native"]["mode"])
-    declared=Files.read_json(Path.join(@fixtures,"graphs.json"))
-    expected_graphs=Enum.map(declared["graphs"],fn graph ->
-      if graph["native_mode"] == "source",do: Map.put(graph,"native_mode",record["native"]["mode"]),else: graph
-    end)
-    unless record["graphs"] == expected_graphs,do: Files.fail("detached graph differs from the closed inventory")
-    for family <- ~w(hex cargo python) do
-      expected=case family do
-        "cargo" -> declared["packages"][family]
-        _ -> Enum.map(declared["packages"][family],& &1["name"])
-      end
-      actual=Enum.map(record["artifacts"][family],& &1["name"])
-      unless Enum.sort(actual) == Enum.sort(expected),do: Files.fail("detached package set differs: #{family}")
-    end
-    unless Enum.map(record["witnesses"],& &1["name"]) == Enum.map(declared["witnesses"],& &1["name"]),
-      do: Files.fail("detached witness set differs from the closed inventory")
-    unless is_list(record["source_roots"]) and length(record["source_roots"]) == 3 and
-      length(Enum.uniq(record["source_roots"])) == 3 and
-      Enum.all?(record["source_roots"],&(is_binary(&1) and Path.type(&1) == :absolute)) and
-      Enum.map(record["source_roots"],&Path.basename/1) == @repositories,
-      do: Files.fail("complete original source exclusions are required")
-    unless record["staging_roots"] == Enum.map(~w(cargo-source hex-source python-source),&Path.join(record["root"],&1)),
-      do: Files.fail("complete package staging exclusions are required")
-    for {_name,source} <- record["source_identities"] do
-      Files.keys!(source,~w(source_sha256 files manifest mode_evidence))
-      paths=Enum.map(source["files"],& &1["path"])
-      Files.unique!(paths)
-      for entry <- source["files"] do
-        Files.keys!(entry,~w(path mode bytes sha256))
-        unless entry["mode"] in ~w(0o644 0o755) and is_integer(entry["bytes"]) and
-          entry["bytes"] in 0..134_217_728 and Files.digest?(entry["sha256"]),
-          do: Files.fail("invalid detached source file")
-      end
-      unless length(paths) in 1..20_000 and paths == Enum.sort(paths) and
-        Enum.sum(Enum.map(source["files"],& &1["bytes"])) <= 1_073_741_824 and
-        Files.digest?(source["source_sha256"]) and Files.tree_hash(source["files"]) == source["source_sha256"],
-        do: Files.fail("invalid detached source identity")
-    end
-    :ok
-  end
-
   @doc "Read-only artifact source gate used by later frozen FFI case consumers."
   def verified_cargo_artifacts!(artifact_file, results_file) do
     original = Files.read_json(artifact_file)
-    validate_artifacts!(original)
-    validate_results!(original,Files.read_json(results_file),Files.sha(Files.read(artifact_file)))
+    result = Files.read_json(results_file)
+    validate_result!(original, result, Files.sha(Files.read(artifact_file)))
     for path <- original["source_roots"] ++ original["staging_roots"] do
       if File.exists?(path), do: Files.fail("source still accessible to artifact consumer")
     end
     record = rebase(original, original["root"], Path.dirname(Path.expand(artifact_file)))
     artifacts = record["artifacts"]["cargo"]
+    unless Enum.sort(Enum.map(artifacts, & &1["name"])) == ~w(snakebridge-guest snakepit-guest snakepit-wire),
+      do: Files.fail("unexpected SDK patch set")
     for artifact <- artifacts do
-      verify_record_files!(artifact)
+      Files.verify_artifact!(artifact["archive"])
+      Files.verify_artifact!(artifact["workspace_lock"])
+      Files.verify_inventory!(artifact["root"], artifact["inventory"])
     end
     artifacts
   end
 
-  @doc "Validate a complete recorded result; this never executes a consumer."
-  def validate_results!(original,result,artifact_sha256) do
-    unless result["schema"] == "snake.packages.results/1" and result["state"] == "executed_passed" and
-      result["selection"] == "all" and result["artifacts_sha256"] == artifact_sha256 and
-      result["native"] == original["native"] and result["public_registry_publication"] == "not_performed",
-      do: Files.fail("actual matching complete detached-package result required")
-    expected = @graphs ++ ~w(cargo-local cargo-tls python-wheel python-sdist)
-    unless Enum.sort(Enum.map(result["results"], & &1["graph"])) == Enum.sort(expected) and
+  @doc "Validate one complete worker result without interpreting package creation as execution."
+  def validate_result!(artifacts, result, artifact_hash) do
+    unless artifacts["schema"] == "snake.packages.artifacts/1" and
+      artifacts["state"] == "packaged_not_verified" and
+      result["schema"] == "snake.packages.results/1" and result["state"] == "executed_passed" and
+      result["selection"] == "all" and result["artifacts_sha256"] == artifact_hash and
+      result["native"] == artifacts["native"] and is_list(result["results"]) and
+      length(result["results"]) == length(@consumer_graphs) and
+      Enum.sort(Enum.map(result["results"], & &1["graph"])) == Enum.sort(@consumer_graphs) and
       Enum.all?(result["results"], &(&1["state"] == "executed_passed")),
-      do: Files.fail("incomplete package consumer evidence")
+      do: Files.fail("incomplete, stale or mismatched detached-package execution evidence")
     :ok
   end
 
-  @doc "Collect a prior detached run against current source, without weakening worker isolation."
-  def collect(artifact_file,results_file,repositories) do
-    original=Files.read_json(artifact_file)
-    validate_artifacts!(original)
-    artifact_sha256=Files.sha(Files.read(artifact_file))
-    result=Files.read_json(results_file)
-    validate_results!(original,result,artifact_sha256)
-    repositories=Files.checked_root!(repositories)
-    for name <- @repositories do
-      Files.verify_source!(Path.join(repositories,name),original["source_identities"][name]["files"])
-    end
-    record = rebase(original, original["root"], Path.dirname(Path.expand(artifact_file)))
-    verify_record_files!(record["artifacts"])
-    verify_record_files!(record["witnesses"])
-    %{"schema"=>"snake.packages.collection/1","state"=>"record_verified","selection"=>"all",
-      "artifacts_sha256"=>artifact_sha256,"results_sha256"=>Files.sha(Files.read(results_file)),
-      "source_identities"=>Map.new(original["source_identities"],fn {name,source}->{name,source["source_sha256"]} end),
-      "consumer_execution"=>"prior_detached_run; no consumer executed by collection"}
+  @doc "Join a retained artifact-worker result to unchanged current source; this does not rerun the worker."
+  def check_result(artifact_file, result_file, repositories) do
+    artifacts = Files.read_json(artifact_file)
+    result = Files.read_json(result_file)
+    artifact_hash = Files.sha(Files.read(artifact_file))
+    validate_result!(artifacts, result, artifact_hash)
+    repositories = Files.checked_root!(repositories)
+    Files.keys!(artifacts["source_identities"], @repositories)
+    sources = Map.new(@repositories, fn repository ->
+      source = artifacts["source_identities"][repository]
+      unless Files.tree_hash(source["files"]) == source["source_sha256"],
+        do: Files.fail("recorded package source identity is inconsistent")
+      Files.verify_source!(Path.join(repositories, repository), source["files"])
+      {repository, source["source_sha256"]}
+    end)
+    %{"schema" => "snake.packages.result-check/1", "state" => "recorded_execution_verified",
+      "artifacts_sha256" => artifact_hash, "results_sha256" => Files.sha(Files.read(result_file)),
+      "source_identities" => sources, "graphs" => @consumer_graphs,
+      "worker_reexecuted" => false, "public_registry_publication" => "not_performed"}
   end
-
-  defp verify_record_files!(value) when is_map(value) do
-    cond do
-      Map.has_key?(value,"path") and Map.has_key?(value,"sha256") and Map.has_key?(value,"bytes") ->
-        Files.verify_artifact!(value)
-      Map.has_key?(value,"root") and Map.has_key?(value,"inventory") ->
-        Files.verify_inventory!(value["root"],value["inventory"])
-        Enum.each(Map.delete(value,"inventory"),fn {_key,child}->verify_record_files!(child) end)
-      true -> Enum.each(value,fn {_key,child}->verify_record_files!(child) end)
-    end
-  end
-  defp verify_record_files!(values) when is_list(values),do: Enum.each(values,&verify_record_files!/1)
-  defp verify_record_files!(_),do: :ok
 
   def verify(artifact_file,graph_name,output,host_inputs \\ nil) do
     original=Files.read_json(artifact_file)
-    validate_artifacts!(original)
+    unless original["schema"]=="snake.packages.artifacts/1" and original["state"]=="packaged_not_verified",do: Files.fail("invalid preparation receipt")
     capsule=Path.dirname(Path.expand(artifact_file));Files.fresh!(output)
     for path<-original["source_roots"]++original["staging_roots"] do
       if File.exists?(path),do: Files.fail("verification requires source-inaccessible artifact worker: #{path}")

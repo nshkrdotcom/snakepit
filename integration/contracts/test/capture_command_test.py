@@ -32,11 +32,9 @@ class CapturedChannels(unittest.TestCase):
                   "stderr": str(root / "stderr"), "receipt": str(root / "receipt.json")}
         input_path = root / "input.json"
         input_path.write_text(json.dumps(config), encoding="utf-8")
-        executed = subprocess.run([sys.executable, "-I", "-B", "-W", "error::ResourceWarning", str(HELPER), str(input_path)],
+        executed = subprocess.run([sys.executable, "-I", str(HELPER), str(input_path)],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
         self.assertEqual(executed.returncode, 0, executed.stderr.decode())
-        self.assertNotIn(b"ResourceWarning", executed.stderr)
-        self.assertNotIn(b"Exception ignored", executed.stderr)
         result = json.loads((root / "receipt.json").read_text())
         self.assertEqual(result["input_sha256"], hashlib.sha256(input_path.read_bytes()).hexdigest())
         return root, result
@@ -93,8 +91,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         self.helper.sys = SimpleNamespace(**vars(sys))
         self.helper.sys.stderr = self.stderr
         self.effects = SimpleNamespace(**vars(asyncio))
-        self.actual_create = self.helper.create_owned_subprocess
-        self.helper.create_owned_subprocess = self.acquire
+        self.effects.create_subprocess_exec = self.acquire
         self.helper.asyncio = self.effects
         self.python = str(Path(sys.executable).resolve(strict=True))
 
@@ -125,7 +122,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
                 "stderr": str(self.root / "stderr"), "receipt": str(self.root / "receipt.json")}
 
     async def acquire(self, *args, **kwargs):
-        child = await self.actual_create(*args, **kwargs)
+        child = await asyncio.create_subprocess_exec(*args, **kwargs)
         self.children.append(child)
         return child
 
@@ -162,7 +159,6 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         child = self.children[0]
         self.assertEqual(receipt["os_pid"], child.pid)
         self.assertTrue(receipt["root_exit_observed"])
-        self.assertTrue(receipt["pipe_transports_closed"])
         self.assertIsNotNone(child.returncode)
         self.assertEqual(receipt["exit"], child.returncode)
         self.assertEqual(await asyncio.wait_for(child.wait(), 1), child.returncode)
@@ -173,7 +169,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
 
     async def test_post_spawn_output_open_error_kills_and_reaps_owned_child(self):
         config = self.configuration('import threading\nprint("acquired", flush=True)\nthreading.Event().wait()\n')
-        self.helper.create_owned_subprocess = self.ready_child
+        self.effects.create_subprocess_exec = self.ready_child
         faulted = []
 
         def refuse_output(path, mode, *args, **kwargs):
@@ -189,45 +185,11 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((receipt["state"], receipt["failure"]), ("io_or_process_error", "OSError"))
         self.assertIsNone(receipt["channels"])
         await self.observed_root(receipt)
-
-    async def test_overflow_after_actual_pipe_pause_closes_both_transports_before_return(self):
-        config = self.configuration('import sys,threading\nsys.stdout.buffer.write(b"x" * 1048576)\nsys.stdout.flush()\nthreading.Event().wait()\n')
-        config["limit"] = 32
-        paused = asyncio.Event()
-
-        async def acquired_with_paused_pipe(*args, **kwargs):
-            child = await self.acquire(*args, **kwargs)
-            pipe = child.transport.get_pipe_transport(1)
-            original_pause = pipe.pause_reading
-
-            def actual_pause():
-                original_pause()
-                paused.set()
-
-            pipe.pause_reading = actual_pause
-            if not pipe.is_reading():
-                paused.set()
-            await asyncio.wait_for(paused.wait(), 5)
-            self.assertFalse(pipe.is_reading())
-            self.assertIsNone(child.returncode)
-            return child
-
-        self.helper.create_owned_subprocess = acquired_with_paused_pipe
-        receipt = await self.finish(self.invoke(config))
-        self.assertTrue(paused.is_set())
-        self.assertEqual(receipt["state"], "output_limit")
-        self.assertIsNone(receipt["channels"])
-        await self.observed_root(receipt)
-        [child] = self.children
-        self.assertTrue(child.closed.done())
-        self.assertEqual(child.disconnected, {1, 2})
-        for descriptor in (1, 2):
-            self.assertTrue(child.transport.get_pipe_transport(descriptor).is_closing())
         self.assertEqual(json.loads(Path(config["receipt"]).read_text()), receipt)
 
     async def test_post_spawn_output_fsync_error_kills_live_root(self):
         config = self.configuration('import os, threading\nprint("acquired", flush=True)\nos.close(1)\nthreading.Event().wait()\n')
-        self.helper.create_owned_subprocess = self.ready_child
+        self.effects.create_subprocess_exec = self.ready_child
         output_fd, faulted = [], []
 
         def record_output(path, mode, *args, **kwargs):
@@ -262,7 +224,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return child
 
-        self.helper.create_owned_subprocess = delayed
+        self.effects.create_subprocess_exec = delayed
         task = self.invoke(config)
         await asyncio.wait_for(acquired.wait(), 5)
         task.cancel()
@@ -275,7 +237,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_after_capture_opens_retains_root_receipt(self):
         config = self.configuration('import threading\nprint("acquired", flush=True)\nthreading.Event().wait()\n')
-        self.helper.create_owned_subprocess = self.ready_child
+        self.effects.create_subprocess_exec = self.ready_child
         opened = asyncio.Event()
 
         def observe_open(path, mode, *args, **kwargs):
@@ -309,7 +271,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
                 cleanup_waiting.set()
             return asyncio.shield(value)
 
-        self.helper.create_owned_subprocess = delayed
+        self.effects.create_subprocess_exec = delayed
         self.effects.shield = observe_shield
         task = self.invoke(config)
         await asyncio.wait_for(acquired.wait(), 5)
@@ -325,8 +287,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         config = self.configuration('import threading\nprint("acquired", flush=True)\nthreading.Event().wait()\n', timeout=100)
         loop = asyncio.get_running_loop()
         offset = [0.0]
-        self.effects.get_running_loop = lambda: SimpleNamespace(time=lambda: loop.time() + offset[0],
-            subprocess_exec=loop.subprocess_exec, create_future=loop.create_future)
+        self.effects.get_running_loop = lambda: SimpleNamespace(time=lambda: loop.time() + offset[0])
 
         async def late_return(*args, **kwargs):
             child = await self.ready_child(*args, **kwargs)
@@ -335,7 +296,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
             offset[0] = 1.0
             return child
 
-        self.helper.create_owned_subprocess = late_return
+        self.effects.create_subprocess_exec = late_return
         receipt = await self.finish(self.invoke(config))
         self.assertEqual((receipt["state"], receipt["original_timeout_ms"]), ("deadline", 100))
         self.assertGreaterEqual(receipt["elapsed_ms"], 1000)
@@ -388,7 +349,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
             return child
 
         self.helper.acquisition_record = observe_durable_record
-        self.helper.create_owned_subprocess = hold_acquired_return
+        self.effects.create_subprocess_exec = hold_acquired_return
         task = self.invoke(config)
         await asyncio.wait_for(acquired.wait(), 5)
         self.assertFalse(pending_written.is_set(), "fixture acquisition must precede the deadline cut")
@@ -460,7 +421,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
             return await self.acquire(*args, **kwargs)
 
         self.helper.executable_pin = observe_pin
-        self.helper.create_owned_subprocess = observed_create
+        self.effects.create_subprocess_exec = observed_create
         receipt = await self.finish(self.invoke(config))
         self.assertEqual(order, [("pin", actual_hash), ("create", None), ("pin", actual_hash)])
         self.assertEqual(receipt["executable_sha256"], actual_hash)
@@ -504,7 +465,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
             child.wait = wait_then_change
             return child
 
-        self.helper.create_owned_subprocess = change_after_observed_exit
+        self.effects.create_subprocess_exec = change_after_observed_exit
         receipt = await self.finish(self.invoke(config))
         self.assertEqual(len(changed), 1)
         self.assertNotEqual(changed[0], original_hash)

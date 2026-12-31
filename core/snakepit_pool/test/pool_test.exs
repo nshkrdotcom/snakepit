@@ -121,7 +121,7 @@ defmodule Snakepit.PoolTest do
           {nil, Request.checkout_key(request("expired")), System.monotonic_time(:millisecond) - 1}
 
         try do
-          assert Snakepit.Inbox.post(inbox, {ref, {make_ref(), offer}})
+          assert Snakepit.Pool.Inbox.post(inbox, {ref, {make_ref(), offer}})
           send(owner, :posted)
           assert_receive {[:alias | ^ref], answer}, 5000
           answer

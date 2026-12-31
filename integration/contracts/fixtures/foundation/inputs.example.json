@@ -4,5 +4,6 @@
   "readiness_ms": 10000,
   "grant_ms": 30000,
   "hard_ms": 60000,
-  "cleanup_reserve_ms": 250
+  "cleanup_reserve_ms": 250,
+  "windows_signing": null
 }

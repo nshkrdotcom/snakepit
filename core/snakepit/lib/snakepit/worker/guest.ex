@@ -7,12 +7,14 @@ defmodule Snakepit.Worker.Guest do
 
   alias Snakepit.Core.{Admission, Authority, Catalog, GuestSession, Operation, Principal, Scope}
   alias Snakepit.{Carrier, Inbox}
-  alias Snakepit.Carrier.Owner, as: CarrierOwner
   alias Snakepit.Worker.Guest.State
   alias Snakepit.Worker.Publication
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
-  def start_link(profile, adapter), do: GenServer.start_link(__MODULE__, {profile, adapter})
+  def start_link(profile, adapter) do
+    profile = Map.update(profile, :telemetry_sink, nil, &Snakepit.Worker.Observation.prepare/1)
+    GenServer.start_link(__MODULE__, {profile, adapter})
+  end
   def await_ready(pid, timeout), do: observe(pid, :ready, timeout)
   def context(pid), do: observe(pid, :context, 5000)
   def member(pid), do: observe(pid, :member, 5000)
@@ -206,7 +208,8 @@ defmodule Snakepit.Worker.Guest do
       timers: %{},
       monitors: %{},
       preparation: nil,
-      observation: Snakepit.Worker.Observation.open(Map.get(profile, :telemetry_sink)),
+      carrier_preparation: nil,
+      carrier_retirement: nil,
       queue: :queue.new(),
       budget: 32,
       stopping: false
@@ -234,7 +237,8 @@ defmodule Snakepit.Worker.Guest do
         {:noreply, next, {:continue, :drain}}
 
       {:empty, _} ->
-        if shell.stopping and is_nil(shell.preparation) and is_nil(shell.carrier),
+        if shell.stopping and is_nil(shell.preparation) and
+             is_nil(shell.carrier_preparation) and is_nil(shell.carrier_retirement),
           do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
     end
   end
@@ -336,25 +340,78 @@ defmodule Snakepit.Worker.Guest do
 
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
 
-  def handle_info({:carrier_prepared, ref, pid, result},
-      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
-    do: react(shell, {:carrier_prepared, ref, result})
+  def handle_info({:carrier_reserved, token, pid, result},
+      %{carrier_preparation: %{token: token, pid: pid} = entry} = shell) do
+    # Register the exact resource before allowing transfer. The preparation
+    # worker remains charged through its actual DOWN, even after this receipt.
+    result = monitor_reserved(result)
+    valid = State.pending?(shell.state, token) and shell.state.phase == :starting and
+      now() < entry.deadline and not shell.stopping
+    send(pid, {:carrier_adopt, token, valid})
+    {:noreply, %{shell | carrier_preparation: %{entry | result: result}}}
+  end
 
-  def handle_info({:carrier_bound, ref, pid, token, result},
-      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
-    do: react(shell, {:carrier_bound, token, result})
+  def handle_info({:carrier_handoff, token, pid, result},
+      %{carrier_preparation: %{token: token, pid: pid} = entry} = shell),
+    do: {:noreply, %{shell | carrier_preparation: %{entry | handoff: result}}}
 
-  def handle_info({:carrier_frame, ref, pid, bytes},
-      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
-    do: react(shell, {:local, bytes})
-
-  def handle_info({:carrier_lost, ref, pid},
-      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
-    do: react(shell, :local_lost)
+  def handle_info({port, {:exit_status, code}},
+      %{carrier_preparation: %{result: {:ok, module, %{port: port} = state, action}} = entry} = shell) do
+    # Native exit can race handoff/preparation DOWN. Preserve its sufficient
+    # original-process receipt instead of losing it before carrier activation.
+    result = {:ok, module, %{state | exit_status: code}, action}
+    {:noreply, %{shell | carrier_preparation: %{entry | result: result}}}
+  end
 
   def handle_info({:DOWN, monitor, :process, pid, reason},
-      %{carrier: {CarrierOwner, %{monitor: monitor, owner: pid, ref: ref}}} = shell),
-    do: react(%{shell | carrier: nil, local: nil}, {:carrier_retired, ref, reason})
+      %{carrier_preparation: %{monitor: monitor, pid: pid} = entry} = shell) do
+    shell = %{shell | carrier_preparation: nil}
+    case {reason, entry.handoff, entry.result} do
+      {:normal, :retired, _} ->
+        react(shell, {:carrier_prepared, entry.token, {:error, :carrier_preparation_failed}})
+      {:normal, :ok, {:ok, module, state, {:inherited_bootstrap, fields}}} when is_map(fields) ->
+        {:ok, ^module, state, _} = monitor_reserved({:ok, module, state, {:inherited_bootstrap, fields}})
+        handle = if module, do: if(function_exported?(module, :handle, 1), do: module.handle(state), else: state)
+        shell = %{shell | carrier: if(module, do: {module, state}), local: if(module, do: {handle, :prepared})}
+        if State.pending?(shell.state, entry.token) and shell.state.phase == :starting and
+             now() < entry.deadline and carrier_alive?(module, state) do
+          bootstrap = Snakepit.Bootstrap.encode(shell.state.hello["client_id"],
+            shell.state.profile.bootstrap_secret, fields)
+          react(shell, {:carrier_prepared, entry.token, {:ok, bootstrap}})
+        else
+          # The original end never restarts on late preparation. No native
+          # acquire occurs; retirement owns the late listener/helper instead.
+          {:noreply, retire_carrier(shell, {:prepared, entry.token}), {:continue, :drain}}
+        end
+      _ ->
+        case entry.result do
+          {:ok, module, state, _} when not is_nil(module) ->
+            {:noreply, %{shell | carrier_retirement: %{pid: pid, monitor: monitor,
+              resource: {module, state}, notify: {:prepared, entry.token}, result: :unresolved}}}
+          _ -> react(shell, {:carrier_prepared, entry.token, {:error, :carrier_preparation_failed}})
+        end
+    end
+  end
+
+  def handle_info({:carrier_retired, pid, result},
+      %{carrier_retirement: %{pid: pid} = entry} = shell),
+    do: {:noreply, %{shell | carrier_retirement: %{entry | result: result}}}
+
+  def handle_info({:DOWN, monitor, :process, pid, reason},
+      %{carrier_retirement: %{monitor: monitor, pid: pid} = entry} = shell) do
+    if reason == :normal and entry.result == :ok do
+      shell = %{shell | carrier_retirement: nil}
+      event = case entry.notify do
+        {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
+        :retired -> :carrier_retired
+      end
+      react(shell, event)
+    else
+      # Failed close has no sufficient disposal receipt. Keep the one original
+      # resource and charge; it cannot become replacement capacity.
+      {:noreply, %{shell | carrier_retirement: %{entry | result: :unresolved}}}
+    end
+  end
 
   def handle_info({:guest_prepared, token, pid, result},
       %{preparation: %{token: token, pid: pid} = entry} = shell),
@@ -462,37 +519,26 @@ defmodule Snakepit.Worker.Guest do
       else: shell
   end
 
-  defp effect(%{carrier: nil} = shell, {:prepare_carrier, token, deadline}) do
+  defp effect(%{carrier_preparation: nil, carrier: nil, carrier_retirement: nil} = shell,
+      {:prepare_carrier, token, deadline}) do
     if State.pending?(shell.state, token) do
       profile = shell.state.profile
-      context = %{owner: token, deadline: deadline, limits: shell.state.hello["limits"],
+      owner = self()
+      context = %{owner: token, recipient: owner, deadline: deadline, limits: shell.state.hello["limits"],
         client_id: shell.state.hello["client_id"], launch_secret: profile.bootstrap_secret,
         transport_config: Map.get(profile, :transport_config, %{})}
-      case Map.get(profile, :channel, :stdio) do
-        :stdio ->
-          bootstrap = Snakepit.Bootstrap.encode(context.client_id, profile.bootstrap_secret, %{})
-          prepend(shell, [{:event, {:carrier_prepared, token, {:ok, bootstrap}}}])
-        channel ->
-          case CarrierOwner.start(channel, context, token) do
-            %{owner: pid} = owner ->
-              %{shell | carrier: {CarrierOwner, owner}, local: {pid, :prepared}}
-              |> prepend([{:event, {:carrier_owner_started, token}}])
-            {:error, reason} ->
-              prepend(shell, [{:event, {:carrier_prepared, token, {:error, reason}}}])
-          end
-      end
+      channel = Map.get(profile, :channel, :stdio)
+      {pid, monitor} = spawn_monitor(fn -> prepare_carrier(owner, token, channel, context) end)
+      %{shell | carrier_preparation: %{pid: pid, monitor: monitor, token: token,
+        deadline: deadline, result: nil, handoff: nil}}
     else shell end
   end
   defp effect(shell, {:prepare_carrier, token, _}),
-    do: prepend(shell, [{:event, {:carrier_prepared, token, {:error, :busy}}}])
+    do: prepend(shell, [{:event, {:carrier_prepared, token, {:error, :carrier_busy}}}])
 
   defp effect(shell, {:bind_carrier, token, facts}) do
     case shell.carrier do
       nil -> prepend(shell, [{:event, {:carrier_bound, token, :ok}}])
-      {CarrierOwner, state} ->
-        next = CarrierOwner.bind(state, token,
-          %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false})
-        %{shell | carrier: {CarrierOwner, next}}
       {module, state} ->
         case module.bind(state, %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false}) do
           {:ok, state, _evidence} -> prepend(%{shell | carrier: {module, state}}, [{:event, {:carrier_bound, token, :ok}}])
@@ -522,13 +568,11 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp effect(shell, :local_close) do
-    close_carrier(shell.carrier)
-    # The retained owner/monitor is removed only by its actual DOWN.
-    shell
+    retire_carrier(shell, :retired)
   end
 
   defp effect(shell, {:evidence, metadata}) do
-    Snakepit.Worker.Observation.emit(shell.observation,
+    Snakepit.Worker.Observation.emit(Map.get(shell.state.profile, :telemetry_sink),
       [:snakepit, :attempt, :evidence], %{}, metadata)
     shell
   end
@@ -639,6 +683,77 @@ defmodule Snakepit.Worker.Guest do
     %{shell | stopping: true}
   end
 
+  defp prepare_carrier(owner, token, channel, context) do
+    monitor = Process.monitor(owner)
+    result = case channel do
+      :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
+      _ -> Carrier.open(channel, context)
+    end
+    send(owner, {:carrier_reserved, token, self(), result})
+    handoff = receive do
+      {:carrier_adopt, ^token, true} ->
+        if now() < context.deadline do
+          case result do
+            {:ok, nil, _, _} -> :ok
+            {:ok, module, state, _} -> Carrier.handoff(module, state, owner)
+            _ -> :error
+          end
+        else :error end
+      {:carrier_adopt, ^token, false} -> :error
+      {:DOWN, ^monitor, :process, ^owner, _} -> :error
+    after max(0, context.deadline - now()) -> :error end
+    handoff = if handoff != :ok do
+      retired = case result do
+        {:ok, module, state, _} when not is_nil(module) -> Carrier.retire(module, state)
+        _ -> :ok
+      end
+      if retired == :ok, do: :retired, else: :unresolved
+    else :ok end
+    send(owner, {:carrier_handoff, token, self(), handoff})
+  end
+
+  defp monitor_reserved({:ok, module, state, action} = result) when not is_nil(module) do
+    resource = Carrier.resource(module, state)
+    if is_pid(resource) or is_port(resource) do
+      if is_reference(state[:monitor]), do: Process.demonitor(state.monitor, [:flush])
+      {:ok, module, Map.put(state, :monitor, Carrier.monitor(resource)), action}
+    else result end
+  end
+  defp monitor_reserved(result), do: result
+
+  defp carrier_alive?(nil, _), do: true
+  defp carrier_alive?(module, state) do
+    case Carrier.resource(module, state) do
+      resource when is_pid(resource) -> Process.alive?(resource)
+      resource when is_port(resource) -> Port.info(resource) != nil
+      _ -> true
+    end
+  end
+
+  defp retire_carrier(%{carrier_retirement: retirement} = shell, _) when not is_nil(retirement), do: shell
+  defp retire_carrier(%{carrier: nil} = shell, notify) do
+    event = case notify do
+      {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
+      :retired -> :carrier_retired
+    end
+    prepend(shell, [{:event, event}])
+  end
+  defp retire_carrier(%{carrier: {module, state}} = shell, notify) do
+    owner = self()
+    token = make_ref()
+    {pid, monitor} = spawn_monitor(fn ->
+      result = receive do
+        {:carrier_retire, ^token, :ok} -> Carrier.retire(module, state)
+        {:carrier_retire, ^token, _} -> :unresolved
+      end
+      send(owner, {:carrier_retired, self(), result})
+    end)
+    handoff = Carrier.handoff(module, state, pid)
+    send(pid, {:carrier_retire, token, handoff})
+    %{shell | carrier: nil, local: nil, carrier_retirement: %{pid: pid, monitor: monitor,
+      resource: {module, state}, notify: notify, result: nil}}
+  end
+
   defp prepare_admitted(state, catalog, request, handles) do
     profile = state.profile
     principal = struct!(Principal, %{kind: if(profile.principal["kind"] == "local_host", do: :local_host, else: :authenticated),
@@ -711,7 +826,6 @@ defmodule Snakepit.Worker.Guest do
     Enum.each(shell.monitors, fn {monitor, _} -> Process.demonitor(monitor, [:flush]) end)
     close_carrier(shell.carrier)
     if shell.custody, do: shell.adapter.terminate(shell.custody)
-    Snakepit.Worker.Observation.close(shell.observation)
     :ok
   end
 end

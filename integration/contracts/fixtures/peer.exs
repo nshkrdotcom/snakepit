@@ -86,7 +86,6 @@ defmodule Contract.Client do
           id: {:host, id}
         )
 
-      :ok = Endpoint.await_ready(pid)
       target = %Snakepit.Core.Target{authority_id: "contract", selector: {:worker, id}}
       {:ok, route} = Direct.pin(target, pid)
       fn r -> Direct.invoke(target, r, route[:executor_options]) end

@@ -31,7 +31,7 @@ defmodule Snakepit.FixedPoolTest do
       do:
         {:ok,
          %{
-           inbox: Snakepit.Inbox.new(1),
+           inbox: Snakepit.Pool.Inbox.new(1),
            observer: opts[:observer],
            hold: opts[:hold],
            reservation: nil
@@ -40,12 +40,12 @@ defmodule Snakepit.FixedPoolTest do
     def handle_call(:inbox, _, state), do: {:reply, state.inbox, state}
 
     def handle_call(:release, _, state) do
-      Snakepit.Inbox.release(elem(state.inbox, 0), 0)
+      Snakepit.Pool.Inbox.release(elem(state.inbox, 0), 0)
       {:reply, :ok, state}
     end
 
     def handle_info({:inbox, slot, wake}, state) do
-      case Snakepit.Inbox.take(state.inbox, slot, wake) do
+      case Snakepit.Pool.Inbox.take(state.inbox, slot, wake) do
         {_, :hold} ->
           send(state.observer, {:held, self()})
           {:noreply, state}
@@ -71,7 +71,7 @@ defmodule Snakepit.FixedPoolTest do
       else
         send(token, {token, Outcome.completed(request, request.operation.payload)})
         send(pool, {:disposition, ticket, self(), :resolved})
-        Snakepit.Inbox.release(elem(state.inbox, 0), 0)
+        Snakepit.Pool.Inbox.release(elem(state.inbox, 0), 0)
         {:noreply, %{state | reservation: nil}}
       end
     end

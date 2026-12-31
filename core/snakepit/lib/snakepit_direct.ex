@@ -58,7 +58,7 @@ defmodule Snakepit.Direct do
            id: id,
            exe: exe,
            argv: argv,
-           catalog: %Catalog{} = catalog,
+           catalog: catalog,
            digest: digest,
            release: release
          } = profile
@@ -69,12 +69,21 @@ defmodule Snakepit.Direct do
       Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel, :handler, :principal, :access_profile, :interaction, :transport_config, :limits, :grant_ms, :reserve_ms, :hard_ms, :admission_policy, :telemetry_sink] == [] and
         Contract.id?(id) and (is_nil(exe) or text?(exe)) and
         launch_inputs?(argv, env) and Snakepit.Core.GuestSession.profile?(profile) and
-        catalog?(digest, release, catalog)
+        launch_catalog?(digest, release, catalog, profile)
 
     if valid, do: :ok, else: {:error, Error.new(:invalid_profile)}
   end
 
   defp launch_profile(_), do: {:error, Error.new(:invalid_profile)}
+
+  defp launch_catalog?(digest, release, nil, profile) do
+    digest?(digest) and digest?(release) and
+      profile[:access_profile] in ["constrained_service", "trusted_dynamic"] and
+      is_function(profile[:admission_policy], 3)
+  end
+  defp launch_catalog?(digest, release, %Catalog{} = catalog, _),
+    do: catalog?(digest, release, catalog)
+  defp launch_catalog?(_, _, _, _), do: false
 
   defp launch_inputs?(argv, env) do
     is_list(argv) and length(argv) <= 4096 and Enum.all?(argv, &text?/1) and
@@ -222,9 +231,7 @@ defmodule Snakepit.Direct do
            }}
 
         error ->
-          # Failed pin/readiness cannot erase a live connector or its original
-          # connection debt. The configured supervisor retains that owner.
-          Instance.discard_retired(plan, supervisor, pid)
+          DynamicSupervisor.terminate_child(supervisor, pid)
           error
       end
     else

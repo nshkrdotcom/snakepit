@@ -7,9 +7,11 @@ defmodule Snakepit.Carrier do
   @callback send_frame(carrier_state(), binary()) :: {:accepted | :busy | :lost, carrier_state()}
   @callback handle_info(carrier_state(), term()) :: {:frame, binary(), carrier_state()} |
     {:lost, carrier_state()} | {:noop, carrier_state()} | :unmatched
-  @callback close(carrier_state()) :: :ok
+  @callback close(carrier_state()) :: :ok | :unresolved
   @callback handle(carrier_state()) :: term()
-  @optional_callbacks handle: 1
+  @callback handoff(carrier_state(), pid()) :: :ok | {:error, term()}
+  @callback retirement(carrier_state()) :: pid() | port() | nil
+  @optional_callbacks handle: 1, handoff: 2, retirement: 1
   alias Snakepit.Carrier.{LocalPort, LocalSocket}
 
   def open(channel, context) when is_map(context) do
@@ -21,6 +23,36 @@ defmodule Snakepit.Carrier do
   def open(_, _), do: {:error, :invalid_carrier_context}
 
   def deadline(state, end_at) when is_map(state) and is_integer(end_at), do: Map.put(state, :deadline, end_at)
+
+  @doc false
+  def handoff(module, state, recipient) do
+    if function_exported?(module, :handoff, 2), do: module.handoff(state, recipient), else: :ok
+  end
+
+  @doc false
+  def resource(module, state) do
+    if function_exported?(module, :retirement, 1), do: module.retirement(state), else: nil
+  end
+
+  @doc false
+  def monitor(resource) when is_pid(resource), do: Process.monitor(resource)
+  def monitor(resource) when is_port(resource), do: :erlang.monitor(:port, resource)
+  def monitor(_), do: nil
+
+  @doc false
+  def retire(module, state) do
+    # This runs only in the charged preparation/retirement worker. A close
+    # request or deadline is not disposal of its original concrete owner.
+    resource = resource(module, state)
+    monitor = monitor(resource)
+    result = module.close(state)
+    if monitor do
+      receive do
+        {:DOWN, ^monitor, _, ^resource, _} -> :ok
+      end
+    end
+    result
+  end
 
   def resolve(:local) do
     if LocalSocket.available?(), do: {:ok, LocalSocket, :abstract}, else: {:error, :local_channel_unavailable}

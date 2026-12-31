@@ -118,14 +118,23 @@ defmodule Snakepit.Executor do
   def unsubscribe(target, token, opts), do: observe(target, opts, :unsubscribe, [token])
 
   defp observe(target, opts, method, args) do
-    with {:ok, pid, service} <- resolve(target, opts) do
-      if function_exported?(service, method, length(args) + 1),
-        do: apply(service, method, [pid | args]),
-        else: {:error, Error.new(:observation_unsupported)}
+    case resolve(target, opts) do
+      {:ok, pid, service} ->
+        cond do
+          method == :unsubscribe and Keyword.get(opts, :observation_peer, pid) != pid ->
+            {:error, Error.new(:observation_peer_changed)}
+          function_exported?(service, method, length(args) + 1) ->
+            apply(service, method, [pid | args])
+          true -> observation_not_started(Error.new(:observation_unsupported))
+        end
+      {:error, %Error{} = error} -> observation_not_started(error)
     end
   catch
     :exit, _ -> {:error, Error.new(:target_unavailable)}
   end
+
+  defp observation_not_started(error),
+    do: {:error, %{error | details: Map.put(error.details, "observation", "not_started")}}
 
   defp resource_ids(opts) do
     opts

@@ -18,7 +18,8 @@ defmodule Snakepit.Foundation.Formatter do
     File.write!(path, JSON.encode!(%{"schema" => "snakepit.foundation.assertions/1",
       "tests" => state.tests, "failures" => state.failures, "skipped" => state.skipped,
       "witnesses" => Enum.sort(state.witnesses), "case_ids" => Enum.sort(state.cases),
-      "properties" => Enum.sort(state.properties), "seed" => ExUnit.configuration()[:seed]}) <> "\n")
+      "properties" => Enum.sort(state.properties), "seed" => ExUnit.configuration()[:seed],
+      "resource_ownership" => Snakepit.Qualification.ServiceCapacity.report()}) <> "\n")
     {:noreply, state}
   end
   def handle_cast(_, state), do: {:noreply, state}

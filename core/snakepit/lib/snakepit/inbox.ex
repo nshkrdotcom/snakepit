@@ -1,5 +1,6 @@
 defmodule Snakepit.Inbox do
   @moduledoc false
+  alias Snakepit.Core.Inbox, as: Policy
 
   # One owner-issued wake per cell. A dead sender's envelope can be replaced
   # until take, but its wake cannot be duplicated or cross into the next use.
@@ -72,11 +73,7 @@ defmodule Snakepit.Inbox do
       :unavailable
     else
       accepted =
-        Enum.any?(0..(count - 1), fn offset ->
-          i = rem(first + offset, count)
-
-          post_at(table, i, message)
-        end)
+        Enum.any?(Policy.slots(count, first), &post_at(table, &1, message))
 
       if accepted, do: :accepted, else: :busy
     end
@@ -88,8 +85,9 @@ defmodule Snakepit.Inbox do
 
   defp post_at(table, i, message) do
     with {wake, owner} = prior <- :ets.lookup_element(table, i, 2, nil),
-         true <- is_nil(owner) or not Process.alive?(owner),
-         row = {i, {wake, self()}, message},
+         alive = is_pid(owner) and Process.alive?(owner),
+         {:replace, cell, value} <- Policy.claim(prior, alive, self(), message),
+         row = {i, cell, value},
          1 <- :ets.select_replace(table, [{{i, prior, :_}, [], [{:const, row}]}]) do
       send(wake, {:inbox, i, wake})
       true
@@ -99,10 +97,7 @@ defmodule Snakepit.Inbox do
   end
 
   def owns?({table, _}, slot, wake) do
-    case :ets.lookup_element(table, slot, 2, nil) do
-      {^wake, _} -> true
-      _ -> false
-    end
+    Policy.owns?(:ets.lookup_element(table, slot, 2, nil), wake)
   rescue ArgumentError -> false end
 
   def take({table, _}, i, wake) do

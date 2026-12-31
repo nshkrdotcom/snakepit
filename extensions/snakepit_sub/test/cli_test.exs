@@ -64,4 +64,23 @@ defmodule Snakepit.Sub.CLITest do
     assert_receive :argv_entered
     refute_received :argv_entered
   end
+
+  test "remote CLI validates the exact agent2 profile and bounded arguments before collection" do
+    route = %{address: "127.0.0.1", port: 41001, data_address: "127.0.0.1", data_port: 41002,
+      server_name: "agent.fixture.invalid", certfile: Path.expand("controller.pem", __DIR__),
+      keyfile: Path.expand("controller.key", __DIR__), cacertfile: Path.expand("ca.pem", __DIR__),
+      profiles: %{"command" => String.duplicate("a", 64)}}
+    assert {:ok, client} = SubRemote.client(route: {:agent, "fixture-agent"}, routes: %{"fixture-agent" => route})
+    remote = %{client: client, namespace: <<1::128>>, profile: "command"}
+    options = [codec: Codec, remote: remote, admission_mode: :trusted_dynamic, admission_policy: &policy/3]
+    assert {:ok, _} = CLI.prepare(plan(), options)
+    for invalid <- [Keyword.put(options, :remote, %{remote | namespace: <<0::128>>}),
+      Keyword.put(options, :remote, %{remote | profile: "unapproved"}),
+      Keyword.put(options, :spawn_options, cwd: Path.expand(__DIR__)),
+      Keyword.put(options, :argv, List.duplicate("x", 257)),
+      Keyword.put(options, :argv, [String.duplicate("x", 65_537)]),
+      Keyword.put(options, :argv, List.duplicate(String.duplicate("x", 65_536), 4))] do
+      assert {:error, %Error{code: :invalid_cli_configuration}} = CLI.prepare(plan(), invalid)
+    end
+  end
 end

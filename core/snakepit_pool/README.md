@@ -6,8 +6,21 @@ Explicit bounded scheduling over selected members. Eligibility is advisory; chec
 
 See the repository guides for current source limitations, pinned toolchains and qualification commands. MIT; [LICENSE](LICENSE).
 
-Diagnostics use the same 64-cell VM account as Worker observation shells. A
-blocked sink retains its original worker cell after a Pool or account restart;
-extra events and new reservations at capacity are dropped. Only actual callback
-worker termination releases a cell. Scheduler eligibility and diagnostic output
-remain observations, with no authority to release native cleanup debt.
+## Subscription ownership
+
+Eligibility subscription and unsubscription callbacks execute in a finite owner
+prepared by `Snakepit.Pool.prepare_options/1` in the stable host. Its exact lane
+is retained in the child specification across Pool and runtime child-tree
+restarts. There is one slot per configured target, including pending, active,
+retiring and unresolved observation obligations. A deadline, callback result or
+Pool death does not release a live callback. Actual callback DOWN and the
+original state determine admission or retirement. Ambiguous callback failures
+retain their slot; only explicit before-entry refusal can retry without an
+acquired peer. Runtime unsubscription verifies the original peer PID before
+calling it, so a replacement registry endpoint cannot discharge an old token.
+
+`status/1` reports subscription capacity, callback workers, active and retained
+slots, owner liveness and diagnostic-lane counters. A lost owner is not replaced.
+Observation cleanup is distinct from native custody cleanup. The causal source
+assertions are in `test/subscription_effects_test.exs`; they require the pinned
+BEAM host and are not reported as executed in this source checkpoint.

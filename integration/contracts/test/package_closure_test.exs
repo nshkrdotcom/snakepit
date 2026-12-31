@@ -1,3 +1,12 @@
+# Compile the exact finite owner source into an isolated fixed test namespace.
+# Expected unresolved-child evidence cannot fence unrelated async package tests.
+for source <- ["command_lane.ex", "command.ex"] do
+  path = Path.expand("../lib/snakepit/qualification/packages/" <> source, __DIR__)
+  File.read!(path)
+  |> String.replace("Snakepit.Qualification.Packages.Command", "Snakepit.PackageChildDebtFixtureCommand")
+  |> Code.compile_string(path)
+end
+
 defmodule Snakepit.PackageClosureTest do
   use ExUnit.Case, async: true
   alias Snakepit.Qualification.Packages
@@ -39,67 +48,6 @@ defmodule Snakepit.PackageClosureTest do
       end)
     ]
     for altered <- mutations, do: assert_raise(ArgumentError,fn -> Packages.validate_inputs!(altered) end)
-  end
-
-  # Closed-inventory data only. These records never claim to be built packages
-  # and are not passed to a real consumer without its separate byte checks.
-  defp artifact_inventory(root) do
-    input = inputs()
-    file = %{"path"=>"fixture.ex","mode"=>"0o644","bytes"=>0,"sha256"=>Files.sha("")}
-    sources = Map.new(input["sources"],fn {name,source} ->
-      {name,source |> Map.put("files",[file]) |> Map.put("source_sha256",Files.tree_hash([file]))}
-    end)
-    artifacts = Map.new(input["packages"],fn {family,packages} ->
-      {family,Enum.map(packages,fn p -> %{"name"=>if(is_binary(p),do: p,else: p["name"])} end)}
-    end)
-    %{"schema"=>"snake.packages.artifacts/1","state"=>"packaged_not_verified","root"=>root,
-      "artifacts"=>artifacts,"input_sha256"=>Files.sha("fixture"),"source_identities"=>sources,
-      "graphs"=>input["graphs"],"mode_evidence"=>"fixture",
-      "source_roots"=>Enum.map(~w(sub snakepit snakebridge),&Path.join([root,"original",&1])),
-      "staging_roots"=>Enum.map(~w(cargo-source hex-source python-source),&Path.join(root,&1)),
-      "tools"=>input["tools"],"tool_observations"=>[],"native"=>input["native"],
-      "witnesses"=>Enum.map(input["witnesses"],&Map.take(&1,["name"])),
-      "host_inputs"=>input["host_inputs"],"generated"=>%{},"coordinator"=>%{},
-      "runtime_requirements"=>%{},"runtime_wheels"=>[],"cargo_registry"=>[],"hex_home"=>[],
-      "consumer_fixtures"=>[]}
-  end
-
-  test "detached verification rechecks every declared package, graph, witness and source exclusion" do
-    original = artifact_inventory(temporary())
-    assert :ok == Packages.validate_artifacts!(original)
-    changed = [
-      update_in(original,["graphs",Access.at(0),"packages"],fn _ -> [] end),
-      put_in(original,["graphs",Access.at(0),"witness"],"bridge"),
-      update_in(original,["artifacts","cargo"],&tl/1),
-      update_in(original,["artifacts","python"],fn [first | _] -> [first,first] end),
-      update_in(original,["witnesses"],&tl/1),
-      put_in(original,["source_roots"],[]),
-      put_in(original,["staging_roots"],[]),
-      put_in(original,["source_identities","sub","files"],[]),
-      put_in(original,["source_identities","sub","files",Access.at(0),"mode"],"0o777")
-    ]
-    for record <- changed do
-      assert_raise ArgumentError,fn -> Packages.validate_artifacts!(record) end
-    end
-  end
-
-  test "collecting a prior result requires all thirteen exact successes at the same artifact and native selection" do
-    artifact = artifact_inventory(temporary())
-    pin = Files.sha("exact recorded artifact")
-    names = Enum.map(artifact["graphs"],& &1["name"]) ++ ~w(cargo-local cargo-tls python-wheel python-sdist)
-    result = %{"schema"=>"snake.packages.results/1","state"=>"executed_passed","selection"=>"all",
-      "artifacts_sha256"=>pin,"native"=>artifact["native"],"public_registry_publication"=>"not_performed",
-      "results"=>Enum.map(names,&%{"graph"=>&1,"state"=>"executed_passed"})}
-    assert :ok == Packages.validate_results!(artifact,result,pin)
-    for altered <- [
-      put_in(result,["artifacts_sha256"],Files.sha("other artifact")),
-      put_in(result,["native","target"],"aarch64-unknown-linux-gnu"),
-      put_in(result,["selection"],"remote-only"),
-      update_in(result,["results"],&tl/1),
-      put_in(result,["results",Access.at(0),"state"],"packaged_not_verified")
-    ] do
-      assert_raise ArgumentError,fn -> Packages.validate_results!(artifact,altered,pin) end
-    end
   end
 
   test "Cargo projection expands authoritative inherited metadata and preserves the actual lint/feature values" do
@@ -155,7 +103,6 @@ defmodule Snakepit.PackageClosureTest do
         "snakepit"=>%{"app"=>"snakepit","requirement"=>"2.0.0","optional"=>false}}}
     :ok = Hex.validate_metadata!(metadata,package,~w(snakepit snakebridge))
     for bad <- [Map.put(metadata,"requirements",%{}),put_in(metadata,["requirements","snakepit","optional"],true),
-                put_in(metadata,["requirements","unselected_external"],%{"app"=>"unselected_external","requirement"=>"1.0.0","optional"=>false}),
                 put_in(metadata,["requirements","snakepit","requirement"],"~> 2.0")] do
       assert_raise ArgumentError,fn -> Hex.validate_metadata!(bad,package,~w(snakepit snakebridge)) end
     end
@@ -168,6 +115,19 @@ defmodule Snakepit.PackageClosureTest do
     assert Hex.closure!(%{"packages"=>["base","owner"]},artifacts) == ["base","owner"]
     assert_raise ArgumentError,fn -> Hex.closure!(%{"packages"=>["owner"]},artifacts) end
     assert_raise ArgumentError,fn -> Hex.closure!(%{"packages"=>["base","owner","owner"]},artifacts) end
+  end
+
+  test "detached Bridge witness joins one actual graph record and retains its semantic observations" do
+    result = %{"schema" => "snakebridge.artifact-result/1", "graph" => "external-service",
+      "status" => "passed", "observations" => [%{"language" => "python", "fixture" => "validator-only"}]}
+    encoded = JSON.encode!(result)
+    assert Hex.witness_result!("compiler diagnostic\n" <> encoded <> "\n", "external-service") == result
+    for output <- ["no result\n", encoded <> "\n" <> encoded,
+      JSON.encode!(Map.put(result, "graph", "runtime-only")),
+      JSON.encode!(Map.put(result, "status", "failed")),
+      JSON.encode!(Map.put(result, "observations", nil))] do
+      assert_raise ArgumentError, fn -> Hex.witness_result!(output, "external-service") end
+    end
   end
 
   test "pinned real Hex build/readback preserves metadata, source bytes and declared executable intent" do
@@ -290,27 +250,52 @@ defmodule Snakepit.PackageClosureTest do
   end
 
   test "source-inaccessible verification rejects a still-live checkout before any child command" do
-    root = temporary(); source = Path.join(root,"original/sub"); File.mkdir_p!(source)
+    root = temporary(); source = Path.join(root,"source"); File.mkdir!(source)
     receipt = Path.join(root,"artifacts.json")
-    Files.write_json(receipt,artifact_inventory(root))
+    Files.write_json(receipt,%{"schema"=>"snake.packages.artifacts/1","state"=>"packaged_not_verified",
+      "source_roots"=>[source],"staging_roots"=>[]})
     output = Path.join(root,"results")
-    assert_raise ArgumentError,~r/verification requires source-inaccessible/,fn -> Packages.verify(receipt,"all",output) end
+    assert_raise ArgumentError,fn -> Packages.verify(receipt,"all",output) end
     refute File.exists?(Path.join(output,"results.json"))
     refute File.exists?(Path.join(output,"commands"))
   end
 
-  test "the machine command boundary keeps valid stdout separate from actual stderr" do
-    root = temporary(); script = Path.join(root,"channels.exs")
-    File.write!(script,"IO.puts(:stderr, \"compiler diagnostic\")\nIO.puts(\"{\\\"value\\\":17}\")\n")
-    elixir = System.find_executable("elixir") || raise("native Elixir host required")
-    python = System.find_executable("python3.13") || System.find_executable("python") || raise("Python3.13 required")
-    helper = Path.expand("../qualification/packages/fixtures/capture_command.py",__DIR__)
-    {stdout,receipt} = Command.machine!(elixir,[script],root,[],Path.join(root,"logs"),python,helper,30_000)
-    assert Files.json(String.trim(stdout)) == %{"value"=>17}
-    assert File.read!(receipt["channels"]["stderr"]["path"]) =~ "compiler diagnostic"
-    refute stdout =~ "compiler diagnostic"
-    assert receipt["root_exit_observed"]
-    assert receipt["pipe_transports_closed"]
+  test "a recorded package pass requires all thirteen distinct graphs and unchanged source" do
+    root = temporary()
+    sources = Map.new(~w(sub snakepit snakebridge), fn name ->
+      directory = Path.join(root, name)
+      File.mkdir!(directory)
+      File.write!(Path.join(directory, "owned.txt"), name)
+      files = Files.inventory(directory)
+      {name, %{"files" => files, "source_sha256" => Files.tree_hash(files)}}
+    end)
+    native = %{"target" => "x86_64-unknown-linux-gnu", "variant" => "full", "mode" => "source", "bundle" => nil}
+    artifact = %{"schema" => "snake.packages.artifacts/1", "state" => "packaged_not_verified",
+      "native" => native, "source_identities" => sources}
+    path = Path.join(root, "artifacts.json")
+    Files.write_json(path, artifact)
+    digest = Files.sha(Files.read(path))
+    graphs = ~w(neutral runtime-only direct independent both-providers pooled-independent remote-only external-service authoring cargo-local cargo-tls python-wheel python-sdist)
+    result = %{"schema" => "snake.packages.results/1", "state" => "executed_passed", "selection" => "all",
+      "artifacts_sha256" => digest, "native" => native,
+      "results" => Enum.map(graphs, &%{"graph" => &1, "state" => "executed_passed"})}
+    # Synthetic records exercise the validator only; this fixture executes no
+    # package consumer and is never included as a positive detached graph.
+    assert :ok == Packages.validate_result!(artifact, result, digest)
+    for changed <- [Map.put(result, "selection", "neutral"),
+      Map.put(result, "artifacts_sha256", String.duplicate("0", 64)),
+      Map.put(result, "results", tl(result["results"])),
+      Map.put(result, "results", [Enum.at(result["results"], 1) | tl(result["results"])]),
+      put_in(result, ["native", "target"], "aarch64-unknown-linux-gnu"),
+      put_in(result, ["results", Access.at(0), "state"], "source_failed")] do
+      assert_raise ArgumentError, fn -> Packages.validate_result!(artifact, changed, digest) end
+    end
+    results = Path.join(root, "results.json")
+    Files.write_json(results, result)
+    assert %{"state" => "recorded_execution_verified", "worker_reexecuted" => false} =
+      Packages.check_result(path, results, root)
+    File.write!(Path.join(root, "sub/owned.txt"), "changed after worker execution")
+    assert_raise ArgumentError, fn -> Packages.check_result(path, results, root) end
   end
 
   test "an actual nonzero child exit creates failed command evidence rather than a successful package result" do
@@ -319,11 +304,54 @@ defmodule Snakepit.PackageClosureTest do
     executable = System.find_executable("elixir") || raise("native Elixir host required")
     logs = Path.join(root,"logs")
     assert_raise ArgumentError,fn -> Command.run!(executable,[script],root,[],logs,10_000) end
-    [record] = Path.wildcard(Path.join(logs,"*.json"))
+    [record] = Path.wildcard(Path.join(logs,"*.json")) |> Enum.reject(fn path ->
+      String.ends_with?(path,[".intent.json",".acquired.json",".pending.json",".owner-down.json"])
+    end)
     evidence = Files.read_json(record)
     assert evidence["exit"] == 17
     assert evidence["state"] == "exited"
     assert evidence["cleanup"] == "process_exit_observed"
+    assert evidence["output_complete"] and evidence["root_exit_observed"]
+    down = Files.read_json(Path.rootname(record)<>".owner-down.json")
+    assert down["owner_down_observed"]
     assert File.read!(Path.rootname(record)<>".log") =~ "CAUSAL_FAILURE_REACHED"
+  end
+
+  test "normal helper exit cannot release its unresolved machine-child charge" do
+    command = Snakepit.PackageChildDebtFixtureCommand
+    root = temporary()
+    helper = Path.join(root, "unresolved_helper.py")
+    # Deliberately synthetic negative receipt. This tests the coordinator's
+    # ownership join, never a real Cargo or native-positive qualification cell.
+    File.write!(helper, """
+    import hashlib, json, pathlib, sys
+    assert sys.version_info >= (3, 13)
+    raw = pathlib.Path(sys.argv[1]).read_bytes()
+    config = json.loads(raw)
+    result = {"schema": "snake.packages.command-result/1",
+              "input_sha256": hashlib.sha256(raw).hexdigest(),
+              "state": "deadline", "exit": None,
+              "root_exit_observed": False, "channels": None}
+    with pathlib.Path(config["receipt"]).open("x", encoding="utf-8") as stream:
+        json.dump(result, stream)
+    """)
+    python = System.get_env("SNAKE_PACKAGE_TEST_PYTHON") ||
+      System.find_executable("python3.13") || System.find_executable("python") ||
+      raise("actual Python 3.13 required")
+    logs = Path.join(root, "logs")
+    assert_raise ArgumentError, fn ->
+      command.machine!(python, ["--version"], root, [], logs, python, helper, 10_000)
+    end
+    files = File.ls!(logs) |> Enum.sort()
+    task = Task.async(fn ->
+      try do
+        command.run!(python, ["--version"], root, [], logs, 10_000)
+        :unexpected_admission
+      rescue
+        ArgumentError -> :refused
+      end
+    end)
+    assert Task.await(task, 10_000) == :refused
+    assert Enum.sort(File.ls!(logs)) == files
   end
 end

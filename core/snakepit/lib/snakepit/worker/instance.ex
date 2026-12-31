@@ -41,19 +41,7 @@ defmodule Snakepit.Worker.Instance do
     :exit, _ -> {:error, Error.new(:target_unavailable)}
   end
 
-  def pin(%Deployment{shape: :endpoint, driver: :binding} = plan, endpoint, _) do
-    with :ok <- Endpoint.await_ready(endpoint), do: pin_endpoint(plan, endpoint)
-  end
   def pin(%Deployment{shape: :endpoint} = plan, endpoint, _), do: pin_endpoint(plan, endpoint)
-
-  @doc false
-  def discard_retired(%Deployment{driver: :binding}, supervisor, endpoint) do
-    status = Endpoint.status(endpoint)
-    pending = Enum.any?(status.retained_callbacks, fn {_, value} -> value not in [false, 0] end)
-    if not pending and status.unresolved_cleanup_count == 0,
-      do: DynamicSupervisor.terminate_child(supervisor, endpoint), else: :retained
-  catch :exit, _ -> :retained end
-  def discard_retired(_, _, _), do: :retained
 
   defp pin_endpoint(plan, endpoint) do
     target = %Target{authority_id: plan.authority, selector: {:worker, plan.id}}

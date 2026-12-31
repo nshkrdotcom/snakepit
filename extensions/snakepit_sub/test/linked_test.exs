@@ -1,7 +1,7 @@
 defmodule Snakepit.Sub.LinkedTest do
   use ExUnit.Case, async: true
 
-  alias SubCore.Channel, as: Binding
+  alias Sub.Channel, as: Binding
   @scope Binding.containment()
   @exit if @scope == :strong, do: {:windows_code, 0}, else: {:code, 0}
 

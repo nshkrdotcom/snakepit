@@ -15,27 +15,24 @@ defmodule Snakepit.Binding.Guest do
   def validate_options(_), do: {:error, Error.new(:invalid_guest_binding)}
   @impl true
   def connect(options), do: connect_for(options, self(), System.monotonic_time(:millisecond) + 10_000)
-
   @doc false
   def connect_for(options, owner, end_at) when is_pid(owner) and is_integer(end_at) do
     with {:ok, options} <- validate_options(options),
-         true <- Process.alive?(owner) and System.monotonic_time(:millisecond) < end_at,
-         {:ok, pid} <- GenServer.start(Session, {options, owner, end_at}) do
+         {:ok, pid} <- GenServer.start(Session, {options, owner, end_at}, timeout: :infinity) do
       monitor = Process.monitor(pid)
-      result = try do Session.ready(pid)
-        catch :exit, _ -> {:error, Error.new(:carrier_preparation_failed)} end
+      result = try do
+        Session.ready(pid, end_at)
+      catch :exit, _ -> {:error, Snakepit.Core.Error.new(:startup_expired)} end
       case result do
-        {:ok, hello} -> Process.demonitor(monitor, [:flush]); {:ok, pid, hello}
+        {:ok, hello} ->
+          Process.demonitor(monitor, [:flush])
+          {:ok, pid, hello}
         error ->
           Session.abandon(pid)
-          # A control acknowledgement is earlier than terminate/physical
-          # carrier retirement. The original connector retains that debt.
-          receive do {:DOWN, ^monitor, :process, ^pid, _} -> :ok end
-          error
+          # The charged connection worker retains this original Session and
+          # carrier after readiness/caller expiry until actual termination.
+          receive do {:DOWN, ^monitor, :process, ^pid, _} -> error end
       end
-    else
-      false -> {:error, Error.new(:deadline_exceeded)}
-      error -> error
     end
   end
   @impl true

@@ -5,7 +5,8 @@ defmodule Foundation.QualificationRunnerTest do
 
   defp report do
     %{"schema" => "snakepit.foundation.assertions/1", "tests" => 1, "failures" => 0,
-      "skipped" => 0, "witnesses" => ["required"], "case_ids" => ["Module.actual_test"], "properties" => [], "seed" => 41}
+      "skipped" => 0, "witnesses" => ["required"], "case_ids" => ["Module.actual_test"], "properties" => [], "seed" => 41,
+      "resource_ownership" => %{"state" => "clear", "capacity" => 4, "charged" => 0, "records" => []}}
   end
   test "no missing, skipped, duplicated, failed or unsupported result can satisfy a positive assertion" do
     assert :ok = Foundation.validate_assertions!(report(), ["required"])
@@ -13,6 +14,9 @@ defmodule Foundation.QualificationRunnerTest do
       Map.put(report(), "failures", 1), Map.put(report(), "witnesses", []),
       Map.put(report(), "witnesses", ["required", "required"]),
       Map.put(report(), "case_ids", []), Map.put(report(), "properties", [%{"family" => "invented"}]),
+      Map.put(report(), "resource_ownership", %{"state" => "unresolved", "capacity" => 4, "charged" => 1, "records" => []}),
+      Map.put(report(), "resource_ownership", %{"state" => "live", "capacity" => 4, "charged" => 1, "records" => []}),
+      Map.put(report(), "resource_ownership", %{"state" => "clear", "capacity" => 4, "charged" => 0, "records" => [%{"invented" => true}]}),
       Map.put(report(), "unsupported", true)] do
       assert_raise ArgumentError, fn -> Foundation.validate_assertions!(changed, ["required"]) end
     end

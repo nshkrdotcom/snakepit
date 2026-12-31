@@ -78,83 +78,6 @@ async def retain_owner(future):
                 return future.result()
 
 
-class CapturedProcess(asyncio.SubprocessProtocol):
-    """Own the root wait and both pipe transports through public asyncio APIs.
-
-    Process.wait() alone does not close a StreamReader paused after overflow.
-    The low-level transport gives this owner an explicit close operation and
-    connection_lost acknowledgement without discarding the actual root wait.
-    """
-    def __init__(self, loop):
-        self.transport = None
-        self.stdout = asyncio.StreamReader(limit=65536)
-        self.stderr = asyncio.StreamReader(limit=65536)
-        self.exit_observed = loop.create_future()
-        self.closed = loop.create_future()
-        self.disconnected = set()
-
-    def connection_made(self, transport):
-        self.transport = transport
-        self.stdout.set_transport(transport.get_pipe_transport(1))
-        self.stderr.set_transport(transport.get_pipe_transport(2))
-
-    def pipe_data_received(self, descriptor, data):
-        {1: self.stdout, 2: self.stderr}[descriptor].feed_data(data)
-
-    def pipe_connection_lost(self, descriptor, error):
-        self.disconnected.add(descriptor)
-        reader = {1: self.stdout, 2: self.stderr}[descriptor]
-        if error is None:
-            reader.feed_eof()
-        else:
-            reader.set_exception(error)
-
-    def process_exited(self):
-        if not self.exit_observed.done():
-            self.exit_observed.set_result(self.transport.get_returncode())
-
-    def connection_lost(self, error):
-        if not self.closed.done():
-            self.closed.set_result(error)
-
-    @property
-    def pid(self):
-        return self.transport.get_pid()
-
-    @property
-    def returncode(self):
-        return self.transport.get_returncode()
-
-    @property
-    def pipes_closed(self):
-        return self.closed.done() and self.disconnected == {1, 2}
-
-    def kill(self):
-        self.transport.kill()
-
-    def close(self):
-        self.transport.close()
-
-    def close_pipes(self):
-        for descriptor in (1, 2):
-            self.transport.get_pipe_transport(descriptor).close()
-
-    async def wait(self):
-        return await asyncio.shield(self.exit_observed)
-
-    async def wait_closed(self):
-        return await asyncio.shield(self.closed)
-
-
-async def create_owned_subprocess(*arguments, **options):
-    loop = asyncio.get_running_loop()
-    require(options.get("stdin") is None, "command capture does not own a stdin pipe")
-    options["stdin"] = None
-    transport, protocol = await loop.subprocess_exec(lambda: CapturedProcess(loop), *arguments, **options)
-    require(protocol.transport is transport, "original subprocess transport identity")
-    return protocol
-
-
 def acquisition_record(config, input_sha, attempt, end, executable_sha, phase):
     record = {"schema": "snake.packages.command-acquisition/1", "phase": phase,
               "attempt": attempt, "owner_pid": os.getpid(), "input_sha256": input_sha,
@@ -188,7 +111,7 @@ async def run(config, input_sha):
     intent = acquisition_record(config, input_sha, attempt, end, original_executable, "intent")
     child, tasks, channels, failure = None, [], None, None
     state = "spawn_failed"
-    creation = asyncio.create_task(create_owned_subprocess(
+    creation = asyncio.create_task(asyncio.create_subprocess_exec(
         config["executable"], *config["args"], cwd=config["cwd"], env=environment,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE))
 
@@ -236,28 +159,13 @@ async def run(config, input_sha):
                 child = await retain_owner(creation)
             except BaseException as error:
                 failure = failure or type(error).__name__
-        if child is not None:
-            if child.returncode is None:
-                try:
-                    child.kill()
-                except (ProcessLookupError, OSError):
-                    pass
-            # A forced read close is separate from observing root exit. It
-            # releases a paused overflow pipe and acknowledges its actual
-            # transport disconnection; it never asserts descendant cessation.
-            child.close_pipes()
+        if child is not None and child.returncode is None:
+            try:
+                child.kill()
+            except (ProcessLookupError, OSError):
+                pass
             try:
                 completion = asyncio.create_task(asyncio.wait_for(child.wait(), 5))
-                await retain_owner(completion)
-            except (TimeoutError, asyncio.CancelledError, OSError):
-                pass
-            # Closing the whole process transport before its exit callback
-            # can make Popen.poll reap behind asyncio's child watcher. Only
-            # the pipe transports are closed while the root wait is pending.
-            if child.returncode is not None:
-                child.close()
-            try:
-                completion = asyncio.create_task(asyncio.wait_for(child.wait_closed(), 5))
                 await retain_owner(completion)
             except (TimeoutError, asyncio.CancelledError, OSError):
                 pass
@@ -265,10 +173,6 @@ async def run(config, input_sha):
             if not task.done():
                 task.cancel()
         await retain_owner(asyncio.gather(*tasks, return_exceptions=True))
-    if child is not None and not child.pipes_closed:
-        failure, channels = failure or "PipeRetirementUnresolved", None
-        if state == "exited":
-            state = "io_or_process_error"
     try:
         require(executable_pin(config["executable"]) == original_executable, "executable changed during command")
     except (OSError, ValueError) as error:
@@ -278,12 +182,11 @@ async def run(config, input_sha):
                "state": state, "failure": failure, "exit": child.returncode if child else None,
                "os_pid": child.pid if child else None, "executable_sha256": original_executable,
                "root_exit_observed": child is not None and child.returncode is not None,
-               "pipe_transports_closed": child is not None and child.pipes_closed,
                "descendant_cessation": "not_inferred", "elapsed_ms": round((loop.time() - start) * 1000),
                "original_timeout_ms": config["timeout_ms"], "channels": channels}
     # Preserve the actual tool PID on the parent's bounded channel even if the
     # owned receipt file cannot be created/flushed (e.g. full disk).
-    ownership = {key: receipt[key] for key in ("schema", "state", "os_pid", "root_exit_observed", "pipe_transports_closed", "descendant_cessation")}
+    ownership = {key: receipt[key] for key in ("schema", "state", "os_pid", "root_exit_observed", "descendant_cessation")}
     print(json.dumps(ownership, sort_keys=True), file=sys.stderr, flush=True)
     with Path(config["receipt"]).open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, sort_keys=True, separators=(",", ":"))

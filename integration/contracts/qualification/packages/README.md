@@ -20,6 +20,23 @@ prepare their genuine dependency caches before an offline run. The coordinator
 records actual `--version` output and requires exact equality with the selected
 strings; a version written in configuration is not evidence of execution.
 
+The `cargo`, `mix`, and `python` tool entries name the actual installed
+executable or script files. Select the real Cargo binary in the approved
+Rust 1.98.0 toolchain and the real Python 3.13 executable; a rustup symlink or
+generic Python symlink is not a pinned executable route. The machine-channel
+helper also refuses symlink/reparse components in its executable path. Keep
+the selected installation and its version observations in the environment
+receipt. Native Windows Mix uses its actual `.bat`/`.cmd` file plus the pinned
+command processor, with bounded file inputs instead of inline program text.
+
+Each build command records an intent before OS acquisition, the actual child
+PID when acquired, bounded output, root exit and output EOF separately, and
+the owning BEAM process's actual `DOWN`. A helper's exit does not release its
+Cargo child's unresolved charge. Deadline, acquisition uncertainty, output
+failure or missing child evidence leaves that command owner unable to start
+another tool; retain the original receipts and resources for reconciliation.
+Closing the I/O Port is not child or descendant cessation evidence.
+
 1. Regenerate and verify the real workspace Cargo locks and required Mix locks
    from the reviewed manifests. The source-only delivery deliberately supplies
    no invented lock checksum. Run the prescribed source checks before pinning.
@@ -131,13 +148,6 @@ No `--no-verify` result is a consumer pass. The actual generated workspace lock
 and projection record accompany the artifacts. Normalized extracted SDK
 manifests retain registry versions without qualification patches.
 
-Every Cargo invocation, including version, lock, package, build and test commands,
-retains separate bounded stdout and stderr channels. Detached export, verification
-and later FFI consumption revalidate the exact package, graph, witness and source
-exclusion inventories against this coordinator's fixed declarations. A graph name
-cannot hide a removed dependency or a substituted witness. Hex metadata must match
-the complete declared dependency set, including external dependencies.
-
 For Hex, every actual tarball is read through the pinned reader. Dependencies,
 optional flags, module ownership, source bytes and archive executable intent
 are checked independently of fixture-root overrides. The fixed native bundle
@@ -185,34 +195,25 @@ graphs plus Cargo local-only/TLS and Python wheel/sdist consumers, thirteen
 results total. It does not average partial successes. Full target coverage
 requires native runs for each required target and variant/mode witness.
 
-### Collect a completed worker result
-
-After the isolated worker completes all thirteen graphs, return its unchanged
-capsule and result report. From the source contracts project, bind that prior
-execution to the current complete source with:
-
-```sh
-mix snakepit.packages collect --repositories "$REPOSITORIES" --artifacts "$CAPSULE/artifacts.json" --results "$RESULTS/results.json"
-```
-
-Collection checks the exact artifact/result/native identities, all thirteen
-successful graph records, packaged bytes/extractions and current source inventories.
-It reports `record_verified`; it executes no consumer and cannot turn preparation
-or an incomplete worker report into qualification. Actual `verify` and later FFI
-artifact consumers still require inaccessible original and staging source roots.
-
-Sub's full source gate consumes that prior worker evidence through the same owner:
-
-```sh
-mix qualify --package-artifacts "$CAPSULE/artifacts.json" --package-results "$RESULTS/results.json"
-```
-
-`mix qualify --routine` needs no package result. The full gate refuses missing,
-stale or incomplete package evidence before starting its native/source suites.
-It never prepares packages and then runs their detached verification on the same
-source-accessible worker.
-
 ## Corrections and evidence
+
+After the isolated worker has completed all thirteen graphs, return its actual
+`artifacts.json` and `results.json` to the source host. The source host may join
+that retained execution to its still-current sources with:
+
+```sh
+mix snakepit.packages check-result --artifacts "$ARTIFACTS" --results "$RESULTS" --repositories "$REPOSITORIES"
+```
+
+This read-only join verifies the exact artifact commitment, native selection,
+thirteen distinct passing graphs and every current governed source byte. Its
+state is `recorded_execution_verified`; it does not execute the artifact worker
+again. A changed source tree requires preparation and detached verification of a
+new capsule. Sub's full gate consumes this join with explicit
+`--package-artifacts` and `--package-results` arguments. Its separate
+`packages prepare ABS_INPUTS ABS_PACKAGE_ROOT ABS_CAPSULE` command delegates
+preparation and export to this coordinator. Running verification directly after
+preparation on the source host remains refused.
 
 Run `mix test test/package_closure_test.exs` on the pinned host. The tests include
 an actual Hex build/readback with a deliberately omitted executable declaration,

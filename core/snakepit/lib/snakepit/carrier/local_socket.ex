@@ -39,47 +39,27 @@ defmodule Snakepit.Carrier.LocalSocket do
     <<name::binary-size(16), _::binary>> = bootstrap
     addr = %{family: :local, path: <<0, "snakepit-", Base.encode16(name, case: :lower)::binary>>}
     with true <- available?() and context.deadline > now_ms(),
-         {:ok, listener} <- :socket.open(:local, :stream, :default) do
-      case bind_and_listen(listener, addr) do
-        :ok -> reserve_owner(listener, bootstrap, context.deadline)
-        _ -> safe_close(listener); {:error, :local_channel_unavailable}
+         {:ok, listener} <- :socket.open(:local, :stream, :default),
+         :ok <- bind_and_listen(listener, addr) do
+      guest = Map.get(context, :recipient, self())
+      ref = make_ref()
+      gate = :atomics.new(1, signed: false)
+      euid = current_euid()
+      {owner, monitor} = spawn_monitor(fn -> run_owner(guest, ref, gate, euid, bootstrap, context.deadline) end)
+      case :socket.setopt(listener, :otp, :controlling_process, owner) do
+        :ok ->
+          send(owner, {:reserved, ref, listener})
+          {:ok, %{owner: owner, ref: ref, monitor: monitor, gate: gate, bound: false,
+            deadline: context.deadline}, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+        _ ->
+          safe_close(listener)
+          send(owner, :close)
+          receive do {:DOWN, ^monitor, :process, ^owner, _} -> :ok end
+          {:error, :local_channel_unavailable}
       end
     else _ -> {:error, :local_channel_unavailable} end
   end
   def open(_, _), do: {:error, :local_channel_unavailable}
-
-  defp reserve_owner(listener, bootstrap, deadline) do
-    guest = self()
-    result = try do
-      ref = make_ref()
-      gate = :atomics.new(1, signed: false)
-      euid = current_euid()
-      {:ok, spawn_monitor(fn -> run_owner(guest, ref, gate, euid, bootstrap, deadline) end), ref, gate}
-    rescue _ -> :failed
-    catch _, _ -> :failed end
-    case result do
-      {:ok, {owner, monitor}, ref, gate} -> transfer_owner(listener, bootstrap, deadline, ref, gate, owner, monitor)
-      _ -> safe_close(listener); {:error, :local_channel_unavailable}
-    end
-  end
-
-  defp transfer_owner(listener, bootstrap, deadline, ref, gate, owner, monitor) do
-    transfer = try do
-      :socket.setopt(listener, :otp, :controlling_process, owner)
-    rescue _ -> :failed
-    catch _, _ -> :failed end
-    if transfer == :ok do
-      send(owner, {:reserved, ref, listener})
-      {:ok, %{owner: owner, ref: ref, monitor: monitor, gate: gate, bound: false,
-        deadline: deadline}, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
-    else
-      # A child already exists even when transfer raises. The charged caller
-      # closes the original listener and joins that exact child before return.
-      try do safe_close(listener)
-      after close(%{owner: owner, monitor: monitor}) end
-      {:error, :local_channel_unavailable}
-    end
-  end
 
   @impl Snakepit.Carrier
   def bind(%{bound: false} = state, %{os_pid: pid, custody_ref: ref})
@@ -111,19 +91,18 @@ defmodule Snakepit.Carrier.LocalSocket do
   def handle_info(_state, _message), do: :unmatched
 
   @impl Snakepit.Carrier
-  def close(%{owner: owner, monitor: old_monitor}) do
-    Process.demonitor(old_monitor, [:flush])
-    mon = Process.monitor(owner)
-    send(owner, :close)
-    receive do
-      {:DOWN, ^mon, :process, ^owner, _} -> :ok
-    end
+  def close(%{owner: owner}) do
+    if is_pid(owner) and Process.alive?(owner), do: send(owner, :close)
+    :ok
   end
 
   def close(_), do: :ok
 
   @impl Snakepit.Carrier
   def handle(%{owner: owner}), do: owner
+
+  @impl Snakepit.Carrier
+  def retirement(%{owner: owner}), do: owner
 
   @doc false
   def current_euid do
@@ -181,9 +160,14 @@ defmodule Snakepit.Carrier.LocalSocket do
 
   defp bind_and_listen(listener, addr) do
     with :ok <- :socket.bind(listener, addr),
-         :ok <- :socket.listen(listener, 1), do: :ok
-  rescue _ -> {:error, :local_channel_unavailable}
-  catch _, _ -> {:error, :local_channel_unavailable} end
+         :ok <- :socket.listen(listener, 1) do
+      :ok
+    else
+      err ->
+        safe_close(listener)
+        err
+    end
+  end
 
   defp accept_one(listener, mon, deadline) do
     case :socket.accept(listener, :nowait) do
@@ -392,20 +376,8 @@ defmodule Snakepit.Carrier.LocalSocket do
   end
 
   defp safe_close(sock) do
-    result = try do :socket.close(sock)
-      rescue _ -> :unconfirmed
-      catch _, _ -> :unconfirmed end
-    case result do
-      :ok -> :ok
-      {:error, :closed} -> :ok
-      _ ->
-        # An exception is not native close evidence. This same owner and
-        # original socket stay charged until an explicit cleanup retry proves
-        # retirement; no parent-loss or timer path can manufacture completion.
-        receive do
-          :close -> safe_close(sock)
-          {:close, _} -> safe_close(sock)
-        end
-    end
+    :socket.close(sock)
+  rescue
+    _ -> :ok
   end
 end

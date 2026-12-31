@@ -10,7 +10,7 @@ defmodule Snakepit.Sub.Independent do
   alias Snakepit.Custody
   alias Snakepit.Sub.Independent.Protocol
   alias Snakepit.Managed.Intent
-  alias SubCore.Channel, as: Binding
+  alias SubInd.Channel, as: Binding
 
   def launch(profile, custody) do
     if valid?(custody) do

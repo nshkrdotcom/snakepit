@@ -80,9 +80,10 @@ defmodule Foundation.TLSTest do
   end
   @tag foundation_witness: "Q17.transport.local"
   test "the real target-native local relay authenticates its child and retains cancellation ownership", %{services: ctx} do
-    artifact = Snakepit.Qualification.NativeAssertions.run(ctx.host, Path.join(ctx.root, "native-transport"))
-    report = Files.read_json(artifact["path"])
-    assert report["state"] == "executed_passed" and report["target"] == ctx.target
+    Command.run!(ctx.host["tools"]["cargo"], ["test", "--manifest-path", "native/Cargo.toml", "--offline", "--locked",
+      "--target", ctx.target, "-p", "snakepit-local", "--test", "carrier"], @root, ctx.env, ctx.logs)
+    Command.run!(ctx.host["tools"]["cargo"], ["test", "--manifest-path", "native/Cargo.toml", "--offline", "--locked",
+      "--target", ctx.target, "-p", "snakepit-guest", "--features", "tls"], @root, ctx.env, ctx.logs)
     assert File.regular?(Path.join(ctx.root, "build.json"))
   end
 end

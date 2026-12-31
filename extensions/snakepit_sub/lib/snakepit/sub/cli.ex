@@ -23,8 +23,8 @@ defmodule Snakepit.Sub.CLI do
     with true <- is_atom(codec) and codec not in [nil, false, true] and Code.ensure_loaded?(codec),
          true <- function_exported?(codec, :argv, 1) and function_exported?(codec, :decode, 2),
          true <- (is_nil(remote) and is_binary(executable) and Path.type(executable) == :absolute) or remote?(remote),
-         true <- arguments?(arguments) and Keyword.keyword?(spawn_options),
-         true <- Keyword.keys(spawn_options) -- [:cwd, :env, :env_mode, :launcher, :bootstrap] == [],
+         true <- launch_arguments?(remote, arguments) and Keyword.keyword?(spawn_options),
+         true <- Keyword.keys(spawn_options) -- if(is_nil(remote), do: [:cwd, :env, :env_mode, :launcher, :bootstrap], else: [:bootstrap]) == [],
          true <- length(Keyword.keys(spawn_options)) == length(Enum.uniq(Keyword.keys(spawn_options))),
          true <- containment in [:root, :group, :strong] and is_integer(limit) and limit in 1..1_048_576,
          true <- Keyword.get(options, :admission_mode, :contract_bound) in [:contract_bound, :constrained_service, :trusted_dynamic],
@@ -60,7 +60,7 @@ defmodule Snakepit.Sub.CLI do
          {:ok, evidence, grant} <- context.policy.(request, fence, access),
          :ok <- Admission.check(request, fence, access, evidence, grant),
          {:ok, argv} <- context.codec.argv(prepared.operation), true <- arguments?(argv),
-         true <- length(context.argv) + length(argv) <= 4096,
+         true <- launch_arguments?(context.remote, context.argv ++ argv),
          deadline = started + request.budget_ms,
          selection = %{authority: fence, access: access, deadline: deadline, caller_alive: true,
            lane_reserved: true, resources_authorized: true, session_live: true, profile: context.mode},
@@ -77,7 +77,7 @@ defmodule Snakepit.Sub.CLI do
     if now() >= deadline do
       Outcome.rejected(request, :deadline_exceeded)
     else
-      options = Keyword.merge(context.spawn_options, timeout: max(1, deadline-now()),
+      options = Keyword.merge(context.spawn_options, deadline: deadline,
         max_input_bytes: 0, max_output_bytes: context.limit, containment: context.containment)
       result = acquire(context, arguments, options)
       receipt = case result do
@@ -134,11 +134,16 @@ defmodule Snakepit.Sub.CLI do
       _ -> {:error, Error.new(:admission_denied)}
     end
   end
-  defp remote?(%{client: client, namespace: <<_::128>>, profile: profile} = remote),
-    do: map_size(remote) == 3 and is_struct(client, SubAgent) and Contract.id?(profile)
+  defp remote?(%{client: %SubAgent{} = client, namespace: <<_::128>> = namespace, profile: profile} = remote),
+    do: map_size(remote) == 3 and namespace != <<0::128>> and SubAgent.host?(client.host) and
+      SubAgent.route?(client.route) and Contract.id?(profile) and Map.has_key?(client.route.profiles, profile)
   defp remote?(_), do: false
+  defp launch_arguments?(nil, arguments), do: arguments?(arguments)
+  defp launch_arguments?(remote, arguments),
+    do: arguments?(arguments) and SubAgent.valid_launch?(remote.client, {:profile, remote.profile}, arguments)
   defp arguments?(arguments), do: is_list(arguments) and length(arguments) <= 4096 and
-    Enum.all?(arguments, &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, <<0>>)))
+    Enum.all?(arguments, &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, <<0>>))) and
+    Enum.reduce(arguments, 0, &(byte_size(&1) + &2)) <= 245_504
   defp identity, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
   defp now, do: System.monotonic_time(:millisecond)
 

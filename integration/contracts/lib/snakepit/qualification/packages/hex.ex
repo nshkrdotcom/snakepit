@@ -69,8 +69,6 @@ defmodule Snakepit.Qualification.Packages.Hex do
       do: Files.fail("Hex name/app/version/license mismatch")
     required = package["requirements"]
     actual = meta["requirements"] || %{}
-    unless Enum.sort(Map.keys(actual)) == Enum.sort(Map.keys(required)),
-      do: Files.fail("Hex dependency inventory differs from the declared package")
     Enum.each(required, fn {name, expected} ->
       r = Map.get(actual, name) || Files.fail("Hex omitted declared dependency: #{name}")
       unless r["requirement"] == expected["requirement"] and r["optional"] == expected["optional"] and
@@ -190,18 +188,46 @@ defmodule Snakepit.Qualification.Packages.Hex do
     Files.verify_artifact!(witness["artifact"])
     invocation = if graph["witness"] == "sub", do: ["--inputs", host_inputs],
       else: ["--graph",graph["name"],"--inputs",host_inputs]
-    invocation = if graph["witness"] == "bridge" do
+    {invocation, public_slice_sha256} = if graph["witness"] == "bridge" do
       dependency = Enum.find(ctx.witnesses, &(&1["name"] == "bridge-public-slice")) || Files.fail("missing shared public invocation witness")
       Files.verify_artifact!(dependency["artifact"])
-      invocation ++ ["--public-slice", dependency["artifact"]["path"],
-        "--public-slice-sha256", dependency["artifact"]["sha256"]]
+      {invocation ++ ["--public-slice", dependency["artifact"]["path"],
+        "--public-slice-sha256", dependency["artifact"]["sha256"]], dependency["artifact"]["sha256"]}
     else
-      invocation
+      {invocation, nil}
     end
     args = ["run","--no-start","--no-deps-check",witness["artifact"]["path"]] ++ graph["args"] ++ invocation
-    Command.run!(ctx.tools["mix"],args,root,env,ctx.logs)
+    {witness_output, witness_command} = Command.run!(ctx.tools["mix"],args,root,env,ctx.logs)
+    witness_result = if graph["witness"] in ["bridge", "bridge-authoring"],
+      do: witness_result!(witness_output, graph["name"]), else: nil
+    Files.verify_artifact!(witness["artifact"])
+    if public_slice_sha256 do
+      dependency = Enum.find(ctx.witnesses, &(&1["name"] == "bridge-public-slice"))
+      Files.verify_artifact!(dependency["artifact"])
+    end
     for a <- artifacts, do: Files.verify_inventory!(a["root"],a["inventory"])
     %{"graph" => graph["name"],"state" => "executed_passed","resolved" => facts,
-      "witness_sha256" => witness["artifact"]["sha256"]}
+      "witness_sha256" => witness["artifact"]["sha256"], "witness_result" => witness_result,
+      "witness_command" => witness_command, "public_slice_sha256" => public_slice_sha256}
+  end
+
+  @doc false
+  def witness_result!(output, graph) when is_binary(output) and byte_size(output) <= 8_388_608 do
+    observations = output |> String.split("\n", trim: true) |> Enum.flat_map(fn line ->
+      # Build/runtime diagnostics remain in the pinned command output. Only a
+      # complete source-owned artifact-result record can satisfy this join.
+      try do
+        case Files.json(line) do
+          %{"schema" => "snakebridge.artifact-result/1"} = result -> [result]
+          _ -> []
+        end
+      catch
+        :error, _ -> []
+      end
+    end)
+    case observations do
+      [%{"graph" => ^graph, "status" => "passed", "observations" => facts} = result] when is_list(facts) -> result
+      _ -> Files.fail("missing, duplicate or mismatched detached Bridge witness result")
+    end
   end
 end

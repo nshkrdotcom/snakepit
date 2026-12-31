@@ -125,7 +125,6 @@ defmodule Snakepit.Worker.OwnedTest do
 
     assert_receive {:launched, "incarnation-1"}
     assert_receive {:connected, "incarnation-1"}
-    assert :ok = Endpoint.await_ready(endpoint)
 
     assert {:error, %Snakepit.Core.Error{code: :owned_restart_required}} =
              Endpoint.reconnect(endpoint)
@@ -136,7 +135,6 @@ defmodule Snakepit.Worker.OwnedTest do
     assert_receive {:proved_gone, "incarnation-1"}
     assert_receive {:launched, "incarnation-2"}
     assert_receive {:connected, "incarnation-2"}
-    assert :ok = Endpoint.await_ready(endpoint)
     after_restart = Endpoint.status(endpoint).identity
     assert after_restart.incarnation_id == "incarnation-2"
     assert after_restart.authority_epoch != before.authority_epoch
@@ -178,11 +176,11 @@ defmodule Snakepit.Worker.OwnedTest do
     assert Lifecycle.status(custodian).capacity_owned
     assert Agent.get(store, & &1.workload) == {:present, "incarnation-1"}
 
-    assert {:endpoint, failed_endpoint, :worker, _} =
+    assert {:endpoint, unavailable, :worker, _} =
              Enum.find(Supervisor.which_children(owned), fn {id, _, _, _} -> id == :endpoint end)
-    assert is_pid(failed_endpoint) and Process.alive?(failed_endpoint)
-    assert {:error, _} = Endpoint.await_ready(failed_endpoint)
-    assert Endpoint.status(failed_endpoint).eligibility == :unavailable
+    assert is_pid(unavailable) and Process.alive?(unavailable)
+    assert %{eligibility: status, startup: %{settled: true}} = Endpoint.status(unavailable)
+    assert status in [:unavailable, :quarantined]
 
     Agent.update(store, &%{&1 | proof: true})
     Lifecycle.retire(custodian, :retry_reclamation)

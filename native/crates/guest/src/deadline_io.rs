@@ -97,17 +97,15 @@ mod win {
     struct Hooks {
         entering:SyncSender<u64>, before:Option<Receiver<()>>, returned:SyncSender<()>, after:Receiver<()>,
         cancelled:SyncSender<(i32,u32)>,
-        startup:Option<(SyncSender<Arc<AtomicBool>>,Receiver<()>)>,
-        startup_expired:Option<SyncSender<()>>,
+        startup:Option<(SyncSender<()>,Receiver<()>)>,
     }
     pub(crate) struct Pipe {
         commands:SyncSender<Command>, completions:Receiver<Completion>, join:Option<JoinHandle<()>>,
         thread_handle:usize, retired:Arc<AtomicBool>, generation:u64,
-        startup:Option<Receiver<io::Result<usize>>>,
         #[cfg(test)] cancelled:Option<SyncSender<(i32,u32)>>,
     }
     impl Pipe {
-        pub(crate) fn new(read:File, write:Option<File>, end:Instant)->io::Result<Self> {
+        pub(crate) fn new(read:File, write:Option<File>,end:Instant)->io::Result<Self> {
             #[cfg(test)] { Self::start(read,write,end,None) }
             #[cfg(not(test))] { Self::start(read,write,end) }
         }
@@ -127,20 +125,18 @@ mod win {
             remaining(end)?;
             Self::normalize(&read,write.as_ref())?;
             #[cfg(test)] let cancelled=hooks.as_ref().map(|h|h.cancelled.clone());
-            #[cfg(test)] let startup_expired=hooks.as_ref().and_then(|h|h.startup_expired.clone());
             let (tx,rx)=mpsc::sync_channel(1);let (done,result)=mpsc::sync_channel(1);let (started,ready)=mpsc::sync_channel(1);
             let retired=Arc::new(AtomicBool::new(false));let stop=Arc::clone(&retired);
-            remaining(end)?;
             let join=thread::Builder::new().name("snakepit-pipe-io".into()).spawn(move|| {
-                #[cfg(test)] if let Some((entered,release))=hooks.as_ref().and_then(|h|h.startup.as_ref()){
-                    let _=entered.send(Arc::clone(&stop));let _=release.recv();
+                #[cfg(test)] if let Some((entered,release))=hooks.as_ref().and_then(|h|h.startup.as_ref()) {
+                    let _=entered.send(());let _=release.recv();
                 }
                 // SAFETY: the handle names this exact live worker thread. It is
                 // retained by the driver until actual join, never a reused ID.
                 let handle=unsafe { OpenThread(THREAD_TERMINATE|THREAD_SYNCHRONIZE,0,GetCurrentThreadId()) };
-                let receipt=if handle.is_null(){Err(io::Error::last_os_error())}else{Ok(handle as usize)};
-                let _=started.send(receipt);
+                let _=started.send(handle as usize);
                 let(mut read,mut write)=(read,write);
+                if handle.is_null() { return; }
                 while let Ok(cmd)=rx.recv() {
                     if stop.load(Ordering::Acquire) { break; }
                     let(generation,mut buffer,is_write)=match cmd {
@@ -166,25 +162,26 @@ mod win {
                 drop(read);drop(write);
             })?;
             let mut state=Self{commands:tx,completions:result,join:Some(join),thread_handle:0,retired,generation:0,
-                startup:Some(ready),#[cfg(test)] cancelled};
-            // The same readiness end includes thread scheduling and OpenThread.
-            // If startup does not complete, admission closes immediately while
-            // this exact join, receiver and input files remain owned. No
-            // detached retry thread or successful termination can replace it.
-            let started=state.startup.as_ref().expect("owned startup").recv_timeout(
-                end.checked_duration_since(Instant::now()).unwrap_or_default());
-            match started {
-                Ok(Ok(handle))=>{state.thread_handle=handle;state.startup=None;},
-                Ok(Err(error))=>{state.startup=None;state.finish()?;return Err(error);},
-                Err(error)=>{
+                #[cfg(test)] cancelled};
+            match ready.recv_timeout(end.checked_duration_since(Instant::now()).unwrap_or_default()) {
+                Ok(handle) if handle!=0 && Instant::now()<end => state.thread_handle=handle,
+                observed => {
+                    // Deadline closes startup admission before any command can
+                    // run. Keep the exact join and the readiness receiver so a
+                    // late OpenThread result remains owned, never detached.
                     state.retired.store(true,Ordering::Release);
-                    #[cfg(test)] if let Some(notify)=startup_expired.as_ref(){let _=notify.send(());}
-                    state.finish()?;
-                    return Err(match error {mpsc::RecvTimeoutError::Timeout=>io::ErrorKind::TimedOut,
-                        mpsc::RecvTimeoutError::Disconnected=>io::ErrorKind::BrokenPipe}.into());
-                },
+                    if let Ok(handle)=observed { state.thread_handle=handle; }
+                    #[cfg(test)] if let Some(notify)=state.cancelled.as_ref(){let _=notify.send((0,0));}
+                    let joined=state.finish();
+                    if let Ok(handle)=ready.try_recv() {
+                        // SAFETY: readiness owns this one late OpenThread
+                        // result, and finish has observed actual worker join.
+                        if handle!=0 { unsafe { CloseHandle(handle as _); } }
+                    }
+                    joined?;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
             }
-            if let Err(error)=remaining(end){state.finish()?;return Err(error);}
             Ok(state)
         }
         pub(crate) fn replace(&mut self,read:File,write:Option<File>,end:Instant)->io::Result<()> {
@@ -205,8 +202,7 @@ mod win {
         }
         fn completion(&mut self,end:Instant)->io::Result<Completion> {
             match self.completions.recv_timeout(end.checked_duration_since(Instant::now()).unwrap_or_default()) {
-                Ok(result) if result.generation==self.generation => { remaining(end)?;Ok(result) },
-                Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+                Ok(result) => self.accept_completion(result,end),
                 Err(_) => {
                     self.retired.store(true,Ordering::Release);
                     // SAFETY: exact worker handle remains live until finish.
@@ -224,22 +220,29 @@ mod win {
                 }
             }
         }
+        fn accept_completion(&mut self,result:Completion,end:Instant)->io::Result<Completion> {
+            let invalid=if result.generation!=self.generation { Some(io::ErrorKind::InvalidData) }
+                else if remaining(end).is_err() { Some(io::ErrorKind::TimedOut) } else { None };
+            if let Some(error)=invalid {
+                // A queued completion observed after the original end cannot
+                // reopen admission. Its exact worker still owns the files
+                // until Close and actual join, even though this syscall ended.
+                self.finish()?;
+                Err(error.into())
+            }else { Ok(result) }
+        }
         fn finish(&mut self)->io::Result<()> {
             self.retired.store(true,Ordering::Release);
             let _=self.commands.try_send(Command::Close);
-            let joined=if let Some(join)=self.join.take(){join.join().map_err(|_|io::ErrorKind::Other)}else{Ok(())};
-            // Startup may have published its real handle only after expiry.
-            // Receive it after join and close exactly once; receiver drop is
-            // never substituted for startup completion or handle retirement.
-            if let Some(startup)=self.startup.take(){
-                if let Ok(Ok(handle))=startup.try_recv(){self.thread_handle=handle;}
-            }
+            let joined=if let Some(join)=self.join.take() {
+                join.join().map_err(|_|io::Error::from(io::ErrorKind::Other))
+            }else { Ok(()) };
             if self.thread_handle!=0 {
                 // SAFETY: worker joined; this retained handle is owned once.
                 unsafe { CloseHandle(self.thread_handle as _); }
                 self.thread_handle=0;
             }
-            joined.map_err(io::Error::from)
+            joined
         }
     }
     impl DeadlineIo for Pipe {
@@ -272,7 +275,7 @@ mod win {
             let(returned_tx,returned_rx)=mpsc::sync_channel(1);let(after_tx,after_rx)=mpsc::sync_channel(1);
             let(cancel_tx,cancel_rx)=mpsc::sync_channel(1);let(result_tx,result_rx)=mpsc::sync_channel(1);
             let mut pipe=Pipe::start(reader,None,Instant::now()+Duration::from_secs(2),Some(Hooks{entering:enter_tx,before:if before_entry{Some(before_rx)}else{None},
-                returned:returned_tx,after:after_rx,cancelled:cancel_tx,startup:None,startup_expired:None})).unwrap();
+                returned:returned_tx,after:after_rx,cancelled:cancel_tx,startup:None})).unwrap();
             let retired=Arc::clone(&pipe.retired);let thread_handle=pipe.thread_handle;
             let caller=thread::spawn(move||{
                 let result=pipe.read(&mut[0u8;1],Instant::now()+Duration::from_millis(200));
@@ -302,44 +305,58 @@ mod win {
             assert_eq!(retired_pipe.read(&mut[0u8;1],Instant::now()+Duration::from_secs(1)).unwrap_err().kind(),io::ErrorKind::BrokenPipe);
             assert_eq!(retired_pipe.generation,generation);
         }
-        #[test] fn transport_deadline_startup_retains_owner_until_actual_join(){
-            let(reader,writer)=pair();let raw=reader.as_raw_handle()as usize;
-            let(started_tx,started_rx)=mpsc::sync_channel(1);
-            let(release_tx,release_rx)=mpsc::sync_channel(1);
-            let(expired_tx,expired_rx)=mpsc::sync_channel(1);
-            let(entered_tx,_entered_rx)=mpsc::sync_channel(1);
-            let(returned_tx,_returned_rx)=mpsc::sync_channel(1);
-            let(_after_tx,after_rx)=mpsc::sync_channel(1);
-            let(cancelled_tx,_cancelled_rx)=mpsc::sync_channel(1);
-            let(result_tx,result_rx)=mpsc::sync_channel(1);
-            let caller=thread::spawn(move||{
-                let result=Pipe::start(reader,None,Instant::now()+Duration::from_millis(200),Some(Hooks{
-                    entering:entered_tx,before:None,returned:returned_tx,after:after_rx,cancelled:cancelled_tx,
-                    startup:Some((started_tx,release_rx)),startup_expired:Some(expired_tx)}));
-                assert!(result_tx.send(result.map(|_|()).map_err(|e|e.kind())).is_ok());
-            });
-            let retired=started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            expired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert!(retired.load(Ordering::Acquire));assert!(live(raw));
-            assert!(matches!(result_rx.try_recv(),Err(mpsc::TryRecvError::Empty)));
-            release_tx.send(()).unwrap();
-            assert_eq!(result_rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap_err(),io::ErrorKind::TimedOut);
-            caller.join().unwrap();assert!(!live(raw));drop(writer);
-        }
-        #[test] fn transport_deadline_expired_startup_closes_inputs_without_a_worker(){
-            let(reader,writer)=pair();let raw=reader.as_raw_handle()as usize;
-            assert_eq!(Pipe::new(reader,None,Instant::now()).err().unwrap().kind(),io::ErrorKind::TimedOut);
-            assert!(!live(raw));drop(writer);
-        }
         #[test] fn cancellation_accepted_retains_worker_buffer_and_handles_until_completion(){cancellation_history(false);}
         #[test] fn cancellation_before_syscall_entry_retains_original_generation(){cancellation_history(true);}
+        #[test] fn startup_deadline_retains_original_files_and_late_thread_handle_until_join(){
+            let(reader,writer)=pair();let raw=reader.as_raw_handle()as usize;
+            let(started_tx,started_rx)=mpsc::sync_channel(1);let(release_tx,release_rx)=mpsc::sync_channel(1);
+            let(cancel_tx,cancel_rx)=mpsc::sync_channel(1);let(result_tx,result_rx)=mpsc::sync_channel(1);
+            let(enter_tx,_enter_rx)=mpsc::sync_channel(1);let(returned_tx,_returned_rx)=mpsc::sync_channel(1);
+            let(_after_tx,after_rx)=mpsc::sync_channel(1);
+            let caller=thread::spawn(move||{
+                let result=Pipe::start(reader,None,Instant::now()+Duration::from_millis(100),
+                    Some(Hooks{entering:enter_tx,before:None,returned:returned_tx,after:after_rx,
+                        cancelled:cancel_tx,startup:Some((started_tx,release_rx))}));
+                assert!(result_tx.send(result.map(|_|()).map_err(|e|e.kind())).is_ok());
+            });
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(2)).unwrap(),(0,0));
+            assert!(live(raw));
+            assert!(matches!(result_rx.try_recv(),Err(mpsc::TryRecvError::Empty)));
+            release_tx.send(()).unwrap();
+            assert_eq!(result_rx.recv_timeout(Duration::from_secs(2)).unwrap(),Err(io::ErrorKind::TimedOut));
+            caller.join().unwrap();assert!(!live(raw));drop(writer);
+        }
+        #[test] fn expired_startup_refuses_before_worker_allocation(){
+            let(reader,writer)=pair();let raw=reader.as_raw_handle()as usize;
+            assert!(matches!(Pipe::new(reader,None,Instant::now()),Err(e) if e.kind()==io::ErrorKind::TimedOut));
+            assert!(!live(raw));drop(writer);
+        }
+        #[test] fn completed_read_observed_after_original_end_retires_exact_worker(){
+            let(reader,mut writer)=pair();let raw=reader.as_raw_handle()as usize;
+            let mut pipe=Pipe::new(reader,None,Instant::now()+Duration::from_secs(2)).unwrap();
+            let thread_handle=pipe.thread_handle;
+            pipe.generation=1;
+            pipe.commands.send(Command::Read(1,vec![0;1])).unwrap();
+            writer.write_all(b"x").unwrap();
+            let completion=pipe.completions.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(completion.result.as_ref().unwrap(),&1);
+            assert_eq!(completion.buffer,b"x");
+            assert!(live(raw));assert!(live(thread_handle));
+            assert!(matches!(pipe.accept_completion(completion,Instant::now()),
+                Err(error) if error.kind()==io::ErrorKind::TimedOut));
+            assert!(pipe.retired.load(Ordering::Acquire));assert!(pipe.join.is_none());
+            assert!(!live(raw));assert!(!live(thread_handle));
+            assert_eq!(pipe.read(&mut[0u8;1],Instant::now()+Duration::from_secs(1)).unwrap_err().kind(),io::ErrorKind::BrokenPipe);
+            assert_eq!(pipe.generation,1);
+        }
         #[test] fn replacement_uses_same_worker_and_clears_inheritance_before_dispatch(){
             let(first,old_writer)=pair();let old_raw=first.as_raw_handle()as usize;let(new_reader,new_writer)=pair();
             // Independent channels are enough for replacement ownership; only
             // the new reader is touched, and it is never waited for here.
             let new_raw=new_reader.as_raw_handle()as usize;
             assert_ne!(unsafe{SetHandleInformation(new_raw as _,HANDLE_FLAG_INHERIT,HANDLE_FLAG_INHERIT)},0);
-            let mut pipe=Pipe::new(first,None,Instant::now()+Duration::from_secs(2)).unwrap();let original_worker=pipe.thread_handle;
+            let mut pipe=Pipe::new(first,None,Instant::now()+Duration::from_secs(1)).unwrap();let original_worker=pipe.thread_handle;
             pipe.replace(new_reader,None,Instant::now()+Duration::from_secs(1)).unwrap();
             assert_eq!(pipe.thread_handle,original_worker);assert!(!live(old_raw));
             let mut flags=0;assert_ne!(unsafe{GetHandleInformation(new_raw as _,&mut flags)},0);assert_eq!(flags&HANDLE_FLAG_INHERIT,0);
@@ -382,13 +399,13 @@ mod posix_tests {
     use std::{fs::File,os::fd::{AsRawFd,FromRawFd}};
     fn pair()->(File,File){let mut p=[-1;2];assert_eq!(unsafe{libc::pipe2(p.as_mut_ptr(),libc::O_CLOEXEC)},0);unsafe{(File::from_raw_fd(p[0]),File::from_raw_fd(p[1]))}}
     #[test] fn partial_native_pipe_does_not_refresh_the_absolute_end(){
-        let(read,mut write)=pair();let raw=read.as_raw_fd();let mut pipe=Pipe::new(read,None,Instant::now()+Duration::from_secs(2)).unwrap();
+        let(read,mut write)=pair();let raw=read.as_raw_fd();let mut pipe=Pipe::new(read,None,Instant::now()+Duration::from_secs(1)).unwrap();
         write.write_all(b"x").unwrap();let mut one=[0u8;1];pipe.read(&mut one,Instant::now()+Duration::from_secs(1)).unwrap();assert_eq!(one,[b'x']);
         assert_eq!(pipe.read(&mut one,Instant::now()).unwrap_err().kind(),io::ErrorKind::TimedOut);
         assert!(unsafe{libc::fcntl(raw,libc::F_GETFD)}>=0);pipe.retire(Instant::now()).unwrap();assert_eq!(unsafe{libc::fcntl(raw,libc::F_GETFD)},-1);
     }
     #[test] fn saturated_native_pipe_retains_files_until_retirement(){
-        let(read,write)=pair();let raw=write.as_raw_fd();let mut pipe=Pipe::new(read,Some(write),Instant::now()+Duration::from_secs(2)).unwrap();
+        let(read,write)=pair();let raw=write.as_raw_fd();let mut pipe=Pipe::new(read,Some(write),Instant::now()+Duration::from_secs(1)).unwrap();
         let bytes=vec![0u8;snakepit_wire::CAP];
         assert_eq!(write_all(&mut pipe,&bytes,Instant::now()+Duration::from_millis(30)).unwrap_err().kind(),io::ErrorKind::TimedOut);
         assert!(unsafe{libc::fcntl(raw,libc::F_GETFD)}>=0);pipe.retire(Instant::now()).unwrap();assert_eq!(unsafe{libc::fcntl(raw,libc::F_GETFD)},-1);

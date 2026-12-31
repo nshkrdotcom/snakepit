@@ -1,3 +1,12 @@
+Code.require_file("../../../core/snakepit/test/protected_effects_test.exs", __DIR__)
+if System.get_env("SNAKEPIT_RUNTIME_QUALIFICATION") == "1" do
+  Code.require_file("../../../core/snakepit_runtime/test/test_helper.exs", __DIR__)
+  Code.require_file("../../../core/snakepit_runtime/test/lifecycle_test.exs", __DIR__)
+  Code.require_file("../../../core/snakepit_runtime/test/composition_test.exs", __DIR__)
+  Code.require_file("../../../core/snakepit_pool/test/test_helper.exs", __DIR__)
+  Code.require_file("../../../core/snakepit_pool/test/subscription_effects_test.exs", __DIR__)
+end
+
 defmodule Foundation.PoolTest do
   use ExUnit.Case, async: true
   alias Snakepit.Worker.Endpoint

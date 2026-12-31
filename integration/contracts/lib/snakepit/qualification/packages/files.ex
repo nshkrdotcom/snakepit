@@ -74,9 +74,11 @@ defmodule Snakepit.Qualification.Packages.Files do
   def read(path, limit \\ @file_limit) do
     %{type: :regular, size: n} = File.lstat!(path)
     if n > limit, do: fail("package file exceeds bound")
-    body = File.read!(path)
-    if byte_size(body) != n, do: fail("file changed while reading")
-    body
+    File.open!(path, [:read, :binary], fn io ->
+      body = case IO.binread(io, limit + 1) do :eof -> ""; bytes -> bytes end
+      unless is_binary(body) and byte_size(body) == n, do: fail("file changed during bounded read")
+      body
+    end)
   end
   def fresh!(path) do
     unless Path.type(path) == :absolute, do: fail("output directory must be absolute")

@@ -7,13 +7,48 @@ defmodule Snakepit.Pool do
   use GenServer
   @behaviour Snakepit.Core.Service
   alias Snakepit.Core.{Eligibility, Error, Executor, Outcome, Request, Scope}
-  alias Snakepit.Inbox
-  alias Snakepit.Pool.{Model, Observation}
+  alias Snakepit.Pool.Inbox
+  alias Snakepit.Pool.{Model, Observation, Subscriptions}
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  def start_link(opts) do
+    prepared? = Keyword.has_key?(opts, :subscription_owner)
+    opts = prepare_options(opts)
+    case GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])) do
+      {:ok, _} = result -> result
+      error ->
+        unless prepared?, do: Subscriptions.retire(opts[:subscription_owner])
+        error
+    end
+  end
 
-  def child_spec(opts),
-    do: %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
+  def child_spec(opts) do
+    opts = prepare_options(opts)
+    %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
+  end
+
+  # Prepared in the stable child-spec creator, before the Pool control owner.
+  # A restart reuses the exact lane and cannot discard old callback debt.
+  @doc false
+  def prepare_options(opts) do
+    normalized = member_options(opts, Keyword.get(opts, :members, []))
+    executor = Keyword.fetch!(normalized, :executor)
+    validate_options!(normalized, executor)
+    unless Code.ensure_loaded?(executor) and Executor.check(executor.module_info(:exports), :invoke) == :ok,
+      do: raise(ArgumentError, "pool executor must implement invoke/3")
+    model = Model.new(Keyword.fetch!(normalized, :workers), normalized)
+    options = Keyword.get(normalized, :executor_options, [])
+    observe? = Executor.check(executor.module_info(:exports), :eligibility) == :ok
+    lane = case Keyword.fetch(opts, :subscription_owner) do
+      :error -> if observe?, do: Subscriptions.prepare(model.workers, executor, options), else: nil
+      {:ok, nil} when not observe? -> nil
+      {:ok, lane} ->
+        unless observe? and Subscriptions.matches?(lane, model.workers, executor, options),
+          do: raise(ArgumentError, "subscription owner does not match the original pool configuration")
+        lane
+    end
+    opts |> Keyword.put(:subscription_owner, lane)
+      |> Keyword.update(:telemetry_sink, nil, &Observation.prepare/1)
+  end
 
   @impl Snakepit.Core.Service
   def invoke(server, request, opts \\ []), do: call(server, {:invoke, request}, opts)
@@ -156,7 +191,12 @@ defmodule Snakepit.Pool do
       target: target,
       executor: executor,
       executor_options: Keyword.get(opts, :executor_options, []),
-      telemetry_sink: Observation.open(Keyword.get(opts, :telemetry_sink)),
+      telemetry_sink: Keyword.get(opts, :telemetry_sink),
+      subscription_owner: opts[:subscription_owner],
+      subscription_binding: Subscriptions.bind(opts[:subscription_owner]),
+      subscription_monitor: if(opts[:subscription_owner], do: Process.monitor(opts[:subscription_owner].pid)),
+      subscription_pending: MapSet.new(),
+      subscription_early: %{},
       subscriptions: %{},
       resubscribe_timer: nil,
       retry_timer: nil,
@@ -178,7 +218,8 @@ defmodule Snakepit.Pool do
       :max_queue,
       :policy,
       :catalog_index,
-      :telemetry_sink
+      :telemetry_sink,
+      :subscription_owner
     ]
 
     unless Keyword.keyword?(opts) and Enum.uniq(Keyword.keys(opts)) == Keyword.keys(opts) and
@@ -232,56 +273,21 @@ defmodule Snakepit.Pool do
   def handle_continue(:subscribe, state), do: {:noreply, subscribe_missing(state)}
 
   defp subscribe_missing(%{model: %{observe?: false}} = state), do: state
+  defp subscribe_missing(%{subscription_binding: nil} = state), do: state
 
   defp subscribe_missing(state) do
     next =
       Enum.reduce(state.model.workers, state, fn target, acc ->
         key = Model.key(target)
 
-        if Map.has_key?(acc.subscriptions, key) do
+        if Map.has_key?(acc.subscriptions, key) or MapSet.member?(acc.subscription_pending, key) do
           acc
         else
-          subscribe(acc, target, key)
+          Subscriptions.request(acc.subscription_owner, acc.subscription_binding, target)
+          %{acc | subscription_pending: MapSet.put(acc.subscription_pending, key)}
         end
       end)
-
-    next =
-      if map_size(next.subscriptions) < length(next.model.workers),
-        do: schedule_resubscribe(next),
-        else: next
-
     dispatch_ready(next)
-  end
-
-  defp subscribe(acc, target, key) do
-    case acc.executor.subscribe(target, self(), acc.executor_options) do
-      {:ok, token, pid, %Eligibility{} = snapshot}
-      when is_pid(pid) and is_reference(token) ->
-        if {snapshot.authority_id, snapshot.worker_id} != Model.identity(target) do
-          unsubscribe(acc, target, token)
-        else
-          %{
-            acc
-            | subscriptions:
-                Map.put(acc.subscriptions, key, %{
-                  token: token,
-                  monitor: Process.monitor(pid),
-                  target: target
-                }),
-              model: Model.update_eligibility(acc.model, target, snapshot)
-          }
-        end
-
-      _ ->
-        acc
-    end
-  end
-
-  defp unsubscribe(acc, target, token) do
-    if function_exported?(acc.executor, :unsubscribe, 3),
-      do: acc.executor.unsubscribe(target, token, acc.executor_options)
-
-    acc
   end
 
   @impl true
@@ -304,7 +310,9 @@ defmodule Snakepit.Pool do
        unresolved: map_size(state.debt),
        queued: length(state.model.queue),
        max_active: state.model.max_active,
-       max_queue: state.model.max_queue
+       max_queue: state.model.max_queue,
+       subscription_effects: Subscriptions.snapshot(state.subscription_owner),
+       diagnostics: Observation.snapshot(state.telemetry_sink)
      }, state}
   end
 
@@ -497,18 +505,41 @@ defmodule Snakepit.Pool do
     end
   end
 
+  def handle_info({:pool_subscription, key, binding, target, event},
+      %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state) do
+    if target in state.model.workers,
+      do: {:noreply, subscription_event(state, target, event)},
+      else: {:noreply, state}
+  end
+
+  def handle_info({:pool_subscription_owner, key, binding, _reason},
+      %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state) do
+    {:noreply, %{state | subscription_binding: nil}}
+  end
+
+  def handle_info({:DOWN, monitor, :process, _, _}, %{subscription_monitor: monitor} = state)
+      when not is_nil(monitor) do
+    model = Enum.reduce(state.model.workers, state.model, &Model.update_eligibility(&2, &1, nil))
+    # Owner loss never recreates a lane or erases its last retained counters.
+    {:noreply, %{state | subscription_binding: nil, model: model}}
+  end
+
+  def handle_info({:snakepit_eligibility, _, _}, %{subscription_binding: nil, model: %{observe?: true}} = state),
+    do: {:noreply, state}
+
   def handle_info({:snakepit_eligibility, token, %Eligibility{} = snapshot}, state) do
     case Enum.find_value(state.subscriptions, fn {_key, sub} ->
            sub.token == token && sub.target
          end) do
       nil ->
-        {:noreply, state}
+        {:noreply, remember_early_eligibility(state, token, snapshot)}
 
       target ->
         old = Map.get(state.model.eligibility, Model.key(target))
 
         valid =
-          {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) and
+          valid_snapshot?(snapshot) and
+            {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) and
             (is_nil(old) or snapshot.observed_seq > old.observed_seq)
 
         if valid,
@@ -569,18 +600,86 @@ defmodule Snakepit.Pool do
   defp subscriber_down(state, ref) do
     case Enum.find(state.subscriptions, fn {_, sub} -> sub.monitor == ref end) do
       {key, sub} ->
+        Subscriptions.release(state.subscription_owner, state.subscription_binding, sub.target, sub.token)
         {:noreply,
-         schedule_resubscribe(%{
+         %{
            state
            | subscriptions: Map.delete(state.subscriptions, key),
+             subscription_pending: MapSet.put(state.subscription_pending, key),
              model: Model.update_eligibility(state.model, sub.target, nil)
-         })}
+         }}
 
       nil ->
         id = Enum.find_value(state.jobs, fn {id, job} -> job.monitor == ref && id end)
         {:noreply, abandon(state, id, :caller_down)}
     end
   end
+
+  defp subscription_event(state, target, {:ready, token, pid, snapshot, deadline}) do
+    key = Model.key(target)
+    if MapSet.member?(state.subscription_pending, key) and
+        System.monotonic_time(:millisecond) < deadline and valid_snapshot?(snapshot) and
+        {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) do
+      snapshot = case state.subscription_early[key] do
+        {^token, early} -> if early.observed_seq > snapshot.observed_seq, do: early, else: snapshot
+        _ -> snapshot
+      end
+      dispatch_ready(%{state |
+        subscriptions: Map.put(state.subscriptions, key, %{token: token, monitor: Process.monitor(pid), target: target}),
+        subscription_pending: MapSet.delete(state.subscription_pending, key),
+        subscription_early: Map.delete(state.subscription_early, key),
+        model: Model.update_eligibility(state.model, target, snapshot)})
+    else
+      Subscriptions.release(state.subscription_owner, state.subscription_binding, target, token)
+      state
+    end
+  end
+
+  defp subscription_event(state, target, :released) do
+    key = Model.key(target)
+    if sub = state.subscriptions[key], do: Process.demonitor(sub.monitor, [:flush])
+    schedule_resubscribe(%{state | subscriptions: Map.delete(state.subscriptions, key),
+      subscription_pending: MapSet.delete(state.subscription_pending, key),
+      subscription_early: Map.delete(state.subscription_early, key),
+      model: Model.update_eligibility(state.model, target, nil)})
+  end
+  defp subscription_event(state, target, {:pending, _}) do
+    key = Model.key(target)
+    if sub = state.subscriptions[key], do: Process.demonitor(sub.monitor, [:flush])
+    %{state | subscriptions: Map.delete(state.subscriptions, key),
+      subscription_pending: MapSet.put(state.subscription_pending, key),
+      subscription_early: Map.delete(state.subscription_early, key),
+      model: Model.update_eligibility(state.model, target, nil)}
+  end
+  defp subscription_event(state, _, _), do: state
+
+  # At most one bounded structural update per pending target. Updates can arrive
+  # while its callback is finishing; they cannot authorize work before its
+  # returned token, original deadline and actual callback DOWN are admitted.
+  defp remember_early_eligibility(state, token, snapshot) do
+    if is_reference(token) and valid_snapshot?(snapshot) do
+      target = Enum.find(state.model.workers, fn target ->
+        Model.identity(target) == {snapshot.authority_id, snapshot.worker_id} and
+          MapSet.member?(state.subscription_pending, Model.key(target)) end)
+      if target do
+        key = Model.key(target)
+        case state.subscription_early[key] do
+          {_, old} when old.observed_seq >= snapshot.observed_seq -> state
+          _ -> %{state | subscription_early: Map.put(state.subscription_early, key, {token, snapshot})}
+        end
+      else
+        state
+      end
+    else
+      state
+    end
+  end
+
+  defp valid_snapshot?(%Eligibility{} = snapshot),
+    do: is_integer(snapshot.observed_seq) and snapshot.observed_seq >= 0 and
+      is_integer(snapshot.max_in_flight) and snapshot.max_in_flight > 0 and
+      :erlang.external_size(snapshot) <= 32_768
+  defp valid_snapshot?(_), do: false
 
   defp schedule_retry(%{retry_timer: nil} = state),
     do: %{state | retry_timer: Process.send_after(self(), :retry_members, 10)}
@@ -654,7 +753,7 @@ defmodule Snakepit.Pool do
         if job.from, do: GenServer.reply(job.from, {:error, reason})
 
         Observation.emit(state.telemetry_sink, [:snakepit, :pool, :settlement], %{}, %{
-          request_id: job.request.request_id
+          request_id: job.request
         })
 
         {model, dispatches} = Model.finish(state.model, id)
@@ -729,10 +828,4 @@ defmodule Snakepit.Pool do
   end
 
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-  @impl true
-  def terminate(_, state) do
-    Observation.close(state.telemetry_sink)
-    :ok
-  end
-
 end

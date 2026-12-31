@@ -5,7 +5,8 @@ defmodule Snakepit.Sub.Binding do
   alias Snakepit.Custody
   alias Snakepit.Sub.Protocol
   alias Snakepit.Worker.Guest
-  alias SubCore.Channel
+  alias Sub.Channel
+  @native_lease_observer Application.compile_env(:snakepit_sub, :native_lease_observer, false)
 
   def launch(profile, settings) when settings == %{} do
     profile = Map.merge(profile, %{provider: __MODULE__, containment: Channel.containment(), ttl: nil,
@@ -45,6 +46,8 @@ defmodule Snakepit.Sub.Binding do
       deadline: deadline,
       retirement: nil
     }
+
+    state = Map.put(state, :native_observer_key, observe_native(profile, sid))
 
     opts = [session_id: sid, owner: self(), owner_death: :terminate,
       containment: profile.containment, bootstrap: Map.fetch!(profile, :bootstrap),
@@ -237,10 +240,27 @@ defmodule Snakepit.Sub.Binding do
   end
 
   @impl true
-  def terminate(%{channel: channel}) when not is_nil(channel) do
-    Channel.unbind(channel)
+  def terminate(%{channel: channel} = state) do
+    if channel, do: Channel.unbind(channel)
+    if @native_lease_observer and state[:native_observer_key],
+      do: :persistent_term.erase(state.native_observer_key)
     :ok
   end
 
   def terminate(_), do: :ok
+
+  # Compiled only for the explicitly selected native qualification graph. This
+  # observes Sub's native-control receipts; it cannot mint or renew a lease.
+  defp observe_native(profile, sid) do
+    if @native_lease_observer do
+      case {:persistent_term.get({__MODULE__, :native_lease_observer, profile.id}, nil), profile.route} do
+        {observer, %{namespace: namespace}} when is_pid(observer) ->
+          key = {Sub.Runtime.Session, :native_lease_observer, namespace, sid}
+          :persistent_term.put(key, observer)
+          send(observer, {:snakepit_native_owner, profile.id, namespace, sid})
+          key
+        _ -> nil
+      end
+    end
+  end
 end

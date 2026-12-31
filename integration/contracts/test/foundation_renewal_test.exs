@@ -54,3 +54,22 @@ defmodule Foundation.RenewalTest do
     assert proved.guest_grant.renewal_origin == 6000
   end
 end
+
+if System.get_env("SNAKEPIT_NATIVE_QUALIFICATION") == "1" do
+  defmodule Foundation.NativeRenewalTest do
+    use ExUnit.Case, async: true
+    @moduletag timeout: 90_000
+    @tag foundation_witness: "Q19.native.python"
+    test "Python handler remains entered across a matching native protected proof" do
+      assert %{"state" => "executed_passed", "language" => "python"} =
+        Snakepit.Qualification.NativeRenewal.run(Foundation.Support.host(), "python",
+          Path.join(System.fetch_env!("SNAKEPIT_FOUNDATION_OUTPUT"), "native-python"))
+    end
+    @tag foundation_witness: "Q19.native.rust"
+    test "Rust handler remains entered across a matching native protected proof" do
+      assert %{"state" => "executed_passed", "language" => "rust"} =
+        Snakepit.Qualification.NativeRenewal.run(Foundation.Support.host(), "rust",
+          Path.join(System.fetch_env!("SNAKEPIT_FOUNDATION_OUTPUT"), "native-rust"))
+    end
+  end
+end

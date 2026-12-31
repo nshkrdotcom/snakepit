@@ -6,84 +6,126 @@ end
 
 defmodule Snakepit.Runtime do
   @moduledoc """
-  Host-owned composition root. One Registry resolves authority/selector pairs on this node.
-  Registry loss restarts the dependent children; one endpoint or pool crash does not restart siblings.
-  An owned endpoint and its custodian restart together, independently of pools.
+  Host-owned composition root with finite provider and observation owners.
+
+  The stable child-spec creator prepares the effect lanes and custody slots.
+  Every root, Registry and child-tree restart reuses that exact preparation;
+  a live old callback cannot be replaced by a newly allocated capacity slot.
+  Direct hosts retain `prepare_options/1`'s result through their own restarts.
+  A fresh host must preserve the original provider-store exclusion and cleanup
+  obligations; a new BEAM root is never proof of native cessation.
   """
   use Supervisor
-  alias Snakepit.Worker.Lifecycle.Provider
 
-  def start_link(opts),
-    do: Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-
-  def child_spec(opts) do
-    %{
-      id: Keyword.get(opts, :name, __MODULE__),
-      start: {__MODULE__, :start_link, [opts]},
-      type: :supervisor
-    }
+  defmodule Prepared do
+    @moduledoc false
+    @enforce_keys [:creator, :original, :options, :slots, :composition_lane]
+    defstruct @enforce_keys
   end
 
-  def ref(opts \\ []),
-    do: %Snakepit.Runtime.Ref{
-      authority_id: Keyword.get(opts, :authority_id, "snakepit"),
-      registry: Keyword.get(opts, :registry, Snakepit.Registry)
-    }
+  @doc "Prepare immutable local effect ownership in the stable supervising host."
+  def prepare_options(opts) do
+    case Keyword.fetch(opts, :prepared_runtime) do
+      {:ok, %Prepared{} = prepared} ->
+        unless Keyword.delete(opts, :prepared_runtime) === prepared.original and
+            Process.alive?(prepared.creator) and :ets.info(prepared.slots) != :undefined,
+          do: raise(ArgumentError, "prepared Runtime owner or configuration differs")
+        opts
+      {:ok, _} -> raise ArgumentError, "invalid prepared Runtime owner"
+      :error ->
+        Snakepit.Config.validate!(opts)
+        startup_budget(opts)
+        prepared = prepare_lanes(opts)
+        Keyword.put(opts, :prepared_runtime, %Prepared{creator: self(), original: opts,
+          options: prepared, slots: :ets.new(:custody_slots, [:set, :public]),
+          composition_lane: Snakepit.Worker.Lifecycle.Effects.new(self())})
+    end
+  end
+
+  def start_link(opts) do
+    started = System.monotonic_time(:millisecond)
+    opts = prepare_options(opts)
+    deadline = started + startup_budget(opts)
+    case Supervisor.start_link(__MODULE__, {opts, started, deadline}, name: Keyword.get(opts, :name, __MODULE__)) do
+      {:ok, pid} = started_owner ->
+        registry = Keyword.get(opts, :registry, Snakepit.Registry)
+        boot = {:via, Registry, {registry, :runtime_boot}}
+        try do GenServer.call(boot, {:ready, deadline}, max(1, deadline-System.monotonic_time(:millisecond)) + 100)
+        catch :exit, _ -> :unready end
+        if Process.alive?(pid), do: started_owner, else: {:error, :runtime_owner_down}
+      other -> other
+    end
+  end
+
+  def child_spec(opts) do
+    opts = prepare_options(opts)
+    %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}, type: :supervisor}
+  end
+
+  @doc false
+  def startup_budget(opts) do
+    store_ms = Enum.map(Keyword.get(opts, :lifecycle_stores, []), &Keyword.get(&1, :start_timeout, 60_000))
+    worker_ms = Enum.flat_map(Keyword.get(opts, :workers, []), fn worker ->
+      if worker[:lifecycle], do: [Keyword.get(worker, :start_timeout, 10_000),
+        Keyword.get(worker[:lifecycle], :start_timeout, 60_000)],
+        else: [Keyword.get(worker, :start_timeout, 10_000)]
+    end)
+    unless Enum.all?(store_ms ++ worker_ms, &(is_integer(&1) and &1 in 1..3_600_000)),
+      do: raise(ArgumentError, "invalid original topology startup budget")
+    Enum.max(store_ms, fn -> 0 end) + Enum.max(worker_ms, fn -> 10_000 end)
+  end
+
+  def ref(opts \\ []), do: %Snakepit.Runtime.Ref{authority_id: Keyword.get(opts, :authority_id, "snakepit"),
+    registry: Keyword.get(opts, :registry, Snakepit.Registry)}
+
+  def status(opts \\ []),
+    do: GenServer.call({:via, Registry, {Keyword.get(opts, :registry, Snakepit.Registry), :runtime_boot}}, :status)
 
   @impl true
-  def init(opts) do
-    Snakepit.Config.validate!(opts)
-
-    {stores, blocked} =
-      Enum.map_reduce(Keyword.get(opts, :lifecycle_stores, []), %{}, fn store, blocked ->
-        case reconcile(store) do
-          {:ok, ready} -> {ready, blocked}
-          {:blocked, held, reason} -> {held, Map.put(blocked, store[:id], reason)}
-        end
-      end)
-
-    # Keep the entire store inventory even when every desired slot was removed.
-    available =
-      Enum.reject(Keyword.get(opts, :workers, []), fn worker ->
-        Map.has_key?(blocked, get_in(worker, [:lifecycle, :store]))
-      end)
-
-    opts = Keyword.merge(opts, lifecycle_stores: stores, workers: available)
-    # This supervisor owns the slot fence through Registry restarts. The
-    # provider inventory remains authoritative across supervisor loss.
-    slots = :ets.new(:custody_slots, [:set, :public])
-
+  def init({opts, started, deadline}) do
+    prepared = Keyword.fetch!(opts, :prepared_runtime)
+    stores = Enum.map(Keyword.get(prepared.options, :lifecycle_stores, []), fn store ->
+      Keyword.put(store, :original_end, started + Keyword.get(store, :start_timeout, 60_000))
+    end)
+    options = Keyword.put(prepared.options, :lifecycle_stores, stores)
+    registry = Keyword.get(options, :registry, Snakepit.Registry)
+    blocked = Map.new(stores, &{&1[:id], :reconciliation_pending})
     children = [
-      {Registry,
-       keys: :unique,
-       meta: [custody_quarantine: blocked, custody_slots: slots],
-       name: Keyword.get(opts, :registry, Snakepit.Registry)},
-      {Snakepit.Runtime.Children, opts}
+      {Registry, keys: :unique, meta: [custody_quarantine: blocked, custody_slots: prepared.slots], name: registry},
+      {Snakepit.Runtime.Boot, %{runtime: self(), registry: registry, options: options, deadline: deadline,
+        composition_lane: prepared.composition_lane}}
     ]
-
     Supervisor.init(children, strategy: :rest_for_one)
   end
 
-  # Store ambiguity fences every dependent slot. No automatic retry,
-  # marker deletion or speculative reuse on the same boot.
-  defp reconcile(store) do
-    reconcile_locked(Keyword.put_new(store, :provider_options, []))
-  catch
-    _, _ -> {:blocked, store, :acquisition_failed}
-  end
-
-  defp reconcile_locked(store) do
-    opts = store[:provider_options]
-    provider = store[:provider]
-
-    with true <- Provider.authority?(opts),
-         :ok <- provider.reconcile(opts) do
-      {:ok, store}
-    else
-      _ -> {:blocked, store, :custody_unresolved}
-    end
-  catch
-    _, _ -> {:blocked, store, :reconciliation_failed}
+  defp prepare_lanes(opts) do
+    stores = Enum.map(Keyword.get(opts, :lifecycle_stores, []), fn store ->
+      store |> Keyword.put_new(:provider_options, [])
+        |> Keyword.put(:effect_owner, Snakepit.Worker.Lifecycle.Effects.new(self()))
+    end)
+    opts = Keyword.put(opts, :lifecycle_stores, stores)
+    Enum.reduce([:workers, :pools], opts, fn key, prepared ->
+      Keyword.update(prepared, key, [], fn entries ->
+        Enum.map(entries, fn entry ->
+          selected = Keyword.get(entry, :telemetry_sink, &:telemetry.execute/3)
+          entry = Keyword.put(entry, :telemetry_sink, Snakepit.Worker.Observation.prepare(selected))
+          cond do
+            key == :workers and entry[:lifecycle] ->
+              Keyword.update!(entry, :lifecycle, &Keyword.put(&1, :effect_owner,
+                Snakepit.Worker.Lifecycle.Effects.new(self())))
+            key == :pools and Keyword.get(entry, :implementation, Snakepit.Pool) == Snakepit.Pool ->
+              prepared_pool = entry |> Keyword.delete(:implementation)
+                |> Keyword.put(:workers, Snakepit.Config.pool_targets(Keyword.fetch!(entry, :workers),
+                  Keyword.get(opts, :authority_id, "snakepit")))
+                |> Keyword.put(:executor, Snakepit.Executor)
+                |> Keyword.put(:executor_options, runtime: ref(opts))
+                |> Snakepit.Pool.prepare_options()
+              Keyword.put(entry, :subscription_owner, Keyword.fetch!(prepared_pool, :subscription_owner))
+            true -> entry
+          end
+        end)
+      end)
+    end)
   end
 end
 
@@ -102,6 +144,9 @@ defmodule Snakepit.Runtime.Children do
 
   @impl true
   def init(opts) do
+    attempt = Keyword.fetch!(opts, :startup_attempt)
+    unless Process.alive?(attempt.owner) and System.monotonic_time(:millisecond) < attempt.deadline,
+      do: raise(ArgumentError, "original topology admission is closed")
     authority = Keyword.get(opts, :authority_id, "snakepit")
     registry = Keyword.get(opts, :registry, Snakepit.Registry)
 
@@ -112,6 +157,7 @@ defmodule Snakepit.Runtime.Children do
         options =
           worker
           |> Keyword.put(:authority_id, authority)
+          |> Keyword.put(:original_end, Keyword.fetch!(opts, :startup_deadline))
           |> Keyword.put(:name, via(registry, authority, :worker, id, Endpoint))
           |> Keyword.put_new(:telemetry_sink, &:telemetry.execute/3)
 
@@ -131,8 +177,10 @@ defmodule Snakepit.Runtime.Children do
 
               owned =
                 store
-                |> Keyword.delete(:id)
+                |> Keyword.drop([:id, :original_end, :effect_owner])
                 |> Keyword.merge(Keyword.delete(lifecycle, :store))
+                |> Keyword.put(:original_end, Keyword.fetch!(opts, :startup_deadline))
+                |> Keyword.put(:runtime_authority, attempt.runtime)
                 |> Keyword.put(
                   :custodian_name,
                   via(registry, authority, :custodian, id, Snakepit.Worker.Lifecycle)
@@ -142,7 +190,7 @@ defmodule Snakepit.Runtime.Children do
               Supervisor.child_spec({Snakepit.Worker.Owned, owned}, id: {:worker, id})
           end
 
-        start_boundary(spec, registry, authority, :worker, id)
+        start_boundary(spec, registry, authority, :worker, id, attempt)
       end
 
     # Build once per topology. Notifications carry only the immutable catalog ID.
@@ -177,7 +225,7 @@ defmodule Snakepit.Runtime.Children do
           |> Keyword.put(:name, via(registry, authority, :pool, id, adapter))
 
         Supervisor.child_spec({adapter, options}, id: {:pool, id})
-        |> start_boundary(registry, authority, :pool, id)
+        |> start_boundary(registry, authority, :pool, id, attempt)
       end
 
     Supervisor.init(workers ++ pools, strategy: :one_for_one)
@@ -192,11 +240,11 @@ defmodule Snakepit.Runtime.Children do
     end)
   end
 
-  defp start_boundary(spec, registry, authority, kind, id) do
+  defp start_boundary(spec, registry, authority, kind, id, attempt) do
     %{
       spec
       | start:
-          {Snakepit.Runtime.Start, :start_link, [spec.start, registry, {authority, kind, id}]}
+          {Snakepit.Runtime.Start, :start_link, [spec.start, registry, {authority, kind, id}, attempt]}
     }
   end
 
@@ -441,13 +489,39 @@ defmodule Snakepit.Runtime.Start do
 
   # Retain the unavailable child specification. An owned startup timeout may
   # follow OS launch. Refuse restart until a new reconciliation clears the slot.
-  def start_link({module, function, arguments}, registry, key) do
+  def start_link({module, function, arguments}, registry, key, attempt) do
     {:ok, slots} = Registry.meta(registry, :custody_slots)
-
-    if :ets.member(slots, key),
-      do: :ignore,
-      else: start_available(module, function, arguments, registry, key)
+    if :ets.member(slots, key) do
+      :ignore
+    else
+      # The absolute composition end belongs to its first start only. A later
+      # supervised attempt gets its own end, while prepared effect lanes and
+      # original provider/native obligations continue to fence capacity.
+      marker = {:initial_start, key}
+      first = :ets.lookup(slots, marker) != [{marker, attempt.token}]
+      if first, do: :ets.insert(slots, {marker, attempt.token})
+      arguments = if first, do: arguments, else: Enum.map(arguments, &clear_original_end/1)
+      if not Process.alive?(attempt.runtime) or
+          (first and (not Process.alive?(attempt.owner) or System.monotonic_time(:millisecond) >= attempt.deadline)) do
+        unavailable(registry, key, Error.new(:startup_expired), module)
+      else
+      case arguments do
+        [opts] when is_list(opts) ->
+          if is_integer(opts[:original_end]) and System.monotonic_time(:millisecond) >= opts[:original_end],
+            do: unavailable(registry, key, Error.new(:startup_expired), module),
+            else: start_available(module, function, arguments, registry, key)
+        _ -> start_available(module, function, arguments, registry, key)
+      end
+      end
+    end
   end
+
+  defp clear_original_end(opts) when is_list(opts) do
+    opts = Keyword.delete(opts, :original_end)
+    if Keyword.has_key?(opts, :endpoint),
+      do: Keyword.update!(opts, :endpoint, &Keyword.delete(&1, :original_end)), else: opts
+  end
+  defp clear_original_end(value), do: value
 
   defp start_available(module, function, arguments, registry, key) do
     result =

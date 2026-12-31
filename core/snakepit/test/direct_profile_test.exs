@@ -76,6 +76,22 @@ defmodule Snakepit.DirectProfileTest do
     refute_received {:launch, _}
   end
 
+  test "an explicitly admitted constrained copied service needs no generated catalog" do
+    original = profile("constrained")
+    limits = Map.merge(original.handler["supported_limits"],
+      %{"payload_handles" => 0, "live_handles" => 0, "scopes" => 0})
+    handler = %{original.handler | "allowed_access_profiles" => ["constrained_service"],
+      "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => false},
+      "supported_limits" => limits}
+    selected = Map.merge(original, %{catalog: nil, handler: handler,
+      access_profile: "constrained_service", admission_policy: fn _, _, _ -> {:error, :refused} end})
+    assert {:ok, :accepted} = Snakepit.Direct.start_link(selected, %{provider: Provider, observer: self()})
+    assert_receive {:launch, "constrained"}
+    assert {:error, %{code: :invalid_profile}} = Snakepit.Direct.start_link(
+      Map.delete(selected, :admission_policy), %{provider: Provider, observer: self()})
+    refute_received {:launch, _}
+  end
+
   test "scope owners retain public labels and reject invalid identities before effects" do
     assert {:error, %{code: :invalid_target}} =
              Guest.open_scope(nil, "generic-core-id", [])

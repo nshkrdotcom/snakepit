@@ -3,6 +3,7 @@ defmodule Snakepit.Qualification.Services do
   alias Snakepit.Qualification.Packages.{Files, Command}
   alias Snakepit.Core.{Admission, Error, GuestMessage, Principal}
   alias Snakepit.Worker.Endpoint
+  alias Snakepit.Qualification.ServiceOwner
   @fixtures Path.expand("../../../fixtures/foundation", __DIR__)
   @principal %{"kind" => "authenticated", "subject" => "foundation-controller", "tenant" => nil, "delegation_id" => nil}
   @limit 65_536
@@ -13,7 +14,7 @@ defmodule Snakepit.Qualification.Services do
   def prepare(host, output) do
     Files.fresh!(output)
     inputs = Files.read_json(host["fixture_inputs"])
-    Files.keys!(inputs, ~w(schema address readiness_ms grant_ms hard_ms cleanup_reserve_ms))
+    Files.keys!(inputs, ~w(schema address readiness_ms grant_ms hard_ms cleanup_reserve_ms windows_signing))
     unless inputs["schema"] == "snakepit.foundation.fixtures/1" and
       match?({:ok, _, _}, Snakepit.Carrier.TLS.numeric(inputs["address"])) and
       inputs["readiness_ms"] in 1000..10_000 and inputs["grant_ms"] in 1000..60_000 and
@@ -33,15 +34,27 @@ defmodule Snakepit.Qualification.Services do
       target: host["target"], artifacts: artifacts, cargo: cargo, capsule: capsule}
     python = build_python(ctx)
     {rust, observed} = build_rust(ctx)
+    renewal = Path.join(Path.dirname(rust), "native_renewal" <> if(match?({:win32, _}, :os.type()), do: ".exe", else: ""))
+    observed_renewal = Path.join(Path.dirname(observed), Path.basename(renewal))
+    signatures = Snakepit.Qualification.Signing.finalize!(ctx, [
+      {"python", python, "python"}, {"rust_default", rust, "rust"},
+      {"rust_observed", observed, "rust"}, {"rust_renewal", renewal, "rust"},
+      {"rust_renewal_observed", observed_renewal, "rust"}])
     for artifact <- cargo, do: Files.verify_inventory!(artifact["root"], artifact["inventory"])
     receipt = %{"schema" => "snakepit.foundation.service-build/1", "target" => ctx.target,
       "package_artifacts_sha256" => Files.sha(Files.read(pkg["artifacts"])),
-      "source" => Files.inventory(@fixtures), "python" => %{"executable" => python, "source" => "verified installed wheel runtime; actual command receipts"},
+      "source" => Files.inventory(@fixtures), "python" => %{"executable" => python,
+        "sha256" => Files.sha(Files.read(python)), "source" => "verified installed wheel runtime; actual command receipts"},
       "rust_default" => Files.artifact(rust), "rust_observed" => Files.artifact(observed),
+      "rust_renewal" => Files.artifact(renewal), "signatures" => signatures,
+      "renewal_sources" => Map.new([{"python", "py"}, {"rust", "rs"}], fn {language, suffix} ->
+        {language, Files.sha(Files.read(Path.join(@fixtures, "native_renewal." <> suffix)))} end),
+      "commands" => Files.inventory(ctx.logs),
       "observation_cfg" => "snakepit_qualification; actual bound-port observation only",
       "default_positive" => "DIST-C05 verified installed Cargo consumer is required independently"}
     Files.write_json(Path.join(output, "build.json"), receipt)
-    Map.merge(ctx, %{python: python, rust: rust, rust_observed: observed})
+    Map.merge(ctx, %{python: python, rust: rust, rust_observed: observed,
+      signatures: signatures, executables: Map.new([python, rust, observed], &{&1, Files.artifact(&1)})})
   end
 
   defp rebase(value, old, new) when is_binary(value) do
@@ -66,17 +79,20 @@ defmodule Snakepit.Qualification.Services do
     File.write!(requirements, [Enum.map(packages, &(&1["name"] <> "==2.0.0 --hash=sha256:" <> &1["wheel"]["sha256"] <> "\n")),
       Files.read(ctx.artifacts["runtime_requirements"]["path"])])
     runtime = Path.join(ctx.root, "python-runtime")
-    Command.run!(ctx.host["tools"]["python"], ["-m", "venv", runtime], ctx.root, ctx.env, ctx.logs)
+    Command.run!(ctx.host["tools"]["python"], ["-m", "venv", "--copies", runtime], ctx.root, ctx.env, ctx.logs)
     interpreter = python_path(runtime)
     Command.run!(interpreter, ["-m", "pip", "install", "--no-index", "--find-links", wheels,
       "--require-hashes", "-r", requirements], ctx.root, ctx.env, ctx.logs)
     Command.run!(interpreter, ["-I", "-c", "import pathlib,sys,snakepit_guest; assert sys.version_info >= (3,13); assert pathlib.Path(snakepit_guest.__file__).is_relative_to(pathlib.Path(sys.prefix)); print(sys.version)"] , ctx.root, ctx.env, ctx.logs)
     File.cp!(Path.join(@fixtures, "python_service.py"), Path.join(ctx.root, "python_service.py"))
+    File.cp!(Path.join(@fixtures, "native_renewal.py"), Path.join(ctx.root, "native_renewal.py"))
     interpreter
   end
   defp build_rust(ctx) do
     root = Path.join(ctx.root, "rust-consumer"); File.mkdir!(root); File.mkdir!(Path.join(root, "src"))
     File.cp!(Path.join(@fixtures, "rust_service.rs"), Path.join(root, "src/main.rs"))
+    File.mkdir!(Path.join(root, "src/bin"))
+    File.cp!(Path.join(@fixtures, "native_renewal.rs"), Path.join(root, "src/bin/native_renewal.rs"))
     patch = Enum.map_join(ctx.cargo, "\n", fn p -> "\"" <> p["name"] <> "\" = { path = " <> JSON.encode!(p["root"]) <> " }" end)
     manifest = """
     [package]
@@ -90,9 +106,11 @@ defmodule Snakepit.Qualification.Services do
     snakepit-wire = "=2.0.0"
     snakebridge-guest = "=2.0.0"
     serde_json = "1"
+    serde = "1"
+    sha2 = "0.10"
     libc = "0.2"
     [target.'cfg(windows)'.dependencies]
-    windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security"] }
+    windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security"] }
     [patch.crates-io]
     #{patch}
     """
@@ -101,8 +119,8 @@ defmodule Snakepit.Qualification.Services do
     Files.copy_tree!(Path.join(ctx.capsule, "cargo-home/registry"), Path.join(cargo_home, "registry"))
     env = [{"CARGO_HOME", cargo_home}, {"RUSTC", ctx.host["tools"]["rustc"]} | ctx.env]
     cargo = ctx.host["tools"]["cargo"]
-    Command.run!(cargo, ["generate-lockfile", "--offline"], root, env, ctx.logs)
-    {raw, _} = Command.run!(cargo, ["metadata", "--offline", "--locked", "--format-version", "1"], root, env, ctx.logs)
+    cargo_command!(ctx, cargo, ["generate-lockfile", "--offline"], root, env)
+    {raw, _} = cargo_command!(ctx, cargo, ["metadata", "--offline", "--locked", "--format-version", "1"], root, env)
     metadata = Files.json(raw)
     for p <- ctx.cargo do
       [resolved] = Enum.filter(metadata["packages"], &(&1["name"] == p["name"]))
@@ -112,10 +130,15 @@ defmodule Snakepit.Qualification.Services do
     File.write!(Path.join(ctx.root, "rust-metadata.json"), raw)
     Enum.map([{"default", nil}, {"observed", "--cfg snakepit_qualification"}], fn {name, flags} ->
       target = Path.join(ctx.root, "rust-" <> name)
-      Command.run!(cargo, ["build", "--offline", "--locked", "--target", ctx.target, "--target-dir", target], root,
-        [{"RUSTFLAGS", flags} | Enum.reject(env, &(elem(&1, 0) == "RUSTFLAGS"))], ctx.logs)
+      cargo_command!(ctx, cargo, ["build", "--offline", "--locked", "--target", ctx.target, "--target-dir", target], root,
+        [{"RUSTFLAGS", flags} | Enum.reject(env, &(elem(&1, 0) == "RUSTFLAGS"))])
       Path.join([target, ctx.target, "debug", "snakepit-foundation-external" <> if(match?({:win32, _}, :os.type()), do: ".exe", else: "")])
     end) |> List.to_tuple()
+  end
+
+  defp cargo_command!(ctx, cargo, args, cwd, env) do
+    helper = Path.expand("../../../qualification/packages/fixtures/capture_command.py", __DIR__)
+    Command.machine!(cargo, args, cwd, env, ctx.logs, ctx.host["tools"]["python"], helper, 600_000)
   end
 
   def credentials(ctx, root) do
@@ -144,6 +167,7 @@ defmodule Snakepit.Qualification.Services do
       "session_principal_policy_ref" => "foundation-controller"}
   end
   def start(ctx, language, opts \\ []) do
+    ServiceOwner.ensure_capacity!()
     root = Path.join(ctx.root, "case-" <> id()); File.mkdir!(root)
     pki = credentials(ctx, Path.join(root, "private"))
     config = service_config(ctx, pki, root, language, opts)
@@ -153,14 +177,16 @@ defmodule Snakepit.Qualification.Services do
       :python -> {ctx.python, ["-I", Path.join(ctx.root, "python_service.py"), path]}
       :rust -> {if(Keyword.get(opts, :default, false), do: ctx.rust, else: ctx.rust_observed), [path]}
     end
-    options = [:binary, :exit_status, :use_stdio, :stderr_to_stdout, :hide,
-      {:args, Enum.map(args, &String.to_charlist/1)}, {:cd, String.to_charlist(root)},
-      {:env, Enum.map(ctx.env, fn {k, v} -> {String.to_charlist(k), if(v, do: String.to_charlist(v), else: false)} end)}]
-    started = now(); port = Port.open({:spawn_executable, String.to_charlist(program)}, options)
-    {:os_pid, pid} = Port.info(port, :os_pid)
-    service = %{port: port, pid: pid, root: root, pki: pki, journal: config["journal"], config: config,
-      buffer: "", deadline: started + ctx.inputs["readiness_ms"] + 1000, ctx: ctx, language: language,
-      selected_port: nil, events: [], started: started, exit: nil}
+    Files.verify_artifact!(Map.fetch!(ctx.executables, program))
+    Snakepit.Qualification.Signing.verify_build!(ctx.signatures, ctx.target, ctx.logs)
+    # Configuration/PKI preparation is complete before admission of the one
+    # physical service owner. Its original readiness end includes Port.open and
+    # the actual PRDY event; it is never reset after delayed native acquisition.
+    owner = ServiceOwner.start!(program, args, root, ctx.env,
+      ctx.inputs["readiness_ms"], ctx.inputs["hard_ms"])
+    service = %{owner: owner, pid: owner.pid, root: root, pki: pki, journal: config["journal"], config: config,
+      deadline: owner.deadline, ctx: ctx, language: language,
+      selected_port: nil, started: owner.started}
     if observed == "ready" and config["transport"]["role"] == "accept" do
       {<<"PRDY", selected::16>>, service} = read(service, 6)
       unless selected in 1..65535, do: Files.fail("listener was not actually bound")
@@ -216,49 +242,19 @@ defmodule Snakepit.Qualification.Services do
           %Admission.Grant{authority: authority, deployment_id: profile.id, request: request, access: access}}
       else {:error, Error.new(:admission_denied)} end
     end
-    with {:ok, endpoint} <- Endpoint.start_link(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
+    Endpoint.start_link(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
       binding_options: %{profile: profile, channel: channel(service, opts), transport_config: transport_config(service),
         operations: %{"app.foundation/1" => true}}, admission_mode: :constrained_service,
       admission_policy: policy, principal_resolver: fn _ -> {:ok, principal()} end,
-      telemetry_sink: Keyword.get(opts, :telemetry_sink)) do
-      case Endpoint.await_ready(endpoint) do
-        :ok -> {:ok, endpoint}
-        error ->
-          # Negative startup is not a retirement receipt. Observe the exact
-          # charged connector and candidate cleanup before ending this fixture.
-          {:ok, token, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
-          await_startup_retirement(endpoint, token, service.started + ctx_readiness(service) + 18_000)
-          GenServer.stop(endpoint)
-          error
-      end
-    end
-  end
-  defp ctx_readiness(service), do: service.ctx.inputs["readiness_ms"]
-  defp await_startup_retirement(endpoint, token, end_at) do
-    callbacks = Endpoint.status(endpoint).retained_callbacks
-    if callbacks.startup or callbacks.disconnect != 0 do
-      receive do
-        {:snakepit_eligibility, ^token, _} -> await_startup_retirement(endpoint, token, end_at)
-      after max(0, end_at - now()) -> Files.fail("original startup/connection owner remains unresolved") end
-    else :ok end
+      telemetry_sink: Keyword.get(opts, :telemetry_sink))
   end
   def request(name, value \\ nil, budget \\ 1000) do
     %Snakepit.Core.Request{request_id: id(), attempt_id: id(), trace: %Snakepit.Core.Trace{trace_id: id(), span_id: id()}, budget_ms: budget,
       operation: %Snakepit.Core.Operation{namespace: "app.foundation/1", name: name, payload: value}}
   end
   def read(service, count, end_at \\ nil) when count in 0..@limit do
-    end_at = end_at || service.deadline
-    if byte_size(service.buffer) >= count do
-      <<value::binary-size(count), rest::binary>> = service.buffer
-      {value, %{service | buffer: rest}}
-    else
-      receive do
-        {port, {:data, bytes}} when port == service.port ->
-          if byte_size(service.buffer) + byte_size(bytes) > @limit, do: Files.fail("external fixture output exceeded bound")
-          read(%{service | buffer: service.buffer <> bytes}, count, end_at)
-        {port, {:exit_status, code}} when port == service.port -> Files.fail("external fixture exited before receipt: #{code}")
-      after max(0, end_at - now()) -> Files.fail("external fixture receipt deadline expired") end
-    end
+    ending = end_at || service.deadline
+    {ServiceOwner.read!(service.owner, count, ending), service}
   end
   def effect(service, end_at) do
     {"PEFX", service} = read(service, 4, end_at)
@@ -266,7 +262,7 @@ defmodule Snakepit.Qualification.Services do
     unless Enum.count(records, &(&1["kind"] == "effect")) == 1, do: Files.fail("no independent exactly-once effect receipt")
     service
   end
-  def release_effect(service), do: Port.command(service.port, "R")
+  def release_effect(service), do: ServiceOwner.write!(service.owner, "R")
   def done(service, end_at \\ nil) do
     end_at = end_at || now() + 12_000
     {<<"PDON", size::32>>, service} = read(service, 8, end_at)
@@ -276,22 +272,15 @@ defmodule Snakepit.Qualification.Services do
     unless Snakepit.Core.GuestSession.cleanup?(result["cleanup"]), do: Files.fail("invalid actual SDK cleanup receipt")
     {result, service}
   end
-  def owner_alive?(service), do: match?({:os_pid, _}, Port.info(service.port, :os_pid))
-  def finish(service) do
-    unless owner_alive?(service), do: Files.fail("Endpoint retired an external owner or fixture exited prematurely")
-    true = Port.command(service.port, "E")
-    receive do
-      {port, {:exit_status, 0}} when port == service.port -> :ok
-      {port, {:data, bytes}} when port == service.port -> Files.fail("unexpected trailing owner output: #{inspect(bytes)}")
-      {port, {:exit_status, code}} when port == service.port -> Files.fail("external owner exit #{code}")
-    after 5000 -> Files.fail("external owner cessation unobserved") end
-  end
+  def owner_alive?(service), do: ServiceOwner.pending?(service.owner)
+  def finish(service), do: ServiceOwner.finish!(service.owner)
   def history(service) do
     if File.exists?(service.journal), do: service.journal |> Files.read() |> String.split("\n", trim: true) |> Enum.map(&Files.json/1), else: []
   end
   def cleanup(service) do
-    if Port.info(service.port), do: Port.close(service.port)
-    File.rm_rf!(service.pki)
-    :ok
+    case ServiceOwner.cleanup(service.owner) do
+      :retired -> File.rm_rf!(service.pki); :ok
+      {:unresolved, audit} -> {:unresolved, %{owner: audit, configuration: service.root, credentials: service.pki}}
+    end
   end
 end

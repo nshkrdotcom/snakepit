@@ -5,7 +5,7 @@ defmodule Snakepit.Binding.Guest.Session do
   alias Snakepit.Core.{Error, Frame, GuestMessage, GuestSession, Operation, Outcome, Request}
   defp now, do: System.monotonic_time(:millisecond)
   defp id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-  def ready(pid), do: GenServer.call(pid, :ready, 10_500)
+  def ready(pid, end_at), do: GenServer.call(pid, :ready, max(1, end_at - now()))
   def execute(pid, request) do
     end_at = now() + request.budget_ms
     case Inbox.call(pid, __MODULE__, {request, end_at}, end_at) do
@@ -30,7 +30,7 @@ defmodule Snakepit.Binding.Guest.Session do
     context = %{owner: make_ref(), deadline: end_at, limits: hello["limits"],
       client_id: hello["client_id"], launch_secret: nil, transport_config: options.transport_config}
     with {:ok, module, carrier, _} <- Carrier.open(options.channel, context),
-         {:ok, carrier, _} <- module.bind(carrier, %{custody_ref: nil, attached: true}) do
+         {:ok, carrier, _} <- bind_or_retire(module, carrier) do
       timer = Process.send_after(self(), :startup_expired, max(0, end_at - now()))
       {:ok, %{owner: owner, owner_monitor: Process.monitor(owner), ref: make_ref(), profile: profile,
         module: module, carrier: carrier, inbox: Inbox.install(__MODULE__, 1), phase: :starting,
@@ -39,6 +39,15 @@ defmodule Snakepit.Binding.Guest.Session do
         recent: nil, last_attempt: nil, input: "", close_waiter: nil, cleanup_end: nil,
         operations: Map.get(options, :operations, %{})}}
     else _ -> {:stop, Error.new(:carrier_preparation_failed)} end
+  end
+
+  defp bind_or_retire(module, carrier) do
+    case module.bind(carrier, %{custody_ref: nil, attached: true}) do
+      {:ok, _, _} = result -> result
+      error ->
+        Carrier.retire(module, carrier)
+        error
+    end
   end
   @impl true
   def handle_call(:ready, _from, %{phase: :ready} = state), do: {:reply, {:ok, hello(state)}, state}
@@ -223,5 +232,5 @@ defmodule Snakepit.Binding.Guest.Session do
     state
   end
   @impl true
-  def terminate(_, state), do: state.module.close(state.carrier)
+  def terminate(_, state), do: Carrier.retire(state.module, state.carrier)
 end
