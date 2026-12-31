@@ -427,8 +427,7 @@ defmodule Snakepit.Worker.Guest do
 
   defp effect(shell, {:local_open, token, channel, pid}) do
     if State.pending?(shell.state, token) do
-      with {:ok, mod, spec} <- Carrier.resolve(channel),
-           {:ok, cstate, bootstrap, ^pid} <- mod.open(spec, pid) do
+      with {:ok, mod, cstate, bootstrap} <- Carrier.open(channel, pid) do
         handle =
           if function_exported?(mod, :handle, 1), do: mod.handle(cstate), else: cstate
 
@@ -436,8 +435,8 @@ defmodule Snakepit.Worker.Guest do
           {:event, {:local_opened, token, {:ok, bootstrap, pid}}}
         ])
       else
-        error ->
-          prepend(shell, [{:event, {:local_opened, token, error}}])
+        _ ->
+          prepend(shell, [{:event, {:local_opened, token, {:error, :invalid_carrier}}}])
       end
     else
       shell

@@ -52,6 +52,32 @@ defmodule Snakepit.Worker.Guest.StateTest do
     {state, token}
   end
 
+  test "captured stdout invalidates a local session" do
+    sub = make_ref()
+
+    s = %{
+      base()
+      | phase: :ready,
+        acquired: true,
+        local_phase: :ready,
+        monitor: sub,
+        notice: :ready
+    }
+
+    facts = %{
+      identity: %{id: s.sid},
+      freshness: :authoritative,
+      containment_actual: :group,
+      stdout: %{next: 1},
+      stderr: %{next: 0},
+      final: nil
+    }
+
+    {next, effects} = step(s, {:custody, {:observation, sub, 1, facts}})
+    assert next.phase == :closing
+    assert Enum.any?(effects, &match?({:custody, _, :kill, _, _}, &1))
+  end
+
   test "zero-advance EOF terminates a stderr read without another read" do
     {state, token} = reading(:stderr)
     state = %{state | lane: true}

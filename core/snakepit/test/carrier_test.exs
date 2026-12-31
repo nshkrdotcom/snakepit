@@ -74,7 +74,10 @@ defmodule Snakepit.CarrierTest do
 
   test "Carrier.resolve and Direct admission validate pluggable carriers and :local" do
     me = self()
-    assert {:ok, LocalPort, "/tmp/relay"} = Carrier.resolve({:local, "/tmp/relay"})
+    assert {:ok, LocalPort, _} = Carrier.resolve({:local, __ENV__.file})
+    assert {:error, :invalid_carrier} = Carrier.resolve({:local, "relative"})
+    assert {:error, :invalid_carrier} = Carrier.resolve({:carrier, MockCarrier, :bad_spec})
+    refute LocalSocket.supported_abi?(~c"sparc-linux-gnu")
     assert {:ok, MockCarrier, ^me} = Carrier.resolve({:carrier, MockCarrier, me})
     assert {:error, :invalid_carrier} = Carrier.resolve({:carrier, NonExistentCarrierMod, :x})
     assert {:error, :invalid_carrier} = Carrier.resolve(:unknown_channel)
@@ -181,6 +184,14 @@ defmodule Snakepit.CarrierTest do
 
       send(client, :stop)
       assert :ok = LocalSocket.close(cstate)
+    end
+
+    test "setup cannot substitute a different process after open" do
+      pid = String.to_integer(System.pid())
+      {:ok, state, bootstrap, ^pid} = LocalSocket.open(:abstract, pid)
+      {:accepted, _} = LocalSocket.send_frame(state, <<pid + 1::32, bootstrap::binary>>)
+      assert_receive message, 5_000
+      assert {:lost, _} = LocalSocket.handle_info(state, message)
     end
 
     test "LocalSocket rejects wrong SO_PEERCRED PID" do

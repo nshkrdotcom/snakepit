@@ -6,7 +6,7 @@ Snakepit.Direct.start_link/2 accepts a trusted launch map with id, exe, argv, ca
 
 ## Guest channels
 
-The launch profile defaults to inherited stdio. For local clients, build `cargo build --locked --release --manifest-path native/Cargo.toml -p snakepit-local` and pass `channel: {:local, absolute_helper_path}`. Supply a trusted target executable. The helper uses an abstract Unix socket on Linux or an owner-only local named pipe on Windows. It verifies the kernel peer PID against custody and exchanges fresh one-use credentials over the private launch channels. Only bootstrap crosses guest stdin. Normal serial guest calls use the helper port and the local socket or pipe. Account for the helper process, copies and one full frame in each direction. No automatic reconnect or replay. A remote agent requires stdio.
+The launch profile defaults to inherited stdio. On supported x86-64 and AArch64 Linux hosts, pass `channel: :local` to use an OTP abstract Unix socket with kernel PID and effective UID checks and mutual launch proofs. No relay is started. For Windows or explicit relay use, build `cargo build --locked --release --manifest-path native/Cargo.toml -p snakepit-local` and pass `channel: {:local, absolute_helper_path}`. Supply a trusted target executable. The helper uses an abstract Unix socket on Linux or an owner-only local named pipe on Windows. It verifies the kernel peer PID against custody and exchanges fresh one-use credentials over the private launch channels. Only bootstrap crosses guest stdin. Normal serial guest calls use the helper port and the local socket or pipe. Account for the helper process, copies and one full frame in each direction. No automatic reconnect or replay. A remote agent requires stdio.
 
 ## Independent custody
 

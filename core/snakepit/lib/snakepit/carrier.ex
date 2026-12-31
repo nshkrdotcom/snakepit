@@ -27,6 +27,23 @@ defmodule Snakepit.Carrier do
 
   alias Snakepit.Carrier.{LocalPort, LocalSocket}
 
+  @doc false
+  def open(channel, pid) do
+    with {:ok, mod, spec} <- resolve(channel) do
+      case mod.open(spec, pid) do
+        {:ok, state, <<_::640>> = bootstrap, ^pid} ->
+          {:ok, mod, state, bootstrap}
+
+        {:ok, state, _, _} ->
+          mod.close(state)
+          {:error, :invalid_carrier}
+
+        _ ->
+          {:error, :local_channel_unavailable}
+      end
+    end
+  end
+
   @doc "Resolve a channel declaration into `{:ok, carrier_module, spec}`."
   def resolve(:local) do
     if LocalSocket.available?(),
@@ -34,10 +51,10 @@ defmodule Snakepit.Carrier do
       else: {:error, :local_channel_unavailable}
   end
 
-  def resolve({:local, path}) when is_binary(path), do: {:ok, LocalPort, path}
+  def resolve({:local, path}) when is_binary(path), do: resolve({:carrier, LocalPort, path})
 
   def resolve({:carrier, module, spec}) do
-    if valid_module?(module),
+    if valid?(module, spec),
       do: {:ok, module, spec},
       else: {:error, :invalid_carrier}
   end
@@ -58,10 +75,8 @@ defmodule Snakepit.Carrier do
   @doc "Validate a `{:carrier, module, spec}` declaration at admission time."
   def valid?(module, spec) do
     valid_module?(module) and
-      if function_exported?(module, :valid_spec?, 1) do
-        module.valid_spec?(spec)
-      else
-        true
-      end
+      (not function_exported?(module, :valid_spec?, 1) or module.valid_spec?(spec) === true)
+  rescue
+    _ -> false
   end
 end

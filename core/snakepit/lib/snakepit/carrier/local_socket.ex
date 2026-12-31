@@ -21,28 +21,29 @@ defmodule Snakepit.Carrier.LocalSocket do
   @doc "Return true when the current host supports Linux abstract AF_UNIX + SO_PEERCRED."
   def available? do
     :os.type() == {:unix, :linux} and
+      supported_abi?(:erlang.system_info(:system_architecture)) and
       Code.ensure_loaded?(:socket) and
       function_exported?(:socket, :getopt_native, 3) and
       is_integer(current_euid())
   end
 
+  @doc false
+  def supported_abi?(arch),
+    do: List.to_string(arch) |> String.starts_with?(["x86_64-", "aarch64-"])
+
   def valid_spec?(:abstract), do: available?()
   def valid_spec?(_), do: false
 
   @impl Snakepit.Carrier
-  def open(:abstract, pid) when is_integer(pid) and pid > 0 do
+  def open(:abstract, pid) when is_integer(pid) and pid in 1..2_147_483_647 do
     if available?() do
       guest = self()
       ref = make_ref()
       bootstrap = generate_bootstrap()
       euid = current_euid()
 
-      owner =
-        spawn(fn ->
-          run_owner(guest, ref, euid)
-        end)
-
-      monitor = Process.monitor(owner)
+      setup = <<pid::32, bootstrap::binary>>
+      {owner, monitor} = spawn_monitor(fn -> run_owner(guest, ref, euid, setup) end)
       {:ok, %{owner: owner, ref: ref, monitor: monitor}, bootstrap, pid}
     else
       {:error, :local_channel_unavailable}
@@ -112,14 +113,13 @@ defmodule Snakepit.Carrier.LocalSocket do
   # Lightweight in-VM socket owner process (1 per local guest, 0 OS processes)
   # ---------------------------------------------------------------------------
 
-  defp run_owner(guest, ref, expected_euid) do
+  defp run_owner(guest, ref, expected_euid, setup) do
     mon = Process.monitor(guest)
     deadline = now_ms() + @progress_ms
 
-    with {:ok,
-          <<expected_pid::32, name_bytes::binary-size(16), client_secret::binary-size(32),
-            server_secret::binary-size(32)>>} <-
-           await_setup(ref, mon, deadline),
+    with {:ok, ^setup} <- await_setup(ref, mon, deadline),
+         <<expected_pid::32, name_bytes::binary-size(16), client_secret::binary-size(32),
+           server_secret::binary-size(32)>> <- setup,
          true <- expected_pid > 0 and name_bytes != <<0::128>>,
          addr = %{
            family: :local,
@@ -341,24 +341,24 @@ defmodule Snakepit.Carrier.LocalSocket do
   end
 
   defp recv_exact(peer, buf, needed, mon, deadline) do
-    acc = if buf == <<>>, do: [], else: [buf]
-    recv_loop(peer, acc, byte_size(buf), needed, mon, deadline)
+    recv_loop(peer, buf, needed, mon, deadline)
   end
 
-  defp recv_loop(peer, acc, have, needed, mon, deadline) do
+  # Append to one binary so many short reads cannot retain a list cell and
+  # a separate binary for every byte of a legal frame.
+  defp recv_loop(peer, acc, needed, mon, deadline) do
     case :socket.recv(peer, 0, :nowait) do
       {:ok, <<>>} ->
         :eof
 
       {:ok, chunk} ->
-        total = have + byte_size(chunk)
+        all = <<acc::binary, chunk::binary>>
 
-        if total >= needed do
-          all = IO.iodata_to_binary(Enum.reverse([chunk | acc]))
+        if byte_size(all) >= needed do
           <<exact::binary-size(^needed), rest::binary>> = all
           {:ok, exact, rest}
         else
-          recv_loop(peer, [chunk | acc], total, needed, mon, deadline)
+          recv_loop(peer, all, needed, mon, deadline)
         end
 
       {:select, {:select_info, _, select_ref} = select_info} ->
@@ -366,7 +366,7 @@ defmodule Snakepit.Carrier.LocalSocket do
 
         receive do
           {:"$socket", ^peer, :select, ^select_ref} ->
-            recv_loop(peer, acc, have, needed, mon, deadline)
+            recv_loop(peer, acc, needed, mon, deadline)
 
           :close ->
             :socket.cancel(peer, select_info)

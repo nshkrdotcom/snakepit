@@ -101,25 +101,12 @@ defmodule Snakepit.Direct do
 
   defp channel(:stdio), do: :ok
 
-  defp channel(:local) do
-    if Snakepit.Carrier.LocalSocket.available?(),
-      do: :ok,
-      else: {:error, Error.new(:invalid_channel)}
+  defp channel(channel) do
+    case Snakepit.Carrier.resolve(channel) do
+      {:ok, _, _} -> :ok
+      {:error, _} -> {:error, Error.new(:invalid_channel)}
+    end
   end
-
-  defp channel({:local, path}) when is_binary(path) do
-    if Path.type(path) == :absolute and File.regular?(path),
-      do: :ok,
-      else: {:error, Error.new(:invalid_channel)}
-  end
-
-  defp channel({:carrier, module, spec}) do
-    if Snakepit.Carrier.valid?(module, spec),
-      do: :ok,
-      else: {:error, Error.new(:invalid_channel)}
-  end
-
-  defp channel(_), do: {:error, Error.new(:invalid_channel)}
 
   defdelegate member(pid), to: Guest
 
