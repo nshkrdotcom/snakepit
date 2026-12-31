@@ -61,7 +61,7 @@ defmodule Snakepit.Carrier.TLS do
       if transfer == :ok do
         send(worker, {:reserved, ref, listener})
         {:ok, %{owner: worker, ref: ref, monitor: monitor, gate: gate, deadline: context.deadline,
-          bound: false}, {:inherited_bootstrap, %{carrier: bootstrap}}}
+          bound: false, body_limit: 32_768}, {:inherited_bootstrap, %{carrier: bootstrap}}}
       else
         if listener, do: :ssl.close(listener, 0)
         send(worker, :close)
@@ -80,7 +80,7 @@ defmodule Snakepit.Carrier.TLS do
          true <- Enum.all?([cert, key, roots], &(is_binary(&1) and Path.type(&1) == :absolute and File.regular?(&1))) do
       common = [certfile: String.to_charlist(cert), keyfile: String.to_charlist(key), cacertfile: String.to_charlist(roots),
         verify: :verify_peer, versions: [:"tlsv1.3"],
-        active: false, mode: :binary, packet: 4, packet_size: @maximum,
+        active: false, mode: :binary, packet: 4, packet_size: 32_768,
         reuse_sessions: false, session_tickets: :disabled, max_handshake_size: 262_144,
         depth: 16, log_level: :none]
       {:ok, common ++ if(spec.role == :accept,
@@ -129,10 +129,12 @@ defmodule Snakepit.Carrier.TLS do
   @impl true
   def send_frame(%{bound: true} = state, <<length::32, payload::binary>> = frame)
       when length in 5..@maximum and byte_size(payload) == length do
+    limit = Map.get(state, :body_limit, 32_768)
     cond do
+      not is_integer(limit) or limit not in 5..@maximum or length > limit -> {:lost, state}
       now() >= state.deadline or not Process.alive?(state.owner) -> {:lost, state}
       :atomics.compare_exchange(state.gate, 1, 0, 1) != :ok -> {:busy, state}
-      true -> send(state.owner, {:send, state.ref, frame, state.deadline}); {:accepted, state}
+      true -> send(state.owner, {:send, state.ref, frame, state.deadline, limit}); {:accepted, state}
     end
   end
   def send_frame(state, _), do: {:lost, state}
@@ -212,11 +214,14 @@ defmodule Snakepit.Carrier.TLS do
   defp idle(peer, owner, ref, gate, monitor) do
     :ok = :ssl.setopts(peer, active: :once)
     receive do
-      {:send, ^ref, <<_::32, payload::binary>>, end_at} ->
-        :ok = :ssl.setopts(peer, active: false, send_timeout: left(end_at), send_timeout_close: true)
+      {:send, ^ref, <<_::32, payload::binary>>, end_at, limit} ->
+        # The caller supplies its already admitted numeric phase bound. The
+        # opaque TLS carrier checks the outer length before reading its body.
+        :ok = :ssl.setopts(peer, active: false, packet_size: limit,
+          send_timeout: left(end_at), send_timeout_close: true)
         with true <- left(end_at) > 0, :ok <- :ssl.send(peer, payload),
              true <- left(end_at) > 0, {:ok, reply} <- :ssl.recv(peer, 0, left(end_at)),
-             true <- byte_size(reply) in 5..@maximum do
+             true <- byte_size(reply) in 5..limit do
           :atomics.put(gate, 1, 0)
           send(owner, {:carrier_tls, ref, <<byte_size(reply)::32, reply::binary>>})
           idle(peer, owner, ref, gate, monitor)

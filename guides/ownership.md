@@ -12,4 +12,10 @@ No verifier is installed by default. Wrong principal/fence, a changed obligation
 
 Both preparation workers and cleanup workers retain their capacity until actual termination. Guest also defers its final Pool disposition if native cleanup completes while a preparation callback remains outstanding. Source-level bounds and the full native/platform qualification remain separate obligations.
 
+For `Binding.Guest`, the host-prepared connection owner holds at most two original Sessions, including live, retiring and unresolved entries. It registers each Session before activation and survives Endpoint and task-supervisor death. A close callback returning or raising cannot release its original carrier before the concrete resource has actually terminated. After Hello may have entered a foreign factory, socket disposal alone also cannot release the application obligation. Sufficient original evidence follows Endpoint's existing reconciliation path; this owner adds no cleanup store or evidence-transfer route.
+
+Retain `Endpoint.prepare_options/1` and `Runtime.prepare_options/1` results in the original supervising host. Their child specifications do this automatically. Passing the exact preparation to a later caller preserves its admission owner; a dead owner refuses. A fresh caller without that original value cannot establish continuity by reusing display names. Replacing the whole stable host still requires the original external cleanup or enforced admission exclusion.
+
+The local native helper's original Port is retained during PREP failure and stop. Failed command delivery, an expired readiness budget, Port DOWN or a malformed callback result is not an observed child exit. The preparation stack waits for the original exit status and Port disposal. An exception before an acquisition receipt leaves an unresolved carrier charge; later unrelated DOWN messages do not manufacture a receipt.
+
 Successor recovery is cleanup-only. Retain the original cleanup tools and receipts while their live obligations exist. Quarantine means named admission/resource exclusion, not a statement that an old process has ceased.

@@ -100,6 +100,35 @@ defmodule Snakepit.CompositionTest do
     end
   end
 
+  defmodule OpeningSocket do
+    @behaviour Snakepit.Carrier
+    def open(observer, context) do
+      {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      resource = spawn(fn ->
+        receive do {:socket, socket} ->
+          receive do {:close, session} ->
+            send(observer, {:topology_socket_retiring, self(), session})
+            receive do :finish -> :ok end
+            :ok = :gen_tcp.close(socket)
+          end
+        end
+      end)
+      :ok = :gen_tcp.controlling_process(socket, resource)
+      send(resource, {:socket, socket})
+      send(observer, {:topology_socket_opened, self(), resource, context.deadline})
+      receive do :open_return -> :ok end
+      {:ok, %{resource: resource, observer: observer}, :none}
+    end
+    def bind(state, _) do
+      send(state.observer, :unexpected_topology_bind)
+      {:ok, state, %{}}
+    end
+    def send_frame(state, _), do: {:lost, state}
+    def handle_info(_, _), do: :unmatched
+    def close(state), do: (send(state.resource, {:close, self()}); :ok)
+    def retirement(state), do: state.resource
+  end
+
   defp request(name, payload \\ nil) do
     id = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
@@ -423,6 +452,105 @@ defmodule Snakepit.CompositionTest do
     assert Agent.get(store, & &1.workload) == {:present, %{original_scope: "held-native-scope"}}
     refute_received :held_launch_store_reconciled
     refute_received :unexpected_cross_lane_reclaim
+  end
+
+  @tag foundation_witness: "Q15.effects.runtime_connection_generation"
+  test "root Registry and boot replacements keep the original attached Session charge while a sibling progresses" do
+    alias Snakepit.Worker.Endpoint
+    alias Snakepit.Worker.Endpoint.Connections
+    registry = __MODULE__.ConnectionRegistry
+    authority = "connection-restart"
+    prepared = Endpoint.prepare_options(id: "guarded", authority_id: authority,
+      binding: Snakepit.Binding.Guest)
+    lane = prepared[:connection_owner]
+    guarded = prepared |> Keyword.put(:binding, Binding)
+      |> Keyword.put(:binding_options, [worker_id: "guarded", incarnation: "first", observer: self()])
+      |> Keyword.put(:admission_mode, :trusted_dynamic) |> Keyword.put(:admission_policy, fixture_policy())
+    sibling = [id: "sibling", binding: Binding, admission_mode: :trusted_dynamic,
+      admission_policy: fixture_policy(),
+      binding_options: [worker_id: "sibling", incarnation: "sibling-first", observer: self()]]
+    child = Snakepit.Runtime.child_spec(name: __MODULE__.ConnectionRuntime, registry: registry,
+      authority_id: authority, workers: [guarded, sibling],
+      lifecycle_stores: [[id: "observed", provider: RecoveryStore, provider_options: [observer: self()]]])
+    {:ok, supervisor} = Supervisor.start_link([child], strategy: :one_for_one)
+    Process.unlink(supervisor)
+    assert_receive :reconciled_retained_store, 1000
+    original = GenServer.whereis({:via, Registry, {registry, {authority, :worker, "guarded"}}})
+    generation = :sys.get_state(original).connection_generation
+    ending = System.monotonic_time(:millisecond) + 15_000
+    profile = %{id: "guarded", release: String.duplicate("a", 64), digest: String.duplicate("b", 64),
+      principal: %{"kind" => "local_host", "subject" => "application", "tenant" => nil, "delegation_id" => nil},
+      handler: %{"allowed_access_profiles" => ["contract_bound"],
+        "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => true},
+        "supported_limits" => Snakepit.Core.GuestMessage.limits(), "configured_hard_ms" => 20_000,
+        "session_principal_policy_ref" => "fixture-policy"}}
+    attached = %{profile: profile, authority_id: authority, authority_epoch: "original-epoch",
+      channel: {:carrier, OpeningSocket, self()}, transport_config: %{}}
+    assert {:ok, session} = Connections.open(generation, attached, ending)
+    assert_receive {:topology_socket_opened, ^session, resource, ^ending}, 1000
+    session_down = Process.monitor(session)
+    resource_down = Process.monitor(resource)
+    on_exit(fn ->
+      send(session, :open_return)
+      send(resource, :finish)
+      if Process.alive?(supervisor), do: Supervisor.stop(supervisor)
+      ref = Process.monitor(session)
+      receive do {:DOWN, ^ref, :process, ^session, _} -> :ok
+      after 2000 -> raise "original topology Session did not retire" end
+    end)
+    for lost <- [:root, :registry, :boot] do
+      old_boot = GenServer.whereis({:via, Registry, {registry, :runtime_boot}})
+      old_tree = GenServer.whereis({:via, Registry, {registry, :runtime_children}})
+      boot_down = Process.monitor(old_boot)
+      tree_down = Process.monitor(old_tree)
+      case lost do
+        :root ->
+          [{id, old_root, :supervisor, _}] = Supervisor.which_children(supervisor)
+          root_down = Process.monitor(old_root)
+          :ok = Supervisor.terminate_child(supervisor, id)
+          assert_receive {:DOWN, ^root_down, :process, ^old_root, _}, 1000
+          assert {:ok, _new_root} = Supervisor.restart_child(supervisor, id)
+        :registry -> Process.exit(Process.whereis(registry), :kill)
+        :boot -> Process.exit(old_boot, :kill)
+      end
+      assert_receive {:DOWN, ^boot_down, :process, ^old_boot, _}, 1000
+      assert_receive {:DOWN, ^tree_down, :process, ^old_tree, _}, 1000
+      assert_receive :reconciled_retained_store, 1000
+      # Reconciliation's public ready call is an entered/finished barrier, not
+      # a sampled sleep. This root can publish the independently ready sibling.
+      new_boot = GenServer.whereis({:via, Registry, {registry, :runtime_boot}})
+      boot_state = :sys.get_state(new_boot)
+      assert :ok = GenServer.call(new_boot, {:ready, boot_state.deadline}, 1000)
+      original_options = Enum.find(boot_state.options[:workers], &(&1[:id] == "guarded"))
+      assert original_options[:connection_owner] == lane
+      assert %{capacity: 2, charged: 1} = Connections.snapshot(lane)
+      assert Process.alive?(session) and Process.alive?(resource)
+      assert Registry.lookup(registry, {authority, :worker, "guarded"}) == []
+      value = Atom.to_string(lost)
+      assert %Outcome{status: :completed, value: ^value} =
+        Snakepit.Executor.invoke(Snakepit.worker("sibling", authority_id: authority),
+          request("echo", value), runtime: Snakepit.Runtime.ref(registry: registry, authority_id: authority))
+    end
+    settled = make_ref()
+    trace = fn observer, event, _ ->
+      if match?({:noreply, %{sessions: sessions, endpoint: nil}} when map_size(sessions) == 0, event),
+        do: send(observer, settled)
+      observer
+    end
+    :ok = :sys.install(lane.owner, {trace, self()})
+    send(session, :open_return)
+    assert_receive {:topology_socket_retiring, ^resource, ^session}, 1000
+    assert %{charged: 1} = Connections.snapshot(lane)
+    send(resource, :finish)
+    assert_receive {:DOWN, ^resource_down, :process, ^resource, :normal}, 1000
+    assert_receive {:DOWN, ^session_down, :process, ^session, :normal}, 1000
+    assert_receive ^settled, 1000
+    :sys.remove(lane.owner, trace)
+    tree = GenServer.whereis({:via, Registry, {registry, :runtime_children}})
+    assert {:ok, replacement} = Supervisor.restart_child(tree, {:worker, "guarded"})
+    assert replacement != original
+    assert %{charged: 0} = Connections.snapshot(lane)
+    refute_received :unexpected_topology_bind
   end
 
   test "status never substitutes a local startup error for unsupported owner placement" do

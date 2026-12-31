@@ -1,5 +1,6 @@
 //! Exercise the disposable helper and real local transport, without a TCP listener.
 use std::{io, process::Stdio, time::Duration};
+use futures_util::FutureExt;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     process::{Child, Command},
@@ -22,11 +23,23 @@ enum History {
     StopBeforeBind,
     StopDuringReply,
     StopDuringOutput,
+    StopBeforePrep,
+    StopDuringProof,
+    StopDuringWrite,
+    StopAfterCompletion,
+    PreexpiredSend,
+    DeadlineDuringWrite,
+    ReplyTooLarge(usize),
+    RequestTooLarge(usize),
+}
+
+fn require(value: bool) -> io::Result<()> {
+    if value { Ok(()) } else { Err(io::ErrorKind::InvalidData.into()) }
 }
 
 async fn packet(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let size = input.read_u32().await? as usize;
-    assert!((1..=LIMIT).contains(&size));
+    require((1..=LIMIT).contains(&size))?;
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes).await?;
     Ok(bytes)
@@ -75,16 +88,38 @@ async fn closed(peer: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
             Ok(())
         }
         Err(e) => Err(e),
-        Ok(_) => panic!("unexpected bytes after denial"),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+async fn drained_closed(peer: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+    // A cancelled write may already have delivered a prefix. Its original
+    // process must exit, and those bounded bytes do not become a second frame.
+    let mut total = 0;
+    let mut buffer = [0; 8192];
+    loop {
+        match peer.read(&mut buffer).await {
+            Ok(0) => return Ok(()),
+            Ok(n) => { total += n; require(total <= LIMIT)?; }
+            #[cfg(windows)]
+            Err(e) if matches!(e.raw_os_error(), Some(109 | 232 | 233)) => return Ok(()),
+            Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => return Ok(()),
+            Err(e) => return Err(e),
+        }
     }
 }
 
 async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
+    if matches!(case, History::StopBeforePrep) {
+        send(&mut input, b"STOP").await?;
+        require(child.wait().await?.success())?;
+        return Ok(());
+    }
     match case {
         History::Oversize | History::PartialController => {
-            let prefix = ((LIMIT + 9) as u32).to_be_bytes();
+            let prefix = ((LIMIT + 13) as u32).to_be_bytes();
             if matches!(case, History::Oversize) {
                 // The controller stays open: reject before reading the body.
                 input.write_all(&prefix).await?;
@@ -111,10 +146,10 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     setup.extend_from_slice(&10000u32.to_be_bytes());
     setup.extend_from_slice(&boot);
     send(&mut input, &setup).await?;
-    assert_eq!(packet(&mut output).await?, b"bound");
+    require(packet(&mut output).await? == b"bound")?;
     if matches!(case, History::StopBeforeBind) {
         send(&mut input, b"STOP").await?;
-        assert!(child.wait().await?.success());
+        require(child.wait().await?.success())?;
         return Ok(());
     }
     let name = format!(
@@ -124,6 +159,13 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     let mut binding=b"BIND".to_vec();binding.extend_from_slice(&expected.to_be_bytes());
     send(&mut input,&binding).await?;
     let mut peer = connect(&name)?;
+    if matches!(case, History::StopDuringProof) {
+        // The native accept has a real connected peer, held before proof.
+        send(&mut input, b"STOP").await?;
+        require(child.wait().await?.success())?;
+        closed(&mut peer).await?;
+        return Ok(());
+    }
     if matches!(case, History::WrongPid | History::WrongProof) {
         if matches!(case, History::WrongProof) {
             let mut wrong = boot[16..48].to_vec();
@@ -131,28 +173,67 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
             peer.write_all(&wrong).await?;
         }
         closed(&mut peer).await?;
-        assert!(!child.wait().await?.success());
+        require(!child.wait().await?.success())?;
         return Ok(());
     }
     peer.write_all(&boot[16..48]).await?;
     let mut proof = [0; 32];
     peer.read_exact(&mut proof).await?;
-    assert_eq!(proof, boot[48..]);
-    assert_eq!(packet(&mut output).await?, b"connected");
+    require(proof == boot[48..])?;
+    require(packet(&mut output).await? == b"connected")?;
 
+    if matches!(case, History::StopDuringWrite | History::DeadlineDuringWrite | History::PreexpiredSend) {
+        let budget = match case { History::PreexpiredSend => 0u32, History::DeadlineDuringWrite => 20, _ => 5000 };
+        let mut command = b"SEND".to_vec();
+        command.extend_from_slice(&budget.to_be_bytes());
+        command.extend_from_slice(&(FRAME as u32).to_be_bytes());
+        command.extend_from_slice(&frame(FRAME));
+        send(&mut input, &command).await?;
+        if matches!(case, History::StopDuringWrite) {
+            let mut entered = [0]; peer.read_exact(&mut entered).await?;
+            require(entered == [0])?;
+            // One original byte proves entry; the remaining 8 MiB are held.
+            send(&mut input, b"STOP").await?;
+        }
+        let status = child.wait().await?;
+        require(status.success() == matches!(case, History::StopDuringWrite))?;
+        if matches!(case, History::PreexpiredSend) { closed(&mut peer).await?; }
+        else { drained_closed(&mut peer).await?; }
+        return Ok(());
+    }
+
+    let maximum = match case {
+        History::ReplyTooLarge(limit) | History::RequestTooLarge(limit) => limit,
+        _ => FRAME,
+    };
     let data = frame(match case {
         History::Roundtrip(size) => size,
+        History::RequestTooLarge(limit) => limit + 1,
         _ => 5,
     });
-    let mut command=b"SEND".to_vec();command.extend_from_slice(&5000u32.to_be_bytes());command.extend_from_slice(&data);
+    let mut command=b"SEND".to_vec();command.extend_from_slice(&5000u32.to_be_bytes());
+    command.extend_from_slice(&(maximum as u32).to_be_bytes());command.extend_from_slice(&data);
     send(&mut input, &command).await?;
+    if matches!(case, History::RequestTooLarge(_)) {
+        require(!child.wait().await?.success())?;
+        closed(&mut peer).await?;
+        return Ok(());
+    }
     let mut received = vec![0; data.len()];
     peer.read_exact(&mut received).await?;
-    assert_eq!(received, data);
+    require(received == data)?;
+    if matches!(case, History::ReplyTooLarge(_)) {
+        // Only the outer prefix is supplied. The body and controller EOF stay
+        // held until the exact native helper has rejected and actually exited.
+        peer.write_u32((maximum + 1) as u32).await?;
+        require(!child.wait().await?.success())?;
+        closed(&mut peer).await?;
+        return Ok(());
+    }
     match case {
-        History::Roundtrip(_) => {
+        History::Roundtrip(_) | History::StopAfterCompletion => {
             peer.write_all(&data).await?;
-            assert_eq!(packet(&mut output).await?, data);
+            require(packet(&mut output).await? == data)?;
         }
         History::PartialPeer | History::StopDuringReply => {
             peer.write_u32(20).await?;
@@ -162,14 +243,17 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
             // A full physical response cannot fit in the controller stdout pipe.
             // Do not consume it. Progress must still observe either endpoint loss.
             peer.write_all(&frame(FRAME)).await?;
+            let mut entered = [0; 4];
+            output.read_exact(&mut entered).await?;
+            require(u32::from_be_bytes(entered) as usize == FRAME + 4)?;
         }
         _ => unreachable!(),
     }
-    if matches!(case, History::StopDuringReply | History::StopDuringOutput) {
+    if matches!(case, History::StopDuringReply | History::StopDuringOutput | History::StopAfterCompletion) {
         // Both endpoints stay open. Completion is the actual original helper
         // process wait, including all its native threads/overlapped handles.
         send(&mut input, b"STOP").await?;
-        assert!(child.wait().await?.success());
+        require(child.wait().await?.success())?;
         closed(&mut peer).await?;
     } else if matches!(case, History::StalledController) {
         drop(input);
@@ -179,27 +263,42 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
         drop(peer);
         let status = child.wait().await?;
         if matches!(case, History::PartialPeer) {
-            assert!(!status.success());
+            require(!status.success())?;
         }
     }
     Ok(())
 }
 
-async fn history(case: History) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_snakepit-local"))
+fn child() -> io::Result<Child> {
+    Command::new(env!("CARGO_BIN_EXE_snakepit-local"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
-        .unwrap();
-    match timeout(Duration::from_secs(15), exercise(&mut child, case)).await {
-        Ok(Ok(())) => {}
-        failed => {
-            // Await reaping on a failing history as well. Timeout bounds failure,
-            // never sequences two test actions.
-            let _ = child.kill().await;
-            panic!("{case:?}: {failed:?}");
+}
+
+async fn retire_after_failure(child: &mut Child) {
+    // A kill request is not the original wait. Even assertion panic and a
+    // logical history deadline retain this owner until actual native exit.
+    let _ = child.start_kill();
+    loop {
+        match child.wait().await {
+            Ok(_) => return,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => std::future::pending::<()>().await,
+        }
+    }
+}
+
+async fn history(case: History) {
+    let mut child = child().unwrap();
+    match timeout(Duration::from_secs(15),
+        std::panic::AssertUnwindSafe(exercise(&mut child, case)).catch_unwind()).await {
+        Ok(Ok(Ok(()))) => {}
+        _ => {
+            retire_after_failure(&mut child).await;
+            panic!("{case:?}: native history failed after original child retirement");
         }
     }
 }
@@ -238,6 +337,27 @@ fn histories(cases: &[History]) {
 
 #[test]
 fn actual_local_carrier_histories() {
+    // Descriptor counts are process-wide. Give this one measurement its own
+    // exact test subprocess instead of serializing unrelated native tests or
+    // comparing against descriptors concurrently owned by another test.
+    if std::env::var_os("SNAKEPIT_LOCAL_DESCRIPTOR_ISOLATED").is_none() {
+        let mut isolated = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["actual_local_carrier_histories", "--exact", "--nocapture"])
+            .env("SNAKEPIT_LOCAL_DESCRIPTOR_ISOLATED", "1")
+            .spawn().expect("isolated descriptor process acquisition");
+        let status = loop {
+            match isolated.wait() {
+                Ok(status) => break status,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // Unknown original wait retains this process and blocks the
+                // test's successful return; there is no next history.
+                Err(_) => loop { std::thread::park(); },
+            }
+        };
+        assert!(status.success(), "isolated original descriptor history failed");
+        return;
+    }
+    assert_eq!(std::env::var("SNAKEPIT_LOCAL_DESCRIPTOR_ISOLATED").unwrap(), "1");
     histories(&[History::Roundtrip(FRAME)]);
     let baseline = handles();
     histories(&[
@@ -258,4 +378,80 @@ fn actual_local_carrier_histories() {
         handles() <= baseline,
         "descriptor or process handle leak across helper lifetimes"
     );
+}
+
+#[test]
+fn native_local_cancellation_cuts() {
+    histories(&[
+        History::StopBeforePrep, History::StopBeforeBind, History::StopDuringProof,
+        History::StopDuringWrite, History::StopDuringReply, History::StopDuringOutput,
+        History::StopAfterCompletion, History::PreexpiredSend, History::DeadlineDuringWrite,
+    ]);
+}
+
+#[test]
+fn native_local_frame_bounds() {
+    histories(&[
+        History::ReplyTooLarge(32_768), History::ReplyTooLarge(256),
+        History::ReplyTooLarge(FRAME), History::RequestTooLarge(32_768),
+        History::RequestTooLarge(256), History::Roundtrip(FRAME),
+    ]);
+}
+
+async fn independent_sibling(original: &mut Child, sibling: &mut Child) -> io::Result<()> {
+    let mut input = original.stdin.take().unwrap();
+    let mut output = original.stdout.take().unwrap();
+    let mut boot = [0; 80];
+    getrandom::fill(&mut boot).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+    let mut setup = b"PREP".to_vec();
+    setup.extend_from_slice(&10_000u32.to_be_bytes());
+    setup.extend_from_slice(&boot);
+    send(&mut input, &setup).await?;
+    require(packet(&mut output).await? == b"bound")?;
+    let mut binding = b"BIND".to_vec();
+    binding.extend_from_slice(&std::process::id().to_be_bytes());
+    send(&mut input, &binding).await?;
+    let name = format!("snakepit-{:032x}", u128::from_be_bytes(boot[..16].try_into().unwrap()));
+    let mut peer = connect(&name)?;
+    peer.write_all(&boot[16..48]).await?;
+    let mut proof = [0; 32]; peer.read_exact(&mut proof).await?;
+    require(proof == boot[48..])?;
+    require(packet(&mut output).await? == b"connected")?;
+    let mut command = b"SEND".to_vec(); command.extend_from_slice(&10_000u32.to_be_bytes());
+    command.extend_from_slice(&(FRAME as u32).to_be_bytes());
+    let request = frame(5); command.extend_from_slice(&request);
+    send(&mut input, &command).await?;
+    let mut entered = vec![0; request.len()]; peer.read_exact(&mut entered).await?;
+    require(entered == request && original.try_wait()?.is_none())?;
+    // The original request has entered and cannot finish: this peer owns the
+    // response barrier. A fresh independently authenticated native sibling
+    // must complete before the original barrier or cancellation is released.
+    exercise(sibling, History::Roundtrip(FRAME)).await?;
+    require(original.try_wait()?.is_none())?;
+    send(&mut input, b"STOP").await?;
+    require(original.wait().await?.success())?;
+    closed(&mut peer).await
+}
+
+#[test]
+fn native_local_independent_sibling() {
+    tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap().block_on(async {
+        let mut original = child().unwrap();
+        let mut sibling = match child() {
+            Ok(child) => child,
+            Err(_) => {
+                retire_after_failure(&mut original).await;
+                panic!("independent child acquisition failed after original child retirement");
+            }
+        };
+        match timeout(Duration::from_secs(20),
+            std::panic::AssertUnwindSafe(independent_sibling(&mut original, &mut sibling)).catch_unwind()).await {
+            Ok(Ok(Ok(()))) => {}
+            _ => {
+                retire_after_failure(&mut original).await;
+                retire_after_failure(&mut sibling).await;
+                panic!("independent native sibling failed after original child retirement");
+            }
+        }
+    });
 }

@@ -134,12 +134,41 @@ defmodule Snakepit.CarrierTest do
       gate: :atomics.new(1, signed: false), deadline: System.monotonic_time(:millisecond) + 1000}
     frame = <<5::32, "PG3", 0, 0>>
     assert {:lost, ^state} = TLS.send_frame(state, frame)
-    refute_received {:send, ^ref, _, _}
+    refute_received {:send, ^ref, _, _, _}
     assert {:ok, bound, %{custody_ref: nil, route: :mutual_tls}} =
       TLS.bind(state, %{custody_ref: nil, attached: true})
     assert_receive {:bind, ^ref, %{custody_ref: nil, attached: true}}
     assert bound.bound
     assert {:error, :carrier_already_bound} = TLS.bind(bound, %{custody_ref: nil, attached: true})
+  end
+
+  test "TLS cannot opt out of certificate identity or increase finite transport bounds" do
+    spec = %{role: :dial, bind_address: nil, advertised_host: nil, endpoint_host: "127.0.0.1",
+      port: 443, peer_name: "approved.invalid", credential_ref: "client", trust_ref: "ca",
+      connect_timeout_ms: 1000, handshake_timeout_ms: 1000}
+    assert TLS.valid_spec?(spec)
+    for extra <- [%{verify: :verify_none}, %{verify_peer: false}, %{insecure: true},
+        %{versions: [:"tlsv1.2"]}, %{packet_size: 16_777_216}, %{depth: :infinity}] do
+      refute TLS.valid_spec?(Map.merge(spec, extra))
+    end
+    for field <- [:connect_timeout_ms, :handshake_timeout_ms], value <- [0, 10_001, :infinity] do
+      refute TLS.valid_spec?(Map.put(spec, field, value))
+    end
+  end
+
+  test "external Guest admission normalizes omitted transport configuration before acquisition" do
+    spec = %{role: :dial, bind_address: nil, advertised_host: nil, endpoint_host: "127.0.0.1",
+      port: 443, peer_name: "approved.invalid", credential_ref: "client", trust_ref: "ca",
+      connect_timeout_ms: 1000, handshake_timeout_ms: 1000}
+    channel = {:carrier, TLS, spec}
+    options = %{profile: sample_profile(channel), channel: channel,
+      authority_id: "carrier-authority", authority_epoch: String.duplicate("1", 32)}
+    assert {:ok, normalized} = Snakepit.Binding.Guest.validate_options(options)
+    assert normalized.transport_config == %{}
+    assert Map.delete(normalized, :transport_config) == options
+    assert {:ok, ^normalized} = Snakepit.Binding.Guest.validate_options(normalized)
+    assert {:error, %{code: :invalid_guest_binding}} =
+      Snakepit.Binding.Guest.validate_options(Map.put(options, :transport_config, nil))
   end
 
   if :os.type() == {:unix, :linux} do
@@ -193,6 +222,7 @@ defmodule Snakepit.CarrierTest do
       # 1 MiB physical frame
       big_body = :binary.copy(<<0, 1, 2, 3, 4, 5, 6, 7>>, 131_072)
       big_frame = <<byte_size(big_body)::32, big_body::binary>>
+      cstate = Carrier.deadline(cstate, cstate.deadline, 8_388_608)
       assert {:accepted, cstate} = LocalSocket.send_frame(cstate, big_frame)
       assert_receive reply2_msg, 5_000
       assert {:frame, ^big_frame, cstate} = LocalSocket.handle_info(cstate, reply2_msg)

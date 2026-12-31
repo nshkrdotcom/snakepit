@@ -28,7 +28,7 @@ defmodule Snakepit.Qualification.NativeRenewal do
       spec["python_port"] != spec["rust_port"] and Snakepit.Core.Contract.id?(spec["profile_prefix"]),
       "invalid source-owned native renewal preparation")
     Files.fresh!(output)
-    machine = Snakepit.Qualification.NativeTarget.observation!(output, Path.join(output, "machine-commands"), [])
+    machine = Snakepit.Qualification.NativeTarget.observation!(output, Path.join(output, "machine-commands"), [], host["tools"]["python"])
     check(Snakepit.Qualification.NativeTarget.classify!(machine) == host["target"], "native fixture build host differs or is emulated")
     Files.write_json(Path.join(output, "native-machine.json"), machine)
     {:ok, _, _} = Snakepit.Carrier.TLS.numeric(spec["barrier_address"])
@@ -158,7 +158,8 @@ defmodule Snakepit.Qualification.NativeRenewal do
       build["package_artifacts_sha256"] == Files.sha(Files.read(host["packages"]["artifacts"])),
       "renewal fixture build did not consume this exact verified SDK capsule")
     Snakepit.Qualification.Signing.verify_build!(build["signatures"], host["target"],
-      Path.join(Path.dirname(selected["build_receipt"]), "commands"))
+      Path.join(Path.dirname(selected["build_receipt"]), "commands"),
+      Files.read_json(host["packages"]["artifacts"])["source_identities"]["sub"])
     Files.verify_artifact!(selected["binary_copy"])
     expected_exe = profile["executable_sha256"]
     if String.ends_with?(host["target"], "-pc-windows-msvc") do

@@ -35,6 +35,73 @@ defmodule Snakepit.ProtectedEffectsTest do
     def terminate(_), do: :ok
   end
 
+  defmodule UnobservedCarrier do
+    @behaviour Snakepit.Carrier
+    def open({observer, disposition}, _) do
+      {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: false])
+      resource = spawn(fn ->
+        receive do {:socket, socket} ->
+          receive do :dispose -> :ok = :gen_tcp.close(socket) end
+        end
+      end)
+      :ok = :gen_tcp.controlling_process(socket, resource)
+      send(resource, {:socket, socket})
+      send(observer, {:unobserved_carrier_entered, self(), resource})
+      receive do :return_from_open -> :ok end
+      if disposition == :raise, do: raise("private carrier callback failure"), else: :malformed
+    end
+    def bind(_, _), do: raise("unobserved carrier cannot bind")
+    def send_frame(state, _), do: {:lost, state}
+    def handle_info(_, _), do: :unmatched
+    def close(_), do: :unresolved
+  end
+
+  test "an open exception or malformed result retains the acquired but unobserved carrier charge" do
+    for disposition <- [:raise, :malformed] do
+      profile = %{id: "unobserved-" <> Atom.to_string(disposition), release: String.duplicate("a", 64),
+        digest: String.duplicate("b", 64), catalog: nil, observer: self(),
+        channel: {:carrier, UnobservedCarrier, {self(), disposition}}}
+        |> Snakepit.Test.GuestFixture.profile()
+      {:ok, guest} = Guest.start_link(profile, Custody)
+      Process.unlink(guest)
+      assert_receive {:unobserved_carrier_entered, preparation, resource}, 1000
+      on_exit(fn ->
+        send(preparation, :return_from_open)
+        monitor = Process.monitor(resource)
+        send(resource, :dispose)
+        receive do {:DOWN, ^monitor, :process, ^resource, _} -> :ok
+          after 1000 -> raise "original fixture socket still owns its resource" end
+        if Process.alive?(guest), do: GenServer.stop(guest)
+      end)
+      settled = make_ref()
+      trace = fn observer, event, _ ->
+        case event do
+          {:noreply, %{carrier_retirement: %{pid: ^preparation, result: :unresolved}}} -> send(observer, settled)
+          _ -> :ok
+        end
+        observer
+      end
+      :ok = :sys.install(guest, {trace, self()})
+      send(preparation, :return_from_open)
+      assert_receive ^settled, 1000
+      :sys.remove(guest, trace)
+      assert Process.alive?(resource)
+      assert %{resource: nil, result: :unresolved} = :sys.get_state(guest).carrier_retirement
+      stop = make_ref()
+      send(guest, {:"$gen_call", {self(), stop}, :stop})
+      assert {:error, _} = Guest.context(guest)
+      refute_received {^stop, _}
+      refute_received :unexpected_acquisition
+      monitor = Process.monitor(resource)
+      send(resource, :dispose)
+      assert_receive {:DOWN, ^monitor, :process, ^resource, :normal}, 1000
+      # An unrelated resource DOWN cannot synthesize the missing original
+      # callback receipt or discharge this exact retained obligation.
+      assert %{result: :unresolved} = :sys.get_state(guest).carrier_retirement
+      GenServer.stop(guest)
+    end
+  end
+
   @tag foundation_witness: "Q15.effects.preparation"
   test "carrier preparation and late retirement preserve protected progress and one acquisition" do
     profile = %{id: "prepared", release: String.duplicate("a", 64),
@@ -283,6 +350,132 @@ defmodule Snakepit.ProtectedEffectsTest do
     %{disconnects: debt} = :sys.get_state(endpoint)
     assert [%{task: nil, connection: connection, result: :unresolved}] = Map.values(debt)
     assert connection[:generation] == 1
+  end
+
+  defmodule UnavailableBinding do
+    @behaviour Snakepit.Core.Binding
+    def connect(_), do: {:error, Snakepit.Core.Error.new(:fixture_not_connected)}
+    def execute(_, _), do: {:error, :not_dispatched, Snakepit.Core.Error.new(:fixture_not_connected)}
+    def disconnect(_), do: :ok
+  end
+
+  defmodule OpeningSocket do
+    @behaviour Snakepit.Carrier
+    def open({observer, disposal}, context) do
+      {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: false])
+      resource = spawn(fn ->
+        receive do
+          {:socket, socket} ->
+            receive do
+              {:close, session} ->
+                send(observer, {:original_socket_retiring, self(), session})
+                receive do :finish -> :ok end
+                :ok = :gen_tcp.close(socket)
+                send(observer, {:original_socket_closed, self()})
+            end
+        end
+      end)
+      :ok = :gen_tcp.controlling_process(socket, resource)
+      send(resource, {:socket, socket})
+      send(observer, {:original_socket_opened, self(), resource, context.deadline})
+      receive do :open_return -> :ok end
+      {:ok, %{resource: resource, observer: observer, disposal: disposal}, :none}
+    end
+    def bind(state, _) do
+      send(state.observer, :unexpected_original_bind)
+      {:ok, state, %{}}
+    end
+    def send_frame(state, _), do: {:lost, state}
+    def handle_info(_, _), do: :unmatched
+    def close(state) do
+      send(state.resource, {:close, self()})
+      if state.disposal == :raise, do: raise("private original carrier close failure"), else: state.disposal
+    end
+    def retirement(state), do: state.resource
+  end
+
+  @tag foundation_witness: "Q15.effects.endpoint_generation_retirement"
+  test "Endpoint death inside open retains original socket and refuses the same-scope successor until both owners retire" do
+    generation_open_cut(:ok)
+  end
+
+  @tag foundation_witness: "Q15.effects.endpoint_generation_disposal"
+  test "Endpoint death and actual Session DOWN cannot clear an unresolved original disposal" do
+    for disposal <- [:unresolved, :raise], do: generation_open_cut(disposal)
+  end
+
+  defp generation_open_cut(disposal) do
+    alias Snakepit.Worker.Endpoint.Connections
+    id = "original-socket-" <> Atom.to_string(disposal)
+    prepared = Endpoint.prepare_options(id: id, authority_id: "socket-host",
+      binding: Snakepit.Binding.Guest)
+    options = prepared |> Keyword.put(:binding, UnavailableBinding)
+      |> Keyword.put(:binding_options, %{}) |> Keyword.put(:admission_mode, :trusted_dynamic)
+      |> Keyword.put(:admission_policy, fn _, _, _ -> {:error, :refused} end)
+    {:ok, original} = Endpoint.start_link(options)
+    Process.unlink(original)
+    lane = prepared[:connection_owner]
+    generation = :sys.get_state(original).connection_generation
+    end_at = System.monotonic_time(:millisecond) + 10_000
+    profile = Snakepit.Test.GuestFixture.profile(%{id: id,
+      release: String.duplicate("a", 64), digest: String.duplicate("b", 64), catalog: nil})
+    attached = %{profile: profile, authority_id: "socket-host", authority_epoch: "original-epoch",
+      channel: {:carrier, OpeningSocket, {self(), disposal}}, transport_config: %{}}
+    assert {:ok, session} = Connections.open(generation, attached, end_at)
+    assert_receive {:original_socket_opened, ^session, resource, ^end_at}, 1000
+    original_ref = Process.monitor(original)
+    session_ref = Process.monitor(session)
+    resource_ref = Process.monitor(resource)
+    on_exit(fn ->
+      if Process.alive?(original), do: GenServer.stop(original)
+      send(session, :open_return)
+      send(resource, :finish)
+      original_session = Process.monitor(session)
+      receive do {:DOWN, ^original_session, :process, ^session, _} -> :ok
+        after 2000 -> raise "original Session did not retire during fixture cleanup" end
+      if Process.alive?(lane.owner), do: GenServer.stop(lane.owner)
+    end)
+    settled = make_ref()
+    trace = fn observer, event, _ ->
+      case event do
+        {:noreply, %{sessions: sessions, endpoint: endpoint}} ->
+          cond do
+            disposal == :ok and map_size(sessions) == 0 and endpoint == nil -> send(observer, settled)
+            disposal != :ok and match?(%{down: {^session, _}, retired: {:unresolved, true}}, sessions[session]) -> send(observer, settled)
+            true -> :ok
+          end
+        _ -> :ok
+      end
+      observer
+    end
+    :ok = :sys.install(lane.owner, {trace, self()})
+    Process.exit(original, :kill)
+    assert_receive {:DOWN, ^original_ref, :process, ^original, :killed}, 1000
+    assert {:error, :original_connection_generation_unresolved} = Endpoint.start_link(options)
+    assert %{capacity: 2, charged: 1} = Connections.snapshot(lane)
+    assert Process.alive?(session) and Process.alive?(resource)
+    send(session, :open_return)
+    assert_receive {:original_socket_retiring, ^resource, ^session}, 1000
+    assert {:error, :original_connection_generation_unresolved} = Endpoint.start_link(options)
+    assert %{charged: 1} = Connections.snapshot(lane)
+    refute_received {:DOWN, ^session_ref, :process, ^session, _}
+    refute_received :unexpected_original_bind
+    send(resource, :finish)
+    assert_receive {:original_socket_closed, ^resource}, 1000
+    assert_receive {:DOWN, ^resource_ref, :process, ^resource, :normal}, 1000
+    assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}, 1000
+    assert_receive ^settled, 1000
+    :sys.remove(lane.owner, trace)
+    if disposal == :ok do
+      assert %{charged: 0, original_endpoint: nil} = Connections.snapshot(lane)
+      assert {:ok, replacement} = Endpoint.start_link(options)
+      assert replacement != original
+      GenServer.stop(replacement)
+    else
+      assert %{charged: 1, unresolved: 1} = Connections.snapshot(lane)
+      assert {:error, :original_connection_generation_unresolved} = Endpoint.start_link(options)
+    end
+    refute_received :unexpected_original_bind
   end
 
   defp await_publication(subscription, sequence, deadline) do

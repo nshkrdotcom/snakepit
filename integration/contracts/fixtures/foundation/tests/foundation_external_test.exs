@@ -132,7 +132,7 @@ defmodule Foundation.ExternalTest do
       service = S.start(ctx, language, options)
       try do
         if cause == :factory do
-          assert {:error, _} = S.endpoint(service)
+          assert :ok = S.refused_endpoint!(service, [], :retained)
           {termination, service} = S.done(service)
           assert termination["cleanup"] == %{"state" => "unresolved", "reason_code" => "cleanup_unknown"}
           repeat_refused(service, 1)

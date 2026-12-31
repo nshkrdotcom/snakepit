@@ -39,13 +39,17 @@ Python process on an independent numeric TCP barrier, proves refusal from a
 different caller, then releases that same process and observes its actual
 exit/EOF/owner retirement.
 
-This VM-local mechanism does not prove exclusion across a new VM or host. Before
-starting a successor command, retain and inspect every prior failed run's exact
-audit/configuration and original cleanup authority. Require sufficient actual
-original-scope cessation or an enforced resource/admission exclusion covering
-that old scope. A fresh output directory, timeout, deleted audit or replacement
-VM supplies no such proof. These are required host inputs to the final local
-engineering session, and missing evidence remains an open gate.
+The public native coordinator commands additionally acquire the fixed
+account-local operational admission directory described in
+`packages/README.md`. Failed/lost original operations leave that exclusion in
+place across a new VM; atomic directory acquisition refuses the successor before
+native effects. The command never infers retirement from a PID, age or a receipt.
+This is a bounded command admission scope, not a new runtime cleanup-debt store
+or a claim about unrelated accounts or hosts. Preserve every failed run's exact
+audit/configuration and original cleanup authority. Sufficient actual
+original-scope cessation or an enforced nonconflicting resource partition is
+still required before an accountable local engineer changes an abandoned
+exclusion. A fresh output directory or replacement VM supplies neither.
 
 ## Inputs and real preparation
 
@@ -63,6 +67,31 @@ original HEAD, exact target source identity and the external delivered
 `SOURCE_MANIFEST.json` commitment. Tool routes are actual absolute paths to
 `mix`, `python`, `cargo`, `rustc` and `openssl`. Cargo and Python machine-channel
 tools must be actual installed executables, not rustup aliases or symlink routes.
+
+Preparation, compiler/test, signing and Windows native-machine commands use
+the same original native scope owner as the package coordinator. Its separate
+helper, bootstrap, selected target, readers and Linux subreaper/Windows Job
+receipts are checked before releasing the outer command lane. An exited Cargo
+or PowerShell process cannot release a still-live compiler or SignTool
+descendant. The selected target PID/wait is distinct from the gated bootstrap
+PID. Private input values stay in the execution directory; transferred results
+retain exact input/tool/image commitments and original observations. The
+interactive installed service still uses ServiceOwner's original Port and
+process identity; Windows private Python environments launch through their
+pinned native image and configuration so that this PID names the actual guest.
+
+The canonical Sub release verifier also requires `-NativePython`,
+`-NativePythonSha256`, `-NativeScopeSha256`, `-NativeScopeShellSha256`,
+`-NativeScopePowerShellSha256` and `-NativeEvidence` for both signing and
+verification. Pit derives the actual native Python image from its selected host
+tool. The three owner sources and `scripts/release-sign.ps1` are read only from
+that selected canonical Sub tool tree and must match the exact Sub source
+inventory in the already verified package capsule. Their pins are checked
+before and after each invocation and retained with the signature record.
+`-NativeEvidence` is an existing private command evidence directory outside
+governed source. Transfer preserves its actual nested receipts; retained
+signature verification joins their source identity and original arguments
+without invoking a replacement local signer.
 
 `packages` names the actual `artifacts` and `results` manifests from the complete
 DIST-C05 capsule. Preparation verifies all thirteen prior installed consumer
@@ -115,8 +144,16 @@ runtime, generated Cargo project and real lock in the preparation directory.
 The shared author-time policy envelope is `snakebridge.windows-signing/1` with
 exact `python` and `rust` profiles. Each profile supplies `policy_id`,
 `publisher_thumbprint`, `powershell`, `powershell_sha256`, `signtool`,
-`signtool_sha256`, `release_script`, `release_script_sha256`, `store_location`,
-`store_name` and `timestamp_url`. Paths identify the actual approved tools and
+`signtool_sha256`, `release_script`, `release_script_sha256`,
+`native_scope_sha256`, `native_scope_shell_sha256`,
+`native_scope_powershell_sha256`, `store_location`, `store_name` and
+`timestamp_url`. All fourteen fields are required in both closed profiles;
+missing or additional fields are refused before effects. The three native-owner
+digests approve the canonical Sub `build_support/native_scope.py`,
+`build_support/native_scope_shell.py` and `scripts/native-scope.ps1` respectively.
+Each digest must also match that file in the verified package capsule's complete
+Sub source inventory; neither approval nor source provenance replaces the other.
+Paths identify the actual approved tools and
 the separately pinned canonical Sub `scripts/release-sign.ps1`; they do not
 create a Pit runtime dependency on Sub or Bridge. The publisher is the approved
 40-character uppercase certificate thumbprint. The timestamp URL is an actual
@@ -218,8 +255,9 @@ history and actual final wait remain necessary for a process claim.
 Local parser and owner regressions are independently selectable:
 
 ```sh
-python3.13 -B -m unittest test/native_renewal_config_test.py -v
+python3.13 -B test/native_renewal_config_test.py -v
 mix test test/service_owner_test.exs --warnings-as-errors
+mix test test/operation_admission_test.exs --warnings-as-errors
 ```
 
 The Python command exercises only the bounded duplicate-rejecting configuration

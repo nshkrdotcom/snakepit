@@ -3,7 +3,8 @@ defmodule Snakepit.CustodyTest do
   alias Snakepit.Custody
 
   test "the neutral port commits the full validated provider record canonically" do
-    record = %{"provider" => "fixture.owner", "owner_id" => "owner", "generation" => 7, "obligation_id" => "original"}
+    record = %{"provider" => "fixture.owner", "owner_id" => "owner",
+      "generation" => String.duplicate("7", 32), "obligation_id" => String.duplicate("a", 32)}
     identity = Custody.seal_identity(%{local_token: :original}, "fixture.owner", record)
     assert identity.original_identity == record
     assert identity.local_token == :original
@@ -11,7 +12,7 @@ defmodule Snakepit.CustodyTest do
     expected = :crypto.hash(:sha256, ["snakepit-custody/1", <<0, byte_size(identity.canonical_identity)::32>>, identity.canonical_identity])
       |> Base.encode16(case: :lower)
     assert identity.custody_ref == %{"provider" => "fixture.owner", "identity_sha256" => expected}
-    changed = Custody.seal_identity(%{}, "fixture.owner", %{record | "generation" => 8})
+    changed = Custody.seal_identity(%{}, "fixture.owner", %{record | "generation" => String.duplicate("8", 32)})
     refute changed.custody_ref == identity.custody_ref
     assert_raise MatchError, fn -> Custody.seal_identity(%{}, "other.owner", record) end
     assert_raise MatchError, fn -> Custody.seal_identity(%{}, "fixture.owner", Map.put(record, "unbounded", String.duplicate("x", 4097))) end

@@ -47,6 +47,7 @@ impl Tls {
             remaining(end)?;
             value.connection.complete_io(&mut value.socket)?;
         }
+        remaining(end)?;
         if value.connection.protocol_version()!=Some(rustls::ProtocolVersion::TLSv1_3)
             || value.connection.alpn_protocol()!=Some(b"snakepit-guest/4".as_slice()) { return Err(permission()); }
         if let Some(expected)=config.expected_peer_leaf_sha256 {
@@ -58,6 +59,7 @@ impl Tls {
             return Err(permission());
         }
         value.socket.read_budget=None;
+        remaining(end)?;
         Ok(value)
     }
     pub(crate) fn dial(config:&TlsConfig,end:Instant)->io::Result<Self> {
@@ -104,6 +106,7 @@ impl DeadlineIo for Tls {
 pub(crate) struct Listener { socket:Option<TcpListener>, config:TlsConfig, tls:Arc<ServerConfig>, count:u8 }
 impl Listener {
     pub(crate) fn new(config:&TlsConfig,_end:Instant)->io::Result<Self> {
+        remaining(_end)?;
         if config.role!=TlsRole::Accept || config.expected_peer_leaf_sha256.is_none() { return Err(invalid()); }
         let provider=Arc::new(rustls::crypto::ring::default_provider());
         let verifier=rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots(config)?),Arc::clone(&provider))
@@ -112,8 +115,10 @@ impl Listener {
             .map_err(|_|invalid())?.with_client_cert_verifier(verifier)
             .with_single_cert(certificates(config)?,key(config)?).map_err(|_|invalid())?;
         tls.alpn_protocols=vec![b"snakepit-guest/4".to_vec()];tls.max_early_data_size=0;
+        remaining(_end)?;
         let socket=TcpListener::bind(SocketAddr::new(numeric(&config.address,true)?,config.port))?;
         socket.set_nonblocking(true)?;
+        remaining(_end)?;
         #[cfg(snakepit_qualification)]
         crate::qualification::listener_bound(socket.local_addr()?.port(),_end)?;
         Ok(Self{socket:Some(socket),config:config.clone(),tls:Arc::new(tls),count:0})
@@ -165,3 +170,7 @@ mod tests {
         assert!(numeric("::",true).is_ok());
     }
 }
+
+#[cfg(all(test, snakepit_tls_qualification))]
+#[path = "tls_histories.rs"]
+mod native_histories;

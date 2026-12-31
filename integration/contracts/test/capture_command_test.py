@@ -159,6 +159,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         child = self.children[0]
         self.assertEqual(receipt["os_pid"], child.pid)
         self.assertTrue(receipt["root_exit_observed"])
+        self.assertTrue(receipt["output_complete"])
         self.assertIsNotNone(child.returncode)
         self.assertEqual(receipt["exit"], child.returncode)
         self.assertEqual(await asyncio.wait_for(child.wait(), 1), child.returncode)
@@ -252,6 +253,231 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         receipt = await self.finish(task)
         self.assertEqual(receipt["state"], "cancelled")
         await self.observed_root(receipt)
+
+    async def held_termination(self, refuse):
+        loop = asyncio.get_running_loop()
+        connected = loop.create_future()
+
+        async def accepted(reader, writer):
+            self.assertEqual(await reader.readexactly(7), b"entered")
+            connected.set_result(writer)
+
+        server = await asyncio.start_server(accepted, "127.0.0.1", 0)
+        address = server.sockets[0].getsockname()
+        config = self.configuration(
+            "import socket\n"
+            f"with socket.create_connection({address!r}) as control:\n"
+            " print('acquired', flush=True)\n"
+            " control.sendall(b'entered')\n"
+            " assert control.recv(1) == b'R'\n")
+        kill_requested, opened = asyncio.Event(), asyncio.Event()
+        actual_kill = []
+
+        async def acquired(*args, **kwargs):
+            child = await self.ready_child(*args, **kwargs)
+            actual_kill.append(child.kill)
+
+            def incomplete_termination():
+                self.assertIsNone(child.returncode)
+                kill_requested.set()
+                if refuse:
+                    raise OSError(errno.EPERM, "original termination not available")
+
+            child.kill = incomplete_termination
+            return child
+
+        def output_open(path, mode, *args, **kwargs):
+            value = path.open(mode, *args, **kwargs)
+            opened.set()
+            return value
+
+        self.effects.create_subprocess_exec = acquired
+        self.path_open(Path(config["stdout"]), output_open)
+        writer = None
+        try:
+            task = self.invoke(config)
+            writer = await asyncio.wait_for(connected, 5)
+            await asyncio.wait_for(opened.wait(), 5)
+            original = Path(config["receipt"] + ".acquisition-intent.json").read_bytes()
+            task.cancel()
+            await asyncio.wait_for(kill_requested.wait(), 5)
+            # This actual child is held on its independent socket after the
+            # original kill call. Neither accepted intent nor failure releases
+            # the helper's original wait, pipes or immutable acquisition.
+            self.assertIsNone(self.children[0].returncode)
+            self.assertFalse(task.done())
+            self.assertFalse(Path(config["receipt"]).exists())
+            self.assertEqual(Path(config["receipt"] + ".acquisition-intent.json").read_bytes(), original)
+            writer.write(b"R")
+            await writer.drain()
+            receipt = await self.finish(task)
+            self.assertEqual((receipt["state"], receipt["failure"]), ("cancelled", "CancelledError"))
+            await self.observed_root(receipt)
+        finally:
+            if actual_kill:
+                self.children[0].kill = actual_kill[0]
+            if writer is not None:
+                writer.close()
+                await writer.wait_closed()
+            server.close()
+            await server.wait_closed()
+
+    async def test_failed_kill_retains_original_child_until_external_release(self):
+        await self.held_termination(refuse=True)
+
+    async def test_accepted_kill_without_exit_retains_original_child(self):
+        await self.held_termination(refuse=False)
+
+    async def test_observed_root_exit_does_not_release_held_original_reader(self):
+        config = self.configuration('print("complete", flush=True)\n')
+        root_exited, eof_held, release, joined = (asyncio.Event() for _ in range(4))
+        self.release_events.append(release)
+        actual_retain = self.helper.retain_owner
+
+        async def retained(future):
+            if root_exited.is_set() and eof_held.is_set():
+                joined.set()
+            return await actual_retain(future)
+
+        async def acquired(*args, **kwargs):
+            child = await self.acquire(*args, **kwargs)
+            original_reader, original_wait = child.stdout, child.wait
+
+            class HeldReader:
+                async def read(self, size):
+                    result = await original_reader.read(size)
+                    if not result:
+                        eof_held.set()
+                        await release.wait()
+                    return result
+
+            async def observed_wait():
+                code = await original_wait()
+                root_exited.set()
+                return code
+
+            child.stdout, child.wait = HeldReader(), observed_wait
+            return child
+
+        self.helper.retain_owner = retained
+        self.effects.create_subprocess_exec = acquired
+        task = self.invoke(config)
+        await asyncio.wait_for(root_exited.wait(), 5)
+        await asyncio.wait_for(eof_held.wait(), 5)
+        self.assertEqual(self.children[0].returncode, 0)
+        task.cancel()
+        await asyncio.wait_for(joined.wait(), 5)
+        self.assertFalse(task.done())
+        self.assertFalse(Path(config["receipt"]).exists())
+        release.set()
+        receipt = await self.finish(task)
+        self.assertEqual(receipt["state"], "cancelled")
+        await self.observed_root(receipt)
+
+    async def held_original_observer(self, which, fault):
+        """A failed wait edge retains the same actual child and both pipes.
+
+        The first original observer is faulted only after the actual child is
+        held on a separate TCP barrier. A second observation of that same
+        object is allowed to finish only after the test releases the child.
+        """
+        connected = asyncio.get_running_loop().create_future()
+        entered, release_fault, reobserved, kill_requested = (asyncio.Event() for _ in range(4))
+        self.release_events.append(release_fault)
+        observers, actual_kill, observations = [], [], []
+
+        async def accepted(reader, writer):
+            self.assertEqual(await reader.readexactly(7), b"entered")
+            connected.set_result(writer)
+
+        server = await asyncio.start_server(accepted, "127.0.0.1", 0)
+        address = server.sockets[0].getsockname()
+        config = self.configuration(
+            "import socket\n"
+            f"with socket.create_connection({address!r}) as control:\n"
+            " print('acquired', flush=True)\n"
+            " control.sendall(b'entered')\n"
+            " assert control.recv(1) == b'R'\n")
+
+        async def acquired(*args, **kwargs):
+            child = await self.ready_child(*args, **kwargs)
+            original_reader, original_wait = child.stdout, child.wait
+            actual_kill.append(child.kill)
+
+            def accepted_termination():
+                self.assertIsNone(child.returncode)
+                kill_requested.set()
+
+            async def observe(original, *arguments):
+                observations.append(original)
+                if len(observations) == 1:
+                    observers.append(asyncio.current_task())
+                    entered.set()
+                    await release_fault.wait()
+                    raise RuntimeError("bounded original observer failure")
+                reobserved.set()
+                return await original(*arguments)
+
+            class OriginalReader:
+                async def read(self, size):
+                    return await observe(original_reader.read, size)
+
+            async def wait_original():
+                return await observe(original_wait)
+
+            if which == "reader":
+                child.stdout = OriginalReader()
+            else:
+                child.wait = wait_original
+            child.kill = accepted_termination
+            return child
+
+        self.effects.create_subprocess_exec = acquired
+        writer = None
+        try:
+            task = self.invoke(config)
+            writer = await asyncio.wait_for(connected, 5)
+            await asyncio.wait_for(entered.wait(), 5)
+            original_intent = Path(config["receipt"] + ".acquisition-intent.json").read_bytes()
+            if fault == "cancelled":
+                # Cancel the actual original reader task, not the helper waiter
+                # and not a fabricated CancelledError returned by a model.
+                self.assertTrue(observers[0].cancel())
+            else:
+                release_fault.set()
+            await asyncio.wait_for(reobserved.wait(), 5)
+            await asyncio.wait_for(kill_requested.wait(), 5)
+            self.assertEqual(len(self.children), 1)
+            self.assertEqual(len(observations), 2)
+            self.assertEqual(observations[0], observations[1])
+            self.assertIsNone(self.children[0].returncode)
+            self.assertFalse(task.done())
+            self.assertFalse(Path(config["receipt"]).exists())
+            self.assertEqual(Path(config["receipt"] + ".acquisition-intent.json").read_bytes(), original_intent)
+            writer.write(b"R")
+            await writer.drain()
+            receipt = await self.finish(task)
+            expected = ("cancelled", "CancelledError") if fault == "cancelled" else ("io_or_process_error", "RuntimeError")
+            self.assertEqual((receipt["state"], receipt["failure"]), expected)
+            self.assertIsNone(receipt["channels"])
+            await self.observed_root(receipt)
+        finally:
+            if actual_kill:
+                self.children[0].kill = actual_kill[0]
+            if writer is not None:
+                writer.close()
+                await writer.wait_closed()
+            server.close()
+            await server.wait_closed()
+
+    async def test_runtime_reader_failure_retains_all_original_owners(self):
+        await self.held_original_observer("reader", "runtime")
+
+    async def test_cancelled_original_reader_retains_actual_child_and_sibling(self):
+        await self.held_original_observer("reader", "cancelled")
+
+    async def test_runtime_original_wait_failure_retains_actual_child_and_readers(self):
+        await self.held_original_observer("wait", "runtime")
 
     async def test_repeated_cancellation_during_creation_cleanup_keeps_child(self):
         config = self.configuration('import threading\nprint("acquired", flush=True)\nthreading.Event().wait()\n')
@@ -428,8 +654,7 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((receipt["state"], receipt["exit"]), ("exited", 0))
         await self.observed_root(receipt)
 
-    async def test_actual_owned_executable_byte_change_refuses_success(self):
-        config = self.configuration('print("done")\n')
+    def copied_python(self):
         executable = self.root / ("owned-python.exe" if os.name == "nt" else "owned-python")
         shutil.copy2(self.python, executable)
         if os.name == "nt":
@@ -442,6 +667,11 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
                 source = base / name
                 if source.is_file():
                     shutil.copy2(source, self.root / name)
+        return executable
+
+    async def test_actual_owned_executable_byte_change_refuses_success(self):
+        config = self.configuration('print("done")\n')
+        executable = self.copied_python()
         config["executable"] = str(executable)
         config["args"] = [str(self.root / "child.py")]
         config["environment"] = {"PYTHONHOME": sys.base_prefix, "PYTHONPATH": None}
@@ -472,6 +702,40 @@ class CapturedOwnership(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["executable_sha256"], original_hash)
         self.assertEqual(receipt["state"], "executable_changed")
         self.assertEqual(receipt["exit"], 0)
+        self.assertIsNone(receipt["channels"])
+        await self.observed_root(receipt)
+
+    async def test_prior_failure_survives_actual_executable_pin_drift(self):
+        config = self.configuration('import sys\nsys.stdout.write("x" * 65536)\nsys.stdout.flush()\n')
+        executable = self.copied_python()
+        config.update(executable=str(executable), args=[str(self.root / "child.py")],
+                      environment={"PYTHONHOME": sys.base_prefix, "PYTHONPATH": None}, limit=32)
+        original_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
+        changed = []
+
+        async def change_after_observed_exit(*args, **kwargs):
+            child = await self.acquire(*args, **kwargs)
+            actual_wait = child.wait
+
+            async def wait_then_change():
+                code = await actual_wait()
+                if not changed:
+                    with executable.open("ab") as stream:
+                        stream.write(b"owned post-failure executable change\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    changed.append(hashlib.sha256(executable.read_bytes()).hexdigest())
+                return code
+
+            child.wait = wait_then_change
+            return child
+
+        self.effects.create_subprocess_exec = change_after_observed_exit
+        receipt = await self.finish(self.invoke(config))
+        self.assertEqual(len(changed), 1)
+        self.assertNotEqual(changed[0], original_hash)
+        self.assertEqual(receipt["executable_sha256"], original_hash)
+        self.assertEqual((receipt["state"], receipt["failure"]), ("output_limit", "OverflowError"))
         self.assertIsNone(receipt["channels"])
         await self.observed_root(receipt)
 

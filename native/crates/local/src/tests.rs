@@ -18,7 +18,7 @@ fn carrier_includes_the_inner_prefix() {
     let mut packet_bytes = (LIMIT as u32).to_be_bytes().to_vec();
     packet_bytes.extend(&frame);
     assert_eq!(packet(&mut Cursor::new(packet_bytes)).unwrap(), frame);
-    let too_large = ((LIMIT + 9) as u32).to_be_bytes();
+    let too_large = ((LIMIT + 13) as u32).to_be_bytes();
     assert!(packet(&mut Cursor::new(too_large)).is_err());
     assert!(physical(&frame[..frame.len() - 1]).is_err());
 }

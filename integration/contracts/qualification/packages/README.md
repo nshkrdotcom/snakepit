@@ -11,6 +11,50 @@ Only real commands and real consumers can produce `executed_passed`. No command
 publishes to a registry or supplies publication permission. Native signatures,
 blind holdouts and the full foundation matrix remain their own gates.
 
+## Original operation admission across VMs
+
+The `prepare` and `verify` commands share the fixed account-local admission
+scope with `snakepit.qualify run` and `prepare-native-renewal`. Before any native
+operation, the coordinator atomically acquires
+`ADMISSION_ROOT/snakepit-native-qualification/active`.
+On Linux, `ADMISSION_ROOT` is `.snake-foundation/qualification-admission` under
+the single account home in protected `/etc/passwd` matching all four actual
+UIDs in `/proc/self/status`. Ambiguous, set-ID or nonlocal account records refuse.
+On Windows, the approved host account must already have one absolute `REG_SZ`
+`AdmissionRoot` at `HKEY_CURRENT_USER\Software\SnakeFoundation\Qualification`.
+The coordinator reads it through OTP `win32reg`, requires an absolute expanded
+path, and closes that original registry handle. Host preparation supplies this
+account configuration and its directory permissions; an absent value refuses.
+Neither platform derives authority from `HOME`, `USERPROFILE`, `APPDATA`,
+`LOCALAPPDATA`, `XDG_STATE_HOME`, the checkout, or the result path.
+This directory is outside source trees, exported capsules and fresh result roots.
+Another VM cannot acquire the same scope while it exists. This is an enforced
+admission exclusion, not a claim of machine-wide containment.
+The receipt records the actual absolute root. Preserve the original account
+database/profile authority across restarts. Changing that authority, account,
+mount namespace or host requires an explicit old-obligation review; changing a
+launcher environment cannot select a different scope. This is not authority to
+edit the account database or registry while any original obligation remains.
+
+Only successful original completion plus all command/service owner retirement
+joins removes the directory. Exceptions, failed assertions, missing retirement,
+VM termination and incomplete receipt publication retain it. Preserve its
+`lease.json`, the original logs, installed binaries and cleanup authority. Do
+not remove it because a PID disappeared, a deadline expired, or a newer result
+directory exists. The tool supplies no reset, timeout eviction or takeover.
+An accountable local engineer must establish sufficient actual original-scope
+cessation or a separately enforced nonconflicting resource partition before
+changing an abandoned operational exclusion. A saved receipt alone is not that
+evidence. Read-only `check-result` remains available for inspecting retained
+results. Exclusion release does not change any failed result into a pass.
+
+Run `mix test test/operation_admission_test.exs` on the pinned native host. Its
+actual two-VM cut abandons the first operation and proves refusal in the second
+before any effect; it also holds retirement, checks incomplete publication, and
+runs separate VMs with different launcher home/profile environments against the
+same actual account authority. The Windows authority is a real host prerequisite,
+not a fake registry fixture or a skipped positive cell.
+
 ## Inputs and preparation order
 
 Use the approved toolchain: OTP 29.1.2, Elixir 1.20.5-otp-29, Rust 1.98.0,
@@ -29,13 +73,34 @@ the selected installation and its version observations in the environment
 receipt. Native Windows Mix uses its actual `.bat`/`.cmd` file plus the pinned
 command processor, with bounded file inputs instead of inline program text.
 
-Each build command records an intent before OS acquisition, the actual child
-PID when acquired, bounded output, root exit and output EOF separately, and
-the owning BEAM process's actual `DOWN`. A helper's exit does not release its
-Cargo child's unresolved charge. Deadline, acquisition uncertainty, output
-failure or missing child evidence leaves that command owner unable to start
-another tool; retain the original receipts and resources for reconciliation.
-Closing the I/O Port is not child or descendant cessation evidence.
+Every finite Cargo, Mix and Python preparation, consumer and version command
+uses the copied `fixtures/native_scope.py` owner through `Packages.NativeScope`.
+The original BEAM command, Python helper, gated bootstrap and selected tool
+have separate acquisition and exit observations. The bootstrap records the
+selected tool's actual PID and original wait; neither its own PID nor the
+helper's PID substitutes for that target. Linux keeps the original subreaper
+scope until every adopted child has been waited and no children remain.
+Windows assigns the gated bootstrap to its original non-breakaway Job before
+activation and observes that Job's actual empty accounting. A tool exiting
+after a descendant closes inherited output cannot retire that descendant.
+
+Both original output readers must reach EOF and join. The outer charged BEAM
+owner checks the exact input/helper/image pins, nested acquisition/wait
+receipts, channels and scope observations before it can release its command
+lane. The fixed clock probe consumes the same original deadline as the helper;
+receiving the probe never refreshes the command budget. Constructor uncertainty,
+missing observation or unresolved cleanup retains the original charge and
+prevents a later case from escaping it. Actual retirement and logical success
+are separate: successful commands also require the selected target's original
+wait with exit zero and an unchanged executable identity.
+
+Raw environment values remain only in private execution input files. Retained
+results contain per-key value commitments and exact input hashes, together with
+the original nested observations. `check-result` validates those retained joins
+after transfer without reopening an unavailable worker tool or inventing a
+local equivalent. Every consumer graph joins the exported scope helper's exact
+source hash and size. Windows target venv redirectors remain inside the Job;
+the scope helper itself starts from the separately pinned native Python image.
 
 1. Regenerate and verify the real workspace Cargo locks and required Mix locks
    from the reviewed manifests. The source-only delivery deliberately supplies
@@ -162,6 +227,8 @@ index. A second independent build starts from the safely extracted actual
 sdists, and a second runtime install executes the same public consumers.
 `-I`, installed origin/version checks and source inaccessibility prevent a
 checkout import from satisfying the installed witness.
+All coordinator-created environments use `python -m venv --copies`; the command
+owner pins the copied interpreter itself and refuses a symlink route.
 
 ## Source-inaccessible verification worker
 
@@ -206,7 +273,11 @@ mix snakepit.packages check-result --artifacts "$ARTIFACTS" --results "$RESULTS"
 ```
 
 This read-only join verifies the exact artifact commitment, native selection,
-thirteen distinct passing graphs and every current governed source byte. Its
+thirteen distinct passing graphs and every current governed source byte. Each
+graph additionally retains its exact package/witness source pins, actual command
+retirement receipts and language/provider observations. Empty or partial Bridge
+observations, missing installed Python profiles and outer helper exits without
+their original machine-child receipt are refused. Its
 state is `recorded_execution_verified`; it does not execute the artifact worker
 again. A changed source tree requires preparation and detached verification of a
 new capsule. Sub's full gate consumes this join with explicit
@@ -232,9 +303,9 @@ capability qualified. The complete result API used by FFI accepts only the
 matching thirteen-result `executed_passed` record and rechecks actual Cargo
 artifact and extraction identities.
 
-### Machine-output acquisition ownership
+### Direct-child diagnostics and native scope histories
 
-The copied Python3.13 helper separates bounded machine stdout from diagnostic
+The lower-level `capture_command.py` helper separates bounded machine stdout from diagnostic
 stderr and pins the executable before launch and afterward. Before scheduling
 create it writes a distinct acquisition-intent receipt with the original end,
 one attempt identity and actual creator PID. An OS create can block its event
@@ -248,3 +319,20 @@ descendant cessation. Child PID/root-exit facts also use the bounded parent
 diagnostic channel. Run `python3.13 -B test/capture_command_test.py -v` for the
 real-child causal regression suite; this is separate from actual Cargo/Mix
 consumer qualification.
+
+That direct-child receipt never establishes descendant cessation and cannot
+fill a current package graph's required `snake.packages.native-scope/1` command.
+The finite production coordinator uses the separate scope owner above. Its
+source-owned Python suites are runnable from `integration/contracts`:
+
+```sh
+python3.13 -B test/native_scope_owner_test.py -v
+python3.13 -B test/native_scope_cli_test.py -v
+```
+
+They exercise actual original waits/readers, held closed-output descendants,
+failed kill, constructor uncertainty, original expiry and a selected private
+Python environment. The BEAM integration and pure receipt/argv checks remain
+owned by `test/package_closure_test.exs` and `test/native_scope_test.exs`; run
+those with the approved Mix/OTP toolchain. A Python helper pass supplies no
+Cargo, Mix, Windows, ARM64 or complete DIST-C05 result.

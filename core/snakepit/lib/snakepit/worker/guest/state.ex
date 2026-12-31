@@ -715,7 +715,7 @@ defmodule Snakepit.Worker.Guest.State do
   defp result(s, {op, id}, :write_receipt, receipt) when op in [:await_write, :write_status],
     do: written(s, id, s.offset, min(byte_size(s.output), 65_536), receipt)
 
-  defp result(s, {:read, channel, cursor, _}, :read, read), do: read(s, channel, cursor, read)
+  defp result(s, {:read, channel, cursor, maximum}, :read, read), do: read(s, channel, cursor, maximum, read)
 
   defp result(s, {:ack, channel, cursor}, :ack, %{channel: channel, cursor: cursor}),
     do: drain(%{s | reading: MapSet.delete(s.reading, channel)}, channel) |> maybe_release()
@@ -785,6 +785,7 @@ defmodule Snakepit.Worker.Guest.State do
          s,
          channel,
          cursor,
+         maximum,
          %{
            channel: channel,
            cursor: cursor,
@@ -794,7 +795,7 @@ defmodule Snakepit.Worker.Guest.State do
            gap: gap
          } = read
        )
-       when is_integer(next) and is_binary(data) and is_boolean(eof) do
+       when is_integer(next) and is_binary(data) and byte_size(data) <= maximum and is_boolean(eof) do
     cond do
       cursor != s[channel] or next < cursor ->
         fail(s, :invalid_stream_cursor)
@@ -821,7 +822,7 @@ defmodule Snakepit.Worker.Guest.State do
     end
   end
 
-  defp read(s, _, _, _), do: fail(s, :invalid_stream_read)
+  defp read(s, _, _, _, _), do: fail(s, :invalid_stream_read)
 
   defp read_gap(s, gap, channel, cursor, next, data, eof) do
     case gap do
@@ -873,15 +874,17 @@ defmodule Snakepit.Worker.Guest.State do
   defp drain(%{facts: facts} = s, channel) when is_map(facts) and is_nil(:erlang.map_get(channel, facts)), do: s
 
   defp drain(s, channel) do
-    expected = channel == :stdout and s.packet != nil
+    expected = channel == :stdout and not is_nil(s.packet || s.recent_packet)
 
     if not MapSet.member?(s.eof, channel) and not MapSet.member?(s.reading, channel) and
          (s.available[channel] > s[channel] or expected) do
-      issue(
-        %{s | reading: MapSet.put(s.reading, channel)},
-        {:read, channel, s[channel], 131_072},
-        if(expected, do: packet_deadline(s), else: nil)
-      )
+      size = if expected, do: Frame.read_size(s.input, s.selected_limits), else: {:ok, 131_072}
+      case size do
+        {:ok, count} ->
+          issue(%{s | reading: MapSet.put(s.reading, channel)},
+            {:read, channel, s[channel], count}, if(expected, do: packet_deadline(s), else: nil))
+        :error -> fail(s, :invalid_guest_frame)
+      end
     else
       s
     end
@@ -892,7 +895,8 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp consume(s, bytes) do
     expected = s.packet || s.recent_packet
-    case Frame.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: expected, limits: s.selected_limits) do
+    case Frame.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: expected,
+        limits: Frame.session_limits(s.selected_limits)) do
       {:ok, [], rest} ->
         %{s | input: rest}
 

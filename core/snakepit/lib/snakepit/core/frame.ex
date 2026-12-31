@@ -47,6 +47,23 @@ defmodule Snakepit.Core.Frame do
 
   def codec_version, do: 3
 
+  @doc false
+  def session_limits(nil), do: %{"frame_bytes" => 32_768}
+  def session_limits(selected) when is_map(selected), do: selected
+
+  @doc false
+  def body_limit(selected), do: bounds(limits: session_limits(selected)).frame_bytes
+
+  @doc false
+  def read_size(prefix, _) when is_binary(prefix) and byte_size(prefix) < 4,
+    do: {:ok, 4 - byte_size(prefix)}
+  def read_size(<<size::32, body::binary>>, selected) do
+    remaining = size - byte_size(body)
+    if size in 5..body_limit(selected) and remaining > 0,
+      do: {:ok, min(remaining, 131_072)}, else: :error
+  end
+  def read_size(_, _), do: :error
+
   defp bounds(opts) do
     selected = Keyword.get(opts, :limits, %{}) || %{}
     %{frame_bytes: min(@cap, Map.get(selected, "frame_bytes", @cap)),

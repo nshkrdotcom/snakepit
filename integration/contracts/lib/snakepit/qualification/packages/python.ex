@@ -1,20 +1,23 @@
 defmodule Snakepit.Qualification.Packages.Python do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Files,Command}
+  alias Snakepit.Qualification.Packages.{Files,NativeScope}
 
   defp python(root), do: Path.join(root,if(match?({:win32,_},:os.type()),do: "Scripts/python.exe",else: "bin/python"))
-  defp venv(ctx, name) do
+  @doc false
+  def create_environment!(ctx, name) do
     root=Path.join(ctx.output,name)
-    Command.run!(ctx.tools["python"],["-m","venv",root],ctx.output,ctx.env,ctx.logs)
+    # Command owns and pins an actual executable, so the default POSIX venv
+    # symlink must never be selected as its interpreter route.
+    NativeScope.run!(ctx, ctx.tools["python"],["-m","venv","--copies",root],ctx.output,ctx.env)
     python(root)
   end
   defp install(ctx, executable, requirements, wheels, cwd) do
-    Command.run!(executable,["-m","pip","install","--no-index","--find-links",wheels,
-      "--require-hashes","-r",requirements],cwd,ctx.env,ctx.logs)
+    NativeScope.run!(ctx, executable,["-m","pip","install","--no-index","--find-links",wheels,
+      "--require-hashes","-r",requirements],cwd,ctx.env)
   end
   defp package_info(ctx, interpreter, wheel, cwd) do
     validator = Path.join(ctx.fixtures, "wheel_metadata.py")
-    {out,_}=Command.run!(interpreter,["-I",validator,wheel],cwd,ctx.env,ctx.logs)
+    {out,_}=NativeScope.run!(ctx, interpreter,["-I",validator,wheel],cwd,ctx.env)
     Files.json(String.trim(out))
   end
   def prepare(ctx, packages) do
@@ -22,15 +25,15 @@ defmodule Snakepit.Qualification.Packages.Python do
     Enum.each(ctx.external_wheels,fn a ->
       Files.verify_artifact!(a);File.cp!(a["path"],Path.join(wheels,Path.basename(a["path"])))
     end)
-    builder=venv(ctx,"python-builder")
+    builder=create_environment!(ctx,"python-builder")
     install(ctx,builder,ctx.build_requirements,wheels,ctx.output)
-    {version,_}=Command.run!(builder,["-I","-c","import sys; sys.version_info >= (3,13) or sys.exit('Python >=3.13 is required'); print(sys.version)"],ctx.output,ctx.env,ctx.logs)
+    {version,_}=NativeScope.run!(ctx, builder,["-I","-c","import sys; sys.version_info >= (3,13) or sys.exit('Python >=3.13 is required'); print(sys.version)"],ctx.output,ctx.env)
     artifacts=Enum.map(packages,fn p ->
       source=Files.within!(Path.join(ctx.repositories,p["repository"]),p["source"])
       stage=Path.join([ctx.output,"python-source",p["name"]]);File.mkdir_p!(stage)
       Files.copy_source!(source,stage)
       dist=Path.join(ctx.output,"python-dist-"<>p["name"]);File.mkdir!(dist)
-      Command.run!(builder,["-m","build","--sdist","--wheel","--no-isolation","--outdir",dist],stage,ctx.env,ctx.logs)
+      NativeScope.run!(ctx, builder,["-m","build","--sdist","--wheel","--no-isolation","--outdir",dist],stage,ctx.env)
       [sdist]=Path.wildcard(Path.join(dist,"*.tar.gz"));[wheel]=Path.wildcard(Path.join(dist,"*.whl"))
       info=package_info(ctx,builder,wheel,ctx.output)
       unless info["name"]==p["name"] and info["version"]=="2.0.0" and info["requires_python"] == ">=3.13",do: Files.fail("Python SDK metadata mismatch")
@@ -41,9 +44,9 @@ defmodule Snakepit.Qualification.Packages.Python do
       Files.extract_tar!(sdist,extract)
       [sdroot]=File.ls!(extract);sdroot=Path.join(extract,sdroot)
       rebuilt=Path.join(ctx.output,"python-sdist-wheel-"<>p["name"]);File.mkdir!(rebuilt)
-      second=venv(ctx,"python-sdist-builder-"<>p["name"])
+      second=create_environment!(ctx,"python-sdist-builder-"<>p["name"])
       install(ctx,second,ctx.build_requirements,wheels,ctx.output)
-      Command.run!(second,["-m","build","--wheel","--no-isolation","--outdir",rebuilt],sdroot,ctx.env,ctx.logs)
+      NativeScope.run!(ctx, second,["-m","build","--wheel","--no-isolation","--outdir",rebuilt],sdroot,ctx.env)
       [rebuilt_wheel]=Path.wildcard(Path.join(rebuilt,"*.whl"))
       unless package_info(ctx,second,rebuilt_wheel,ctx.output)==info,do: Files.fail("sdist-built wheel metadata mismatch")
       File.cp!(wheel,Path.join(wheels,Path.basename(wheel)))
@@ -62,12 +65,37 @@ defmodule Snakepit.Qualification.Packages.Python do
     reqs=Enum.map(artifacts,fn a->a["name"]<>"==2.0.0 --hash=sha256:"<>a[field]["sha256"]<>"\n" end)
     requirements=Path.join(ctx.output,label<>"-requirements.txt")
     File.write!(requirements,[reqs,Files.read(ctx.runtime_requirements)])
-    runtime=venv(ctx,label<>"-runtime")
+    runtime=create_environment!(ctx,label<>"-runtime")
     install(ctx,runtime,requirements,wheels,ctx.output)
     witness=Enum.find(ctx.witnesses,&(&1["name"]=="python"))||Files.fail("missing installed Python witness")
     Files.verify_artifact!(witness["artifact"])
-    Command.run!(runtime,["-I",witness["artifact"]["path"],"--prefix",Path.dirname(Path.dirname(runtime))],ctx.output,ctx.env,ctx.logs)
+    {output, command} = NativeScope.run!(ctx, runtime,["-I",witness["artifact"]["path"],"--prefix",Path.dirname(Path.dirname(runtime))],ctx.output,ctx.env)
+    observations = witness_result!(output)
     Enum.each(artifacts,&Files.verify_inventory!(&1["root"],&1["inventory"]))
-    %{"graph"=>label,"state"=>"executed_passed","witness_sha256"=>witness["artifact"]["sha256"]}
+    %{"graph"=>label,"state"=>"executed_passed","witness_sha256"=>witness["artifact"]["sha256"],
+      "evidence" => Snakepit.Qualification.Packages.evidence(ctx, label, [command], observations)}
+  end
+
+  @doc false
+  def witness_result!(output) do
+    rows = String.split(output, "\n", trim: true) |> Enum.filter(&String.starts_with?(&1, "FOUNDATION_WITNESS="))
+    unless length(rows) == 1, do: Files.fail("installed Python consumer result missing or duplicated")
+    result = hd(rows) |> String.replace_prefix("FOUNDATION_WITNESS=", "") |> Files.json()
+    validate_witness!(result)
+    result
+  end
+
+  @doc false
+  def validate_witness!(result) do
+    Files.keys!(result, ~w(graph results))
+    unless result["graph"] == "python" and is_list(result["results"]) and length(result["results"]) == 3 and
+        Enum.sort(Enum.map(result["results"], & &1["profile"])) == ~w(linked neutral reflection),
+      do: Files.fail("all three installed Python consumer profiles are required")
+    for row <- result["results"] do
+      Files.keys!(row, ~w(profile state process_exit))
+      unless row["state"] == "executed_passed" and row["process_exit"] == 0,
+        do: Files.fail("installed Python original child did not complete")
+    end
+    :ok
   end
 end

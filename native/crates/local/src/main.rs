@@ -23,7 +23,7 @@ fn packet(input: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut len = [0; 4];
     input.read_exact(&mut len)?;
     let n = u32::from_be_bytes(len) as usize;
-    if n == 0 || n > LIMIT + 8 {
+    if n == 0 || n > LIMIT + 12 {
         return Err(invalid());
     }
     let mut body = vec![0; n];
@@ -238,11 +238,14 @@ async fn relay(
             Either::Right((Err(e), _)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             _ => return Err(invalid()),
         };
-        if command.len()<17||&command[..4]!=b"SEND"{return Err(invalid());}
+        if command.len()<21||&command[..4]!=b"SEND"{return Err(invalid());}
         let budget=u32::from_be_bytes(command[4..8].try_into().map_err(|_|invalid())?);
         if budget==0||budget>86400000{return Err(invalid());}
+        let maximum=u32::from_be_bytes(command[8..12].try_into().map_err(|_|invalid())?) as usize;
+        if !(5..=FRAME_LIMIT).contains(&maximum){return Err(invalid());}
         let end=tokio::time::Instant::now()+std::time::Duration::from_millis(budget.into());
-        let command=&command[8..];physical(command)?;
+        let command=&command[12..];physical(command)?;
+        if command.len()>maximum+4{return Err(invalid());}
         tokio::time::timeout_at(end, peer.write_all(command))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
@@ -252,7 +255,9 @@ async fn relay(
         let mut prefix = [0; 4];
         tokio::time::timeout_at(end,peer.read_exact(&mut prefix)).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;
         let n = u32::from_be_bytes(prefix) as usize;
-        if !(5..=FRAME_LIMIT).contains(&n) {
+        // The controller selects this numeric phase bound before SEND. A
+        // prefix above the original bound closes without allocating its body.
+        if !(5..=maximum).contains(&n) {
             return Err(invalid());
         }
         let mut result = vec![0; n + 4];

@@ -1,18 +1,18 @@
 defmodule Snakepit.Qualification.Foundation do
   @moduledoc "Finite source-owned semantic coordinator. Absence never supplies a positive witness."
-  alias Snakepit.Qualification.Packages.{Files, Command}
+  alias Snakepit.Qualification.Packages.{Files, NativeScope}
   @root Path.expand("../../../../..", __DIR__)
   @project Path.join(@root, "integration/contracts")
   @targets ~w(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc)
   @cases [
-    {"Q-10", "admission", ~w(Q10.admission.neutral Q10.admission.endpoint Q10.admission.authority Q10.admission.provider Q10.property.P1 Q10.property.P2 Q10.property.stale_context), ~w(mix)},
+    {"Q-10", "admission", ~w(Q10.admission.neutral Q10.admission.endpoint Q10.admission.authority Q10.admission.provider Q10.property.P1 Q10.property.P2 Q10.property.stale_context), ~w(mix python)},
     {"Q-11", "identity", ~w(Q11.identity.fence Q11.identity.sequence Q11.identity.commitment), ~w(mix python cargo rustc openssl)},
-    {"Q-12", "settlement", ~w(Q12.settlement.effect_loss Q12.settlement.late_metadata Q12.settlement.invalid_terminal), ~w(mix)},
+    {"Q-12", "settlement", ~w(Q12.settlement.effect_loss Q12.settlement.late_metadata Q12.settlement.invalid_terminal), ~w(mix python)},
     {"Q-13", "deadline", ~w(Q13.deadline.original Q13.deadline.caller Q13.deadline.transport), ~w(mix python cargo rustc openssl)},
     {"Q-14", "cleanup", ~w(Q14.cleanup.truth Q14.cleanup.primary Q14.cleanup.no_release), ~w(mix python cargo rustc openssl)},
-    {"Q-15", "pool", ~w(Q15.debt.original Q15.debt.third_domain Q15.debt.independent Q15.debt.reclamation_authority Q15.debt.exact_release Q15.debt.blocked_verifier Q15.effects.preparation Q15.effects.diagnostic Q15.effects.close Q15.effects.startup Q15.effects.reconnect Q15.effects.runtime_reconciliation Q15.effects.lifecycle_startup Q15.effects.lifecycle_shutdown Q15.effects.lifecycle_authority Q15.effects.pool_subscription Q15.effects.pool_subscription_retirement Q15.effects.pool_invalid_peer Q15.effects.startup_validation Q15.effects.runtime_topology_restart Q15.effects.runtime_root_restart Q15.effects.runtime_cross_lane Q15.effects.lifecycle_root_authority), ~w(mix)},
+    {"Q-15", "pool", ~w(Q15.debt.original Q15.debt.third_domain Q15.debt.independent Q15.debt.reclamation_authority Q15.debt.exact_release Q15.debt.blocked_verifier Q15.effects.preparation Q15.effects.diagnostic Q15.effects.close Q15.effects.startup Q15.effects.reconnect Q15.effects.runtime_reconciliation Q15.effects.lifecycle_startup Q15.effects.lifecycle_shutdown Q15.effects.lifecycle_authority Q15.effects.pool_subscription Q15.effects.pool_subscription_retirement Q15.effects.pool_invalid_peer Q15.effects.startup_validation Q15.effects.runtime_topology_restart Q15.effects.runtime_root_restart Q15.effects.runtime_cross_lane Q15.effects.lifecycle_root_authority Q15.effects.endpoint_generation_retirement Q15.effects.endpoint_generation_disposal Q15.effects.runtime_connection_generation), ~w(mix python)},
     {"Q-16", "codec", ~w(Q16.codec.corpus Q16.codec.aggregate Q16.codec.coalesced), ~w(mix python cargo rustc openssl)},
-    {"Q-17", "tls", ~w(Q17.transport.mtls Q17.transport.identity Q17.transport.deadline Q17.transport.local), ~w(mix python cargo rustc openssl)},
+    {"Q-17", "tls", ~w(Q17.transport.mtls Q17.transport.identity Q17.transport.deadline Q17.transport.local Q17.rust.mtls_buffered Q17.rust.identity_alpn_chain Q17.rust.candidate_capacity Q17.rust.partial_write_deadline Q17.rust.preexpired Q17.rust.stale_sibling Q17.rust.role_before_acquisition Q17.otp.prebind Q17.otp.alpn_version_certificate Q17.otp.handshake_deadline Q17.local.cancellation_cuts Q17.local.independent_sibling Q17.local.frame_bounds Q17.otp.frame_admission), ~w(mix python cargo rustc openssl)},
     {"Q-18", "recovery", ~w(Q18.recovery.fixed Q18.recovery.no_adoption Q18.recovery.process), ~w(mix python cargo rustc openssl)},
     {"Q-19", "renewal", ~w(Q19.renewal.original Q19.renewal.serial Q19.renewal.separate_native Q19.native.python Q19.native.rust), ~w(mix python cargo rustc openssl)},
     {"Q-20", "external", ~w(Q20.external.python Q20.external.rust Q20.external.no_kill Q20.external.one_shot), ~w(mix python cargo rustc openssl)}
@@ -123,7 +123,7 @@ defmodule Snakepit.Qualification.Foundation do
       end
       sources = if case_["case_id"] == "Q-10", do: [case_["source"], "test/direct_test.exs"], else: [case_["source"]]
       args = ["test"] ++ sources ++ ["--seed", Integer.to_string(host["seed"]), "--max-failures", "1"]
-      {_, command} = Command.run!(host["tools"]["mix"], args, @project, env, logs)
+      {_, command} = native_command!(host, host["tools"]["mix"], args, @project, env, logs)
       assertions = Files.read_json(assertion_path)
       validate_assertions!(assertions, case_["witnesses"])
       unless assertions["seed"] == host["seed"], do: Files.fail("actual generated-history seed differs")
@@ -160,13 +160,13 @@ defmodule Snakepit.Qualification.Foundation do
       do: Files.fail("qualification requires Elixir1.20.5 and OTP29.1.2")
     otp_file = Path.join([List.to_string(:code.root_dir()), "releases", "29", "OTP_VERSION"])
     unless String.trim(Files.read(otp_file)) == "29.1.2", do: Files.fail("OTP patch identity differs")
-    machine = Snakepit.Qualification.NativeTarget.observation!(cwd, logs, env)
+    machine = Snakepit.Qualification.NativeTarget.observation!(cwd, logs, env, host["tools"]["python"])
     unless Snakepit.Qualification.NativeTarget.classify!(machine) == host["target"],
       do: Files.fail("actual native process/kernel target differs or is emulated")
     Files.write_json(Path.join(cwd, "native-machine.json"), machine)
     Enum.map(tools, fn name ->
       args = if name == "openssl", do: ["version"], else: ["--version"]
-      {value, command} = Command.run!(host["tools"][name], args, cwd, env, logs, 30_000)
+      {value, command} = native_command!(host, host["tools"][name], args, cwd, env, logs, 30_000)
       actual = String.trim(value)
       valid = case name do
         "python" -> Regex.match?(~r/\APython 3\.(?:1[3-9]|[2-9][0-9])\./, actual)
@@ -183,16 +183,16 @@ defmodule Snakepit.Qualification.Foundation do
   defp language_checks(id, host, root, logs, env) do
     python = if id in ~w(Q-11 Q-13 Q-14 Q-16 Q-18) do
       report = Path.join(root, "python-sdk.json")
-      {_, receipt} = Command.run!(host["tools"]["python"],
+      {_, receipt} = native_command!(host, host["tools"]["python"],
         ["-B", "tools/qualify_python_sdk.py", "--output", report, "--target", host["target"], "--openssl", host["tools"]["openssl"]], @root, env, logs)
       data = Files.read_json(report)
       unless data["state"] == "executed_passed" and data["skipped"] == 0 and
         data["tests"] == data["expected_tests"] and data["tests"] > 0,
         do: Files.fail("Python SDK required assertions missing")
-      [Map.put(receipt, "assertions", Files.artifact(report))]
+      [%{"kind" => "python-sdk", "command" => receipt, "assertions" => Files.artifact(report)}]
     else [] end
     rust = if id in ~w(Q-11 Q-13 Q-14 Q-16 Q-18) do
-      {_, receipt} = Command.run!(host["tools"]["cargo"],
+      {_, receipt} = native_command!(host, host["tools"]["cargo"],
         ["test", "--manifest-path", "native/Cargo.toml", "--locked", "--offline", "--workspace", "--all-targets"], @root, env, logs)
       [receipt]
     else [] end
@@ -202,4 +202,9 @@ defmodule Snakepit.Qualification.Foundation do
     else [] end
     python ++ rust ++ codec
   end
+  defp native_command!(host, program, args, cwd, env, logs, timeout_ms \\ 1_800_000) do
+    helper = Path.join(@project, "qualification/packages/fixtures/native_scope.py")
+    NativeScope.run!(program, args, cwd, env, logs, host["tools"]["python"], helper, timeout_ms)
+  end
+
 end

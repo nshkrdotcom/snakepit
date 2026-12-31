@@ -2,10 +2,15 @@ defmodule Snakepit.Binding.Guest.Session do
   @moduledoc false
   use GenServer
   alias Snakepit.{Carrier, Inbox}
+  alias Snakepit.Worker.Endpoint.Connections
   alias Snakepit.Core.{Error, Frame, GuestMessage, GuestSession, Operation, Outcome, Request}
   defp now, do: System.monotonic_time(:millisecond)
   defp id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-  def ready(pid, end_at), do: GenServer.call(pid, :ready, max(1, end_at - now()))
+  def ready(pid, end_at) do
+    remaining = end_at - now()
+    if remaining > 0, do: GenServer.call(pid, :ready, remaining),
+      else: {:error, Error.new(:startup_expired)}
+  end
   def execute(pid, request) do
     end_at = now() + request.budget_ms
     case Inbox.call(pid, __MODULE__, {request, end_at}, end_at) do
@@ -22,36 +27,77 @@ defmodule Snakepit.Binding.Guest.Session do
   catch :exit, _ -> {:error, Error.new(:cleanup_unconfirmed)} end
 
   @impl true
-  def init({options, owner, end_at}) do
+  def init({options, owner, end_at, generation}) do
     profile = Map.merge(options.profile, %{ttl: nil, channel: options.channel})
     authority = Map.fetch!(options, :authority_id)
     epoch = Map.fetch!(options, :authority_epoch)
     hello = GuestSession.hello(profile, authority, id(), epoch)
-    context = %{owner: make_ref(), deadline: end_at, limits: hello["limits"],
-      client_id: hello["client_id"], launch_secret: nil, transport_config: options.transport_config}
-    with {:ok, module, carrier, _} <- Carrier.open(options.channel, context),
-         {:ok, carrier, _} <- bind_or_retire(module, carrier) do
-      timer = Process.send_after(self(), :startup_expired, max(0, end_at - now()))
-      {:ok, %{owner: owner, owner_monitor: Process.monitor(owner), ref: make_ref(), profile: profile,
-        module: module, carrier: carrier, inbox: Inbox.install(__MODULE__, 1), phase: :starting,
-        hello: hello, hello_origin: nil, startup_end: end_at, startup_timer: timer, ready_waiter: nil,
-        sequence: 0, fence: nil, grant: nil, selected: nil, packet: nil, pending: nil,
-        recent: nil, last_attempt: nil, input: "", close_waiter: nil, cleanup_end: nil,
-        operations: Map.get(options, :operations, %{})}}
-    else _ -> {:stop, Error.new(:carrier_preparation_failed)} end
+    # No acquiring effect runs before the stable generation owner registers
+    # this concrete Session and sends its one activation message.
+    {:ok, %{owner: owner, owner_monitor: Process.monitor(owner),
+      generation: generation, generation_monitor: Process.monitor(generation.owner),
+      options: options, engaged: false, cleanup_complete: false,
+      ref: make_ref(), profile: profile, module: nil, carrier: nil,
+      inbox: Inbox.install(__MODULE__, 1), phase: :reserved,
+      hello: hello, hello_origin: nil, startup_end: end_at,
+      startup_timer: Process.send_after(self(), :startup_expired, max(0, end_at - now())),
+      ready_waiter: nil, sequence: 0, fence: nil, grant: nil, selected: nil,
+      packet: nil, pending: nil, recent: nil, last_attempt: nil, input: "",
+      close_waiter: nil, cleanup_end: nil, operations: Map.get(options, :operations, %{})}}
+  rescue
+    _ -> {:stop, :invalid_guest_binding}
+  catch
+    _, _ -> {:stop, :invalid_guest_binding}
   end
 
-  defp bind_or_retire(module, carrier) do
-    case module.bind(carrier, %{custody_ref: nil, attached: true}) do
-      {:ok, _, _} = result -> result
-      error ->
-        Carrier.retire(module, carrier)
-        error
+  defp preparation_open?(state), do: now() < state.startup_end and
+    Process.alive?(state.owner) and Process.alive?(state.generation.owner) and Process.alive?(state.generation.creator)
+
+  defp acquire(state) do
+    context = %{owner: make_ref(), deadline: state.startup_end, limits: state.hello["limits"],
+      client_id: state.hello["client_id"], launch_secret: nil,
+      transport_config: state.options.transport_config}
+    if preparation_open?(state) do
+      case Carrier.open(state.options.channel, context) do
+        {:ok, module, carrier, _} ->
+          # Install the original carrier in the current state before bind or
+          # any subsequent fallible operation. Owner loss between open/bind is
+          # retirement of this resource, never a fresh acquisition.
+          bind(%{state | module: module, carrier: carrier})
+        _ -> stop(%{state | phase: :not_acquired}, :carrier_preparation_failed)
+      end
+    else
+      stop(%{state | phase: :not_acquired}, :startup_expired)
+    end
+  rescue
+    # :opening was committed before entering the callback. A throw cannot
+    # relabel an unobserved acquisition as never acquired or log its options.
+    _ -> stop(state, :carrier_preparation_failed)
+  catch
+    _, _ -> stop(state, :carrier_preparation_failed)
+  end
+
+  defp bind(state) do
+    try do
+    if preparation_open?(state) do
+      case state.module.bind(state.carrier, %{custody_ref: nil, attached: true}) do
+        {:ok, carrier, _} ->
+          state = %{state | carrier: carrier, phase: :starting, options: nil}
+          if preparation_open?(state), do: {:noreply, state}, else: stop(state, :startup_expired)
+        _ -> stop(state, :carrier_preparation_failed)
+      end
+    else
+      stop(state, :startup_expired)
+    end
+    rescue
+      _ -> stop(state, :carrier_preparation_failed)
+    catch
+      _, _ -> stop(state, :carrier_preparation_failed)
     end
   end
   @impl true
   def handle_call(:ready, _from, %{phase: :ready} = state), do: {:reply, {:ok, hello(state)}, state}
-  def handle_call(:ready, from, %{phase: :starting, ready_waiter: nil} = state),
+  def handle_call(:ready, from, %{phase: phase, ready_waiter: nil} = state) when phase in [:reserved, :opening, :starting],
     do: {:noreply, %{state | ready_waiter: from}}
   def handle_call(:ready, _, state), do: {:reply, {:error, Error.new(:unavailable)}, state}
   def handle_call(:abandon, _, %{pending: pending} = state) when not is_nil(pending) do
@@ -70,9 +116,13 @@ defmodule Snakepit.Binding.Guest.Session do
   def handle_call(_, _, state), do: {:reply, {:error, Error.new(:unsupported)}, state}
 
   @impl true
+  def handle_info({:acquire, token}, %{phase: :reserved, generation: %{token: token}} = state),
+    do: {:noreply, %{state | phase: :opening}, {:continue, :acquire}}
+  def handle_info({:generation_lost, token}, %{generation: %{token: token}} = state), do: stop(state, :session_lost)
+  def handle_info({:DOWN, monitor, :process, _, _}, %{generation_monitor: monitor} = state), do: stop(state, :session_lost)
   def handle_info({:inbox, 0, wake}, state), do: Inbox.accept(state.inbox, 0, wake, state, &submit/3)
   def handle_info(:retired_end, state), do: {:stop, :normal, state}
-  def handle_info(:startup_expired, %{phase: :starting} = state), do: stop(state, :startup_expired)
+  def handle_info(:startup_expired, %{phase: phase} = state) when phase in [:reserved, :opening, :starting], do: stop(state, :startup_expired)
   def handle_info(:startup_expired, state), do: {:noreply, state}
   def handle_info(:grant_expired, state), do: stop(state, :grant_expired)
   def handle_info({:attempt_expired, call}, %{packet: %{"call_id" => call}, pending: pending} = state)
@@ -87,17 +137,26 @@ defmodule Snakepit.Binding.Guest.Session do
   def handle_info({:close_expired, _}, state), do: {:noreply, state}
   def handle_info({:DOWN, monitor, :process, _, _}, %{owner_monitor: monitor} = state),
     do: {:stop, :normal, lost(state)}
+  def handle_info(_, %{module: nil} = state), do: {:noreply, state}
   def handle_info(message, state) do
     case state.module.handle_info(state.carrier, message) do
       {:frame, "connected", carrier} when state.phase == :starting ->
         packet = GuestMessage.request("hello", id(), state.hello, 0)
-        send_packet(%{state | carrier: carrier, hello_origin: state.hello_origin || now()}, packet, state.startup_end)
+        if preparation_open?(state) do
+          send_packet(%{state | carrier: carrier, engaged: true,
+            hello_origin: state.hello_origin || now()}, packet, state.startup_end)
+        else
+          stop(%{state | carrier: carrier}, :startup_expired)
+        end
       {:frame, bytes, carrier} -> receive_frame(%{state | carrier: carrier}, bytes)
       {:lost, carrier} -> stop(%{state | carrier: carrier}, :session_lost)
       {:noop, carrier} -> {:noreply, %{state | carrier: carrier}}
       :unmatched -> {:noreply, state}
     end
   end
+
+  @impl true
+  def handle_continue(:acquire, state), do: acquire(state)
 
   defp hello(state) do
     catalog = state.profile[:catalog]
@@ -132,8 +191,9 @@ defmodule Snakepit.Binding.Guest.Session do
   defp resource_operation(op), do: op
 
   defp send_packet(state, packet, deadline) do
-    encoded = Frame.encode(packet, limits: if(state.selected, do: state.selected["limits"]))
-    case state.module.send_frame(Carrier.deadline(state.carrier, deadline), encoded) do
+    limits = Frame.session_limits(if(state.selected, do: state.selected["limits"]))
+    encoded = Frame.encode(packet, limits: limits)
+    case state.module.send_frame(Carrier.deadline(state.carrier, deadline, Frame.body_limit(limits)), encoded) do
       {:accepted, carrier} ->
         if packet["method"] == "invoke" do
           send(state.owner, {:snakepit_binding_delivery, state.ref,
@@ -146,7 +206,8 @@ defmodule Snakepit.Binding.Guest.Session do
   rescue _ -> stop(state, :encoding_failed) end
 
   defp receive_frame(%{packet: packet} = state, bytes) when not is_nil(packet) do
-    case Frame.feed(state.input, bytes, request: packet, limits: if(state.selected, do: state.selected["limits"])) do
+    case Frame.feed(state.input, bytes, request: packet,
+        limits: Frame.session_limits(if(state.selected, do: state.selected["limits"]))) do
       {:ok, [], input} -> {:noreply, %{state | input: input}}
       {:ok, [reply], ""} -> terminal(%{state | input: ""}, reply)
       _ -> stop(state, :invalid_guest_frame)
@@ -154,7 +215,8 @@ defmodule Snakepit.Binding.Guest.Session do
   end
   defp receive_frame(state, _), do: stop(state, :unsolicited_guest_frame)
   defp terminal(%{phase: :starting} = state, reply) do
-    with {:ok, _} <- GuestMessage.reply(reply, state.packet),
+    with true <- now() < state.startup_end and Process.alive?(state.owner),
+         {:ok, _} <- GuestMessage.reply(reply, state.packet),
          {:ok, grant} <- GuestSession.admit(reply, state.packet, state.hello_origin, now(), nil) do
       Process.cancel_timer(state.startup_timer)
       Process.send_after(self(), :grant_expired, max(0, min(grant.until, grant.hard) - now()))
@@ -169,7 +231,7 @@ defmodule Snakepit.Binding.Guest.Session do
       answer = if cleanup == %{"state" => "complete"}, do: :ok,
         else: {:error, Error.new(:cleanup_unconfirmed, "Guest cleanup remains unresolved", cleanup)}
       if state.close_waiter, do: GenServer.reply(state.close_waiter, answer)
-      {:stop, :normal, %{state | close_waiter: nil}}
+      {:stop, :normal, %{state | close_waiter: nil, cleanup_complete: answer == :ok}}
     else _ -> stop(state, :invalid_close) end
   end
   defp terminal(state, reply) do
@@ -232,5 +294,17 @@ defmodule Snakepit.Binding.Guest.Session do
     state
   end
   @impl true
-  def terminate(_, state), do: Carrier.retire(state.module, state.carrier)
+  def format_status(status), do: status |> Map.put(:state, :redacted_guest_session)
+    |> Map.put(:message, :redacted_guest_message) |> Map.put(:reason, :redacted_guest_failure)
+
+  @impl true
+  def terminate(_, state) do
+    physical = cond do
+      state.module != nil -> Carrier.retire(state.module, state.carrier)
+      state.phase in [:reserved, :not_acquired] -> :ok
+      true -> :unresolved
+    end
+    Connections.retired(state.generation, physical, not state.engaged or state.cleanup_complete)
+    :ok
+  end
 end

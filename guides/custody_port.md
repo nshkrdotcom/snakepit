@@ -114,3 +114,11 @@ bounded queues and `nosuspend`: `:busy` means this frame was not accepted and
 can be retried under the same original deadline. The reducer retains one unsent
 frame and one retry timer. `:accepted` is never replayed; subsequent loss remains
 ambiguous. The helper's output writer is separate from reactor progress.
+
+Before Hello completes, the application body is additionally limited to 32,768
+bytes. After admission, the exact selected body limit applies to each exchange.
+The private native SEND command carries the remaining original deadline and
+that numeric body bound before the opaque complete frame. Both controller and
+native helper reject excess lengths before an application body is allocated;
+there is no older SEND-layout fallback. Protected STOP keeps separate queue
+room and its acceptance never replaces original process exit and disposal.

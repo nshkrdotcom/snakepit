@@ -50,7 +50,7 @@ defmodule Snakepit.Carrier.LocalSocket do
         :ok ->
           send(owner, {:reserved, ref, listener})
           {:ok, %{owner: owner, ref: ref, monitor: monitor, gate: gate, bound: false,
-            deadline: context.deadline}, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+            deadline: context.deadline, body_limit: 32_768}, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
         _ ->
           safe_close(listener)
           send(owner, :close)
@@ -72,10 +72,12 @@ defmodule Snakepit.Carrier.LocalSocket do
   @impl Snakepit.Carrier
   def send_frame(%{owner: owner, ref: ref, bound: true} = state, frame)
       when is_pid(owner) and is_binary(frame) and byte_size(frame) in 1..@packet_limit do
+    limit = Map.get(state, :body_limit, 32_768)
     cond do
+      not is_integer(limit) or limit not in 5..@frame_limit or byte_size(frame) > limit + 4 -> {:lost, state}
       not Process.alive?(owner) or now_ms() >= state.deadline -> {:lost, state}
       :atomics.compare_exchange(state.gate, 1, 0, 1) != :ok -> {:busy, state}
-      true -> send(owner, {:send, ref, frame, state.deadline}); {:accepted, state}
+      true -> send(owner, {:send, ref, frame, state.deadline, limit}); {:accepted, state}
     end
   end
   def send_frame(state, _), do: {:lost, state}
@@ -229,10 +231,10 @@ defmodule Snakepit.Carrier.LocalSocket do
     case :socket.recv(peer, 0, :nowait) do
       {:select, {:select_info, _, select_ref} = select_info} ->
         receive do
-          {:send, ^ref, frame, deadline} ->
+          {:send, ^ref, frame, deadline, limit} ->
             case :socket.cancel(peer, select_info) do
               :ok ->
-                handle_request(peer, frame, guest, ref, mon, gate, deadline)
+                handle_request(peer, frame, guest, ref, mon, gate, deadline, limit)
 
               {:error, _} ->
                 # Socket became readable (EOF or unsolicited byte) before cancel.
@@ -258,11 +260,11 @@ defmodule Snakepit.Carrier.LocalSocket do
     end
   end
 
-  defp handle_request(peer, frame, guest, ref, mon, gate, deadline) do
+  defp handle_request(peer, frame, guest, ref, mon, gate, deadline, limit) do
     with :ok <- validate_physical_frame(frame),
          :ok <- send_all(peer, frame, mon, deadline),
          {:ok, <<size::32>>, buf1} <- recv_exact(peer, <<>>, 4, mon, deadline),
-         true <- size in 5..@frame_limit,
+         true <- size in 5..limit,
          {:ok, body, rest} <- recv_exact(peer, buf1, size, mon, deadline) do
       :atomics.put(gate, 1, 0)
       send(guest, {:carrier_socket_frame, ref, <<size::32, body::binary>>})

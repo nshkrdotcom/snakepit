@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.Services do
   @moduledoc "Actual fresh external SDK processes, consuming only verified extracted packages."
-  alias Snakepit.Qualification.Packages.{Files, Command}
+  alias Snakepit.Qualification.Packages.{Files, NativeScope}
   alias Snakepit.Core.{Admission, Error, GuestMessage, Principal}
   alias Snakepit.Worker.Endpoint
   alias Snakepit.Qualification.ServiceOwner
@@ -79,11 +79,11 @@ defmodule Snakepit.Qualification.Services do
     File.write!(requirements, [Enum.map(packages, &(&1["name"] <> "==2.0.0 --hash=sha256:" <> &1["wheel"]["sha256"] <> "\n")),
       Files.read(ctx.artifacts["runtime_requirements"]["path"])])
     runtime = Path.join(ctx.root, "python-runtime")
-    Command.run!(ctx.host["tools"]["python"], ["-m", "venv", "--copies", runtime], ctx.root, ctx.env, ctx.logs)
+    native_command!(ctx, ctx.host["tools"]["python"], ["-m", "venv", "--copies", runtime], ctx.root, ctx.env)
     interpreter = python_path(runtime)
-    Command.run!(interpreter, ["-m", "pip", "install", "--no-index", "--find-links", wheels,
-      "--require-hashes", "-r", requirements], ctx.root, ctx.env, ctx.logs)
-    Command.run!(interpreter, ["-I", "-c", "import pathlib,sys,snakepit_guest; assert sys.version_info >= (3,13); assert pathlib.Path(snakepit_guest.__file__).is_relative_to(pathlib.Path(sys.prefix)); print(sys.version)"] , ctx.root, ctx.env, ctx.logs)
+    native_command!(ctx, interpreter, ["-m", "pip", "install", "--no-index", "--find-links", wheels,
+      "--require-hashes", "-r", requirements], ctx.root, ctx.env)
+    native_command!(ctx, interpreter, ["-I", "-c", "import pathlib,sys,snakepit_guest; assert sys.version_info >= (3,13); assert pathlib.Path(snakepit_guest.__file__).is_relative_to(pathlib.Path(sys.prefix)); print(sys.version)"] , ctx.root, ctx.env)
     File.cp!(Path.join(@fixtures, "python_service.py"), Path.join(ctx.root, "python_service.py"))
     File.cp!(Path.join(@fixtures, "native_renewal.py"), Path.join(ctx.root, "native_renewal.py"))
     interpreter
@@ -137,14 +137,18 @@ defmodule Snakepit.Qualification.Services do
   end
 
   defp cargo_command!(ctx, cargo, args, cwd, env) do
-    helper = Path.expand("../../../qualification/packages/fixtures/capture_command.py", __DIR__)
-    Command.machine!(cargo, args, cwd, env, ctx.logs, ctx.host["tools"]["python"], helper, 600_000)
+    native_command!(ctx, cargo, args, cwd, env, 600_000)
+  end
+
+  defp native_command!(ctx, program, args, cwd, env, timeout_ms \\ 1_800_000) do
+    helper = Path.expand("../../../qualification/packages/fixtures/native_scope.py", __DIR__)
+    NativeScope.run!(program, args, cwd, env, ctx.logs, ctx.host["tools"]["python"], helper, timeout_ms)
   end
 
   def credentials(ctx, root) do
     File.mkdir!(root); File.chmod!(root, 0o700)
     openssl = ctx.host["tools"]["openssl"]
-    run = fn args -> Command.run!(openssl, args, root, ctx.env, ctx.logs, 60_000) end
+    run = fn args -> native_command!(ctx, openssl, args, root, ctx.env, 60_000) end
     run.(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=foundation-private-test-ca", "-keyout", "ca.key", "-out", "ca.pem"])
     for {name, identity} <- [{"service", "foundation.service.invalid"}, {"controller", "foundation.controller.invalid"}, {"other", "other.controller.invalid"}] do
       File.write!(Path.join(root, name <> ".ext"), "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:" <> identity <> "\n")
@@ -156,6 +160,118 @@ defmodule Snakepit.Qualification.Services do
     run.(["x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der"])
     for p <- Path.wildcard(Path.join(root, "*.key*")), do: File.chmod!(p, 0o600)
     root
+  end
+
+  @native_tls ~w(mutual_authentication_and_buffered_plaintext identity_alpn_and_untrusted_chain_refuse candidate_limit_and_original_readiness partial_frame_and_nonreading_write_preserve_end preexpired_operations_do_not_write_a_prefix stale_socket_and_close_do_not_wait_for_peer wrong_role_is_refused_before_acquisition)
+  @native_local ~w(actual_local_carrier_histories native_local_cancellation_cuts native_local_independent_sibling native_local_frame_bounds)
+
+  @doc "Build and sign the finite native transport fixtures once for the actual selected target."
+  def prepare_native_transports!(ctx) do
+    prepared = Map.new([:tls, :local], fn kind -> {kind, prepare_native_transport!(ctx, kind)} end)
+    Map.put(ctx, :native_transports, prepared)
+  end
+
+  defp prepare_native_transport!(ctx, kind) do
+    root = Path.join(ctx.root, "native-" <> Atom.to_string(kind))
+    Files.fresh!(root)
+    owner = %{ctx | root: root, logs: Path.join(root, "commands")}
+    repository = Path.expand("../../../../..", __DIR__)
+    target = Path.join(root, "target")
+    pki = if kind == :tls, do: credentials(owner, Path.join(root, "private"))
+    special = [{"CARGO_HOME", Path.join(ctx.root, "cargo-home")}, {"RUSTC", ctx.host["tools"]["rustc"]},
+      {"RUSTFLAGS", if(kind == :tls, do: "--cfg snakepit_tls_qualification")},
+      {"SNAKEPIT_TLS_QUALIFICATION_INPUT", pki}, {"SNAKEPIT_LOCAL_DESCRIPTOR_ISOLATED", nil}]
+    keys = Enum.map(special, &elem(&1, 0))
+    env = special ++ Enum.reject(ctx.env, &(elem(&1, 0) in keys))
+    native = Snakepit.Qualification.NativeTarget.observation!(root, owner.logs, env, ctx.host["tools"]["python"])
+    true = Snakepit.Qualification.NativeTarget.classify!(native) == ctx.target
+    selected = if kind == :tls,
+      do: ["-p", "snakepit-guest", "--features", "tls", "--lib"],
+      else: ["-p", "snakepit-local", "--test", "carrier"]
+    arguments = ["test", "--manifest-path", "native/Cargo.toml", "--offline", "--locked",
+      "--target", ctx.target, "--target-dir", target] ++ selected ++
+      ["--no-run", "--message-format", "json", "--color", "never"]
+    {raw, build} = cargo_command!(owner, ctx.host["tools"]["cargo"], arguments, repository, env)
+    artifacts = raw |> String.split("\n", trim: true) |> Enum.map(&Files.json/1)
+      |> Enum.filter(&(&1["reason"] == "compiler-artifact" and is_binary(&1["executable"])))
+    test_name = if kind == :tls, do: "snakepit_guest", else: "carrier"
+    [test] = Enum.filter(artifacts, &(&1["target"]["name"] == test_name and &1["profile"]["test"] == true))
+    executable = test["executable"]
+    helper = if kind == :local do
+      [binary] = Enum.filter(artifacts, &(&1["target"]["name"] == "snakepit-local" and &1["profile"]["test"] == false))
+      binary["executable"]
+    end
+    paths = Enum.reject([helper, executable], &is_nil/1)
+    for path <- paths, do: true = Files.within!(target, Path.relative_to(path, target)) == Path.expand(path)
+    signatures = if kind == :tls,
+      do: Snakepit.Qualification.Signing.native_tls!(owner, executable),
+      else: Snakepit.Qualification.Signing.native_local!(owner, helper, executable)
+    binaries = Enum.map(paths, &Files.artifact/1)
+    {listed, listing} = cargo_command!(owner, executable, ["--list"], root, env)
+    names = listed |> String.split("\n", trim: true) |> Enum.filter(&String.ends_with?(&1, ": test"))
+      |> Enum.map(&String.trim_trailing(&1, ": test"))
+    required = if kind == :tls, do: Enum.map(@native_tls, &("tls::native_histories::native_tls_" <> &1)), else: @native_local
+    unless Enum.all?(required, fn name -> Enum.count(names, &(&1 == name)) == 1 end) and
+        (kind == :tls or Enum.sort(names) == Enum.sort(required)),
+      do: Files.fail("native transport history inventory differs")
+    source = Path.join(repository, if(kind == :tls,
+      do: "native/crates/guest/src/tls_histories.rs", else: "native/crates/local/tests/carrier.rs"))
+    prepared = %{root: root, env: env, pki: pki, executable: executable, binaries: binaries,
+      build: build, listing: listing, signatures: signatures, native: native,
+      source: Files.artifact(source), producer: Files.artifact(__ENV__.file)}
+    Files.write_json(Path.join(root, "prepared.json"), %{"schema" => "snakepit.native-transport-preparation/1",
+      "kind" => Atom.to_string(kind), "target" => ctx.target, "native_machine" => native,
+      "executables" => binaries, "source" => prepared.source, "producer" => prepared.producer,
+      "build" => build, "listing" => listing, "signatures" => signatures, "required_histories" => required})
+    prepared
+  end
+
+  @doc false
+  def native_tls!(ctx, history) when history in @native_tls,
+    do: native_history!(ctx, :tls, "tls::native_histories::native_tls_" <> history)
+  @doc false
+  def native_local!(ctx, history) when history in @native_local,
+    do: native_history!(ctx, :local, history)
+
+  defp native_history!(ctx, kind, history) do
+    prepared = Map.fetch!(ctx.native_transports, kind)
+    Enum.each(prepared.binaries, &Files.verify_artifact!/1)
+    Files.verify_artifact!(prepared.source)
+    Files.verify_artifact!(prepared.producer)
+    root = Path.join(prepared.root, "history-" <> List.last(String.split(history, "::")))
+    Files.fresh!(root)
+    owner = %{ctx | root: root, logs: Path.join(root, "commands")}
+    {stdout, execution} = cargo_command!(owner, prepared.executable,
+      [history, "--exact", "--nocapture"], root, prepared.env)
+    unless String.contains?(stdout, "test " <> history <> " ... ok") and
+        Regex.match?(~r/test result: ok\. 1 passed; 0 failed; 0 ignored;/, stdout),
+      do: Files.fail("actual native transport history did not execute its required assertion")
+    Enum.each(prepared.binaries, &Files.verify_artifact!/1)
+    receipt = %{"schema" => "snakepit.native-transport-history/1", "kind" => Atom.to_string(kind),
+      "history" => history, "target" => ctx.target, "executables" => prepared.binaries,
+      "preparation" => Files.artifact(Path.join(prepared.root, "prepared.json")),
+      "execution" => execution, "state" => "executed_passed", "original_workers_joined" => true}
+    Files.write_json(Path.join(root, "result.json"), receipt)
+    receipt
+  end
+
+  @doc false
+  def cleanup_native_transports!(ctx) do
+    # No missing/failed history discards private inputs or outstanding ownership.
+    # A successful native suite has joined every original helper and thread.
+    commands = Snakepit.Qualification.Packages.CommandLane.snapshot()
+    clear = commands.outstanding == 0 and commands.fenced == false
+    if clear do
+      for {kind, prepared} <- ctx.native_transports, is_binary(prepared.pki) do
+        required = if kind == :tls,
+          do: Enum.map(@native_tls, &("native_tls_" <> &1)), else: @native_local
+        if Enum.all?(required, fn name ->
+          path = Path.join([prepared.root, "history-" <> name, "result.json"])
+          File.regular?(path) and Files.read_json(path)["state"] == "executed_passed"
+        end), do: File.rm_rf!(prepared.pki)
+      end
+    end
+    :ok
   end
 
   def descriptor do
@@ -178,7 +294,8 @@ defmodule Snakepit.Qualification.Services do
       :rust -> {if(Keyword.get(opts, :default, false), do: ctx.rust, else: ctx.rust_observed), [path]}
     end
     Files.verify_artifact!(Map.fetch!(ctx.executables, program))
-    Snakepit.Qualification.Signing.verify_build!(ctx.signatures, ctx.target, ctx.logs)
+    Snakepit.Qualification.Signing.verify_build!(ctx.signatures, ctx.target,
+      ctx.logs, ctx.artifacts["source_identities"]["sub"])
     # Configuration/PKI preparation is complete before admission of the one
     # physical service owner. Its original readiness end includes Port.open and
     # the actual PRDY event; it is never reset after delayed native acquisition.
@@ -248,6 +365,63 @@ defmodule Snakepit.Qualification.Services do
       admission_policy: policy, principal_resolver: fn _ -> {:ok, principal()} end,
       telemetry_sink: Keyword.get(opts, :telemetry_sink))
   end
+  @doc false
+  def refused_endpoint!(service, opts \\ [], application \\ :complete) do
+    # Endpoint.start_link returns a visible unready owner, not a connection
+    # error. Preserve it until the original callback/Session/carrier retire;
+    # merely matching a tuple or killing this PID would lose the witness.
+    {:ok, endpoint} = endpoint(service, opts)
+    {:ok, token, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
+    state = :sys.get_state(endpoint)
+    generation = state.connection_generation
+    observed = make_ref()
+    trace = fn observer, event, _ ->
+      if match?({:noreply, _}, event), do: send(observer, observed)
+      observer
+    end
+    # Binding's waiter and the original admission owner receive separate DOWN
+    # signals. A task's retirement is not causal evidence that this owner has
+    # consumed its signal, so observe that original owner before reading it.
+    :ok = :sys.install(generation.owner, {trace, self()})
+    ending = now() + 8000
+    ownership = try do
+      finish_refusal!(endpoint, token, ending)
+      finish_original_session!(generation, observed, ending)
+    after
+      if Process.alive?(generation.owner), do: :sys.remove(generation.owner, trace)
+    end
+    unless ownership.physical_unresolved == 0 and
+        ((application == :complete and ownership.charged == 0) or
+         (application == :retained and ownership.charged == 1)),
+      do: Files.fail("refused attached Session retirement differs from its original obligation")
+    # A retained application obligation is intentionally not released here. Its
+    # fixture must observe that original external service's actual final exit
+    # through ServiceOwner before another native case can start.
+    :ok = GenServer.stop(endpoint)
+    :ok
+  end
+  defp finish_original_session!(generation, observed, deadline) do
+    ownership = Snakepit.Worker.Endpoint.Connections.snapshot(generation)
+    if ownership.physical_unresolved == 0 do
+      ownership
+    else
+      receive do
+        ^observed -> finish_original_session!(generation, observed, deadline)
+      after max(0, deadline - now()) -> Files.fail("original refused Session disposal remains unresolved") end
+    end
+  end
+  defp finish_refusal!(endpoint, token, deadline) do
+    status = Endpoint.status(endpoint)
+    cond do
+      status.eligibility in [:ready, :warming] -> Files.fail("refused peer became ready")
+      status.pending_effects.connect == 0 and status.pending_effects.disconnect == 0 -> :ok
+      true ->
+        receive do
+          {:snakepit_eligibility, ^token, _} -> finish_refusal!(endpoint, token, deadline)
+        after max(0, deadline - now()) -> Files.fail("original refused Endpoint resources did not retire") end
+    end
+  end
+
   def request(name, value \\ nil, budget \\ 1000) do
     %Snakepit.Core.Request{request_id: id(), attempt_id: id(), trace: %Snakepit.Core.Trace{trace_id: id(), span_id: id()}, budget_ms: budget,
       operation: %Snakepit.Core.Operation{namespace: "app.foundation/1", name: name, payload: value}}

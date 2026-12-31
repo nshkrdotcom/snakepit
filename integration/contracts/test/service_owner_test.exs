@@ -30,6 +30,42 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
     {ServiceOwner.start!(executable, args, directory, [], 3000, 5000), directory}
   end
 
+  test "the selected copied environment runs as the original service process" do
+    alias Snakepit.Qualification.Packages.{CommandLane, NativeScope}
+    python = System.find_executable(if(match?({:win32, _}, :os.type()), do: "python.exe", else: "python3.13")) ||
+      flunk("actual Python3.13 is required for the native service identity witness")
+    root = Path.join(System.tmp_dir!(), "pit-service-image-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
+    File.mkdir!(root)
+    on_exit(fn ->
+      # An unsuccessful fixture keeps the actual original audit and objects.
+      # Neither test failure nor directory removal supplies their retirement.
+      if CommandLane.snapshot().outstanding == 0 and ServiceCapacity.report()["charged"] == 0,
+        do: File.rm_rf!(root)
+    end)
+    venv = Path.join(root, "venv")
+    helper = Path.expand("../qualification/packages/fixtures/native_scope.py", __DIR__)
+    {_, preparation} = NativeScope.run!(python, ["-m", "venv", "--without-pip", "--copies", venv],
+      root, [], Path.join(root, "commands"), python, helper, 30_000)
+    assert NativeScope.succeeded?(preparation)
+    interpreter = Path.join(venv, if(match?({:win32, _}, :os.type()), do: "Scripts/python.exe", else: "bin/python"))
+    assert File.lstat!(interpreter).type == :regular
+    directory = Path.join(root, "service"); File.mkdir!(directory)
+    code = "import os,sys; assert sys.version_info >= (3,13); assert sys.prefix != sys.base_prefix; sys.stdout.buffer.write(os.getpid().to_bytes(8,'big')+b'V'); sys.stdout.buffer.flush(); assert sys.stdin.buffer.read(1)==b'E'"
+    owner = ServiceOwner.start!(interpreter, ["-I", "-B", "-c", code], directory, [], 5000, 10_000)
+    assert <<actual_pid::unsigned-big-64, ?V>> = ServiceOwner.read!(owner, 9, owner.deadline)
+    assert actual_pid == owner.pid
+    assert :ok == ServiceOwner.finish!(owner)
+    assert :retired == ServiceOwner.cleanup(owner)
+    record = Path.join(owner.audit, "final.json") |> File.read!() |> JSON.decode!()
+    assert record["executable"]["path"] == interpreter
+    assert record["executable_identity_verified"]
+    if match?({:win32, _}, :os.type()) do
+      assert record["python_image"]["pyvenv_cfg"] != nil
+      assert record["native_executable"]["path"] == record["python_image"]["path"]
+      assert record["native_executable"]["sha256"] == record["python_image"]["sha256"]
+    end
+  end
+
   test "VM generation retains the original root across timeout and caller loss until exact native retirement" do
     # Complete one real positive owner before the deliberately unresolved cut.
     {owner, directory} = fixture!()

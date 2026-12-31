@@ -1,7 +1,7 @@
 defmodule Snakepit.Qualification.Packages.Hex do
   @moduledoc false
   import Bitwise
-  alias Snakepit.Qualification.Packages.{Files, Command, Generated, Native}
+  alias Snakepit.Qualification.Packages.{Files, NativeScope, Generated, Native}
 
   defp normalize(m) when is_map(m), do: Map.new(m, fn {k,v} -> {to_string(k), normalize(v)} end)
   defp normalize(xs) when is_list(xs), do: Enum.map(xs, &normalize/1)
@@ -100,10 +100,12 @@ defmodule Snakepit.Qualification.Packages.Hex do
       end)
       generated = if package["name"] == "sub",do: Native.stage!(ctx.native_bundle,stage),else: []
       projection = projection!(ctx, package, stage, generated)
-      env = [{"MIX_ENV","package"},{"SUB_DEPENDENCIES","packages"},{"SUB_NATIVE_MODE","none"} | ctx.env]
+      selected_env = [{"MIX_ENV","package"},{"SUB_DEPENDENCIES","packages"},{"SUB_NATIVE_MODE","none"}]
+      keys = Enum.map(selected_env, &elem(&1, 0))
+      env = selected_env ++ Enum.reject(ctx.env, &(elem(&1, 0) in keys))
       tarball = Path.join([ctx.output,"packages",package["name"]<>"-"<>package["version"]<>".tar"])
       File.mkdir_p!(Path.dirname(tarball))
-      Command.run!(ctx.tools["mix"],["hex.build","--output",tarball],stage,env,ctx.logs)
+      NativeScope.run!(ctx, ctx.tools["mix"],["hex.build","--output",tarball],stage,env)
       dest = Path.join([ctx.output,"extracted","hex",package["name"]])
       readback = unpack!(tarball,dest)
       validate_metadata!(readback["metadata"],package,Enum.map(packages,& &1["name"]))
@@ -147,10 +149,12 @@ defmodule Snakepit.Qualification.Packages.Hex do
     """
     File.write!(Path.join(root,"mix.exs"),source)
     host_inputs = Generated.stage!(ctx.host_inputs, root, graph, ctx.native)
-    env = [{"MIX_ENV","package"},{"SUB_DEPENDENCIES","packages"},{"SUB_NATIVE_MODE",graph["native_mode"]},
+    selected_env = [{"MIX_ENV","package"},{"SUB_DEPENDENCIES","packages"},{"SUB_NATIVE_MODE",graph["native_mode"]},
       {"SUB_TARGET",ctx.native["target"]},{"SUB_OFFLINE","1"},
       {"CARGO_TARGET_DIR",Path.join(root,"native-target")},
-      {"SUB_NATIVE_INSTALL_ROOT",Path.join(root,"native-installations")},{"HEX_OFFLINE","1"} | ctx.env]
+      {"SUB_NATIVE_INSTALL_ROOT",Path.join(root,"native-installations")},{"HEX_OFFLINE","1"}]
+    keys = Enum.map(selected_env, &elem(&1, 0))
+    env = selected_env ++ Enum.reject(ctx.env, &(elem(&1, 0) in keys))
     env = if graph["name"] == "remote-only" do
       path = Files.read_json(host_inputs) |> Map.fetch!("remote_only_path")
       unless is_binary(path) and byte_size(path) in 1..32_768 and not String.contains?(path,[<<0>>, "\n", "\r"]),
@@ -160,7 +164,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
       env
     end
     for args <- [["deps.get"],["deps.compile"],["compile","--no-optional-deps","--warnings-as-errors"]],
-      do: Command.run!(ctx.tools["mix"],args,root,env,ctx.logs)
+      do: NativeScope.run!(ctx, ctx.tools["mix"],args,root,env)
     probe = """
     deps = Mix.Dep.load_on_environment([]) |> Enum.map(fn d -> %{app: Atom.to_string(d.app), path: d.opts[:dest], scm: inspect(d.scm)} end)
     owners = Path.wildcard("_build/package/lib/*/ebin/*.app") |> Enum.flat_map(fn file ->
@@ -171,7 +175,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
     """
     probe_path = Path.join(root, "resolved_packages.exs")
     File.write!(probe_path, probe)
-    {out,_} = Command.run!(ctx.tools["mix"],["run","--no-start","--no-compile","--no-deps-check",probe_path],root,env,ctx.logs)
+    {out,_} = NativeScope.run!(ctx, ctx.tools["mix"],["run","--no-start","--no-compile","--no-deps-check",probe_path],root,env)
     rows = String.split(out,"\n") |> Enum.filter(&String.starts_with?(&1,"FOUNDATION_JSON="))
     unless length(rows) == 1, do: Files.fail("detached Mix observation missing")
     facts = hd(rows) |> String.replace_prefix("FOUNDATION_JSON=","") |> Files.json()
@@ -197,9 +201,8 @@ defmodule Snakepit.Qualification.Packages.Hex do
       {invocation, nil}
     end
     args = ["run","--no-start","--no-deps-check",witness["artifact"]["path"]] ++ graph["args"] ++ invocation
-    {witness_output, witness_command} = Command.run!(ctx.tools["mix"],args,root,env,ctx.logs)
-    witness_result = if graph["witness"] in ["bridge", "bridge-authoring"],
-      do: witness_result!(witness_output, graph["name"]), else: nil
+    {witness_output, witness_command} = NativeScope.run!(ctx, ctx.tools["mix"],args,root,env)
+    witness_result = witness_result!(witness_output, graph["name"])
     Files.verify_artifact!(witness["artifact"])
     if public_slice_sha256 do
       dependency = Enum.find(ctx.witnesses, &(&1["name"] == "bridge-public-slice"))
@@ -208,7 +211,8 @@ defmodule Snakepit.Qualification.Packages.Hex do
     for a <- artifacts, do: Files.verify_inventory!(a["root"],a["inventory"])
     %{"graph" => graph["name"],"state" => "executed_passed","resolved" => facts,
       "witness_sha256" => witness["artifact"]["sha256"], "witness_result" => witness_result,
-      "witness_command" => witness_command, "public_slice_sha256" => public_slice_sha256}
+      "witness_command" => witness_command, "public_slice_sha256" => public_slice_sha256,
+      "evidence" => Snakepit.Qualification.Packages.evidence(ctx, graph["name"], [witness_command], witness_result)}
   end
 
   @doc false
@@ -217,8 +221,10 @@ defmodule Snakepit.Qualification.Packages.Hex do
       # Build/runtime diagnostics remain in the pinned command output. Only a
       # complete source-owned artifact-result record can satisfy this join.
       try do
-        case Files.json(line) do
+        case Files.json(String.replace_prefix(line, "FOUNDATION_WITNESS=", "")) do
           %{"schema" => "snakebridge.artifact-result/1"} = result -> [result]
+          %{"schema" => "sub.package-witness/1"} = result when graph == "remote-only" -> [result]
+          %{"graph" => "neutral"} = result when graph == "neutral" -> [result]
           _ -> []
         end
       catch
@@ -226,8 +232,62 @@ defmodule Snakepit.Qualification.Packages.Hex do
       end
     end)
     case observations do
-      [%{"graph" => ^graph, "status" => "passed", "observations" => facts} = result] when is_list(facts) -> result
+      [result] -> validate_witness!(result, graph); result
       _ -> Files.fail("missing, duplicate or mismatched detached Bridge witness result")
     end
+  end
+
+  @doc false
+  def validate_witness!(result, "neutral") do
+    Files.keys!(result, ~w(graph state invocation))
+    unless result == %{"graph" => "neutral", "state" => "executed_passed", "invocation" => "completed"},
+      do: Files.fail("neutral installed invocation evidence missing")
+    :ok
+  end
+  def validate_witness!(result, "remote-only") do
+    Files.keys!(result, ~w(schema mode versions result qualification))
+    versions = Map.new(~w(sub sub_core sub_host sub_agent sub_ind_core), &{&1, "0.2.0"})
+    unless result["schema"] == "sub.package-witness/1" and result["mode"] == "remote-only" and
+        result["qualification"] == "actual-installed-consumer" and result["versions"] == versions and
+        result["result"]["direct"] == "executed-over-mtls" and result["result"]["local_artifacts"] == "absent" and
+        is_map(result["result"]["independent"]) and map_size(result["result"]["independent"]) > 0,
+      do: Files.fail("both real remote Sub consumers and rustless closure are required")
+    :ok
+  end
+  def validate_witness!(result, graph) do
+    unless is_map(result) and result["schema"] == "snakebridge.artifact-result/1" and
+        result["graph"] == graph and result["status"] == "passed" and is_list(result["observations"]),
+      do: Files.fail("detached Bridge witness identity differs")
+    observations = result["observations"]
+    expected = case graph do
+      "both-providers" -> for language <- ~w(python rust), provider <- ~w(direct independent), do: {language, provider}
+      "pooled-independent" -> for language <- ~w(python rust), provider <- ["independent", "independent", "Runtime/Pool/Independent"], do: {language, provider}
+      name when name in ["direct", "independent"] -> for language <- ~w(python rust), do: {language, name}
+      name when name in ["runtime-only", "authoring", "external-service"] -> for language <- ~w(python rust), do: {language, name}
+      _ -> Files.fail("unknown installed Bridge graph")
+    end
+    actual = Enum.map(observations, fn row ->
+      original = row
+      row = if graph == "external-service", do: row["observations"], else: row
+      unless is_map(row), do: Files.fail("missing actual language consumer observation")
+      cond do
+        graph == "runtime-only" ->
+          unless row["runtime_only"] == true and row["status"] == "completed", do: Files.fail("runtime-only consumer did not complete")
+        graph == "authoring" ->
+          unless row["generated"] == true and Files.digest?(row["plan_id"]), do: Files.fail("actual approved authoring output missing")
+        true ->
+          unless is_list(row["calls"]) and length(row["calls"]) in 6..128 and
+              ~w(copied retain borrow release stale close_scope) -- Enum.map(row["calls"], & &1["id"]) == [],
+            do: Files.fail("required copied/reference/scope histories missing")
+          if graph == "external-service" do
+            unless original["conversation_cleanup"]["state"] == "complete" and
+                original["process_custody"] == "external_owner" and row["no_sub"] == true,
+              do: Files.fail("original attached conversation retirement or no-Sub evidence missing")
+          end
+      end
+      {row["language"], row["provider"] || row["via"] || graph}
+    end)
+    unless Enum.sort(actual) == Enum.sort(expected), do: Files.fail("installed graph language/provider history inventory differs")
+    :ok
   end
 end

@@ -43,7 +43,7 @@ defmodule Snakepit.Test.GuestFixture do
     timer: nil, renew_timer: nil, pending: false, due: false}
   def facts(sid, overrides \\ %{}) do
     original = %{"provider" => "fixture.owner", "owner_id" => Base.encode16(sid, case: :lower),
-      "generation" => 2, "obligation_id" => "original-obligation"}
+      "generation" => id("2"), "obligation_id" => id("3")}
     identity = Snakepit.Custody.seal_identity(%{owner_token: sid, generation: 2}, "fixture.owner", original)
     Map.merge(%{identity: identity, custody_ref: identity.custody_ref, original_identity: original,
       canonical_identity: identity.canonical_identity, freshness: :authoritative,

@@ -58,7 +58,8 @@ defmodule Foundation.AdmissionTest do
 
   @tag foundation_witness: "Q10.admission.provider"
   test "distinct installed provider retains original evidence and exact independent canonical commitment" do
-    record = %{"provider" => "fixture-owner", "owner_id" => "owner-A", "generation" => 7, "obligation_id" => "obligation-A"}
+    record = %{"provider" => "fixture.owner", "owner_id" => "owner-A",
+      "generation" => String.duplicate("7", 32), "obligation_id" => String.duplicate("a", 32)}
     string = fn value -> <<6, byte_size(value)::32, value::binary>> end
     fields = Enum.sort(record) |> Enum.map(fn {key, value} ->
       encoded = if is_integer(value), do: <<3, value::signed-big-64>>, else: string.(value)
@@ -66,13 +67,18 @@ defmodule Foundation.AdmissionTest do
     end)
     canonical = IO.iodata_to_binary([<<"PG3", 0, 8, 4::32>>, fields])
     digest = :crypto.hash(:sha256, ["snakepit-custody/1", <<0, byte_size(canonical)::32>>, canonical]) |> Base.encode16(case: :lower)
-    sealed = Snakepit.Custody.seal_identity(%{}, "fixture-owner", record)
+    sealed = Snakepit.Custody.seal_identity(%{}, "fixture.owner", record)
     assert sealed.original_identity == record
     assert sealed.canonical_identity == canonical
-    assert sealed.custody_ref == %{"provider" => "fixture-owner", "identity_sha256" => digest}
+    assert sealed.custody_ref == %{"provider" => "fixture.owner", "identity_sha256" => digest}
     refute Map.has_key?(sealed.original_identity, "namespace_id")
-    changed = Snakepit.Custody.seal_identity(%{}, "fixture-owner", %{record | "generation" => 8})
+    changed = Snakepit.Custody.seal_identity(%{}, "fixture.owner", %{record | "generation" => String.duplicate("8", 32)})
     refute changed.custody_ref == sealed.custody_ref
+    assert Snakepit.Custody.seal_identity(%{}, "fixture.owner", Map.new(Enum.reverse(Map.to_list(record)))) == sealed
+    for field <- ~w(owner_id generation obligation_id) do
+      changed = Snakepit.Custody.seal_identity(%{}, "fixture.owner", Map.put(record, field, String.duplicate("9", 32)))
+      refute changed.custody_ref == sealed.custody_ref
+    end
   end
 
   test "blocked admission preserves protected control and holds its single worker through result and DOWN" do

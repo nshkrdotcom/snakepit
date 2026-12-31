@@ -109,6 +109,9 @@ defmodule Snakepit.Runtime do
         Enum.map(entries, fn entry ->
           selected = Keyword.get(entry, :telemetry_sink, &:telemetry.execute/3)
           entry = Keyword.put(entry, :telemetry_sink, Snakepit.Worker.Observation.prepare(selected))
+          entry = if key == :workers,
+            do: entry |> Keyword.put(:authority_id, Keyword.get(opts, :authority_id, "snakepit"))
+              |> Snakepit.Worker.Endpoint.prepare_options(), else: entry
           cond do
             key == :workers and entry[:lifecycle] ->
               Keyword.update!(entry, :lifecycle, &Keyword.put(&1, :effect_owner,

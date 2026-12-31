@@ -94,8 +94,9 @@ defmodule Snakepit.RetirementTest do
        ]}
     end
 
-    defp run(state, token, {:read, :stdout, cursor, _}) do
-      data = state.output
+    defp run(state, token, {:read, :stdout, cursor, maximum}) do
+      count = min(maximum, byte_size(state.output))
+      <<data::binary-size(count), rest::binary>> = state.output
 
       receipt =
         {:result, token, :read,
@@ -104,12 +105,12 @@ defmodule Snakepit.RetirementTest do
            cursor: cursor,
            next_cursor: cursor + byte_size(data),
            data: data,
-           eof?: state.eof and state.method == "invoke",
+           eof?: state.eof and state.method == "invoke" and rest == "",
            gap: nil
          }}
 
       events =
-        if state.loss_after_terminal and state.method == "invoke" do
+        if state.loss_after_terminal and state.method == "invoke" and rest == "" do
           failure =
             Snakepit.Custody.failure(:binding_lost, :possible, [token], state.facts.identity)
 
@@ -118,10 +119,10 @@ defmodule Snakepit.RetirementTest do
           [receipt]
         end
 
-      {%{state | output: ""}, events}
+      {%{state | output: rest}, events}
     end
 
-    defp run(%{method: "invoke", ack_barrier: true} = state, token, {:ack, :stdout, cursor}) do
+    defp run(%{method: "invoke", ack_barrier: true, output: ""} = state, token, {:ack, :stdout, cursor}) do
       send(state.observer, {:ack_barrier, self(), token, cursor, state.revision})
       {state, []}
     end

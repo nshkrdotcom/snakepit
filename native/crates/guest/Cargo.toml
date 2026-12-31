@@ -8,7 +8,7 @@ rust-version = "1.98"
 include = ["src/**", "examples/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [lints.rust]
-unexpected_cfgs = { level = "deny", check-cfg = ['cfg(snakepit_qualification)'] }
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(snakepit_qualification)', 'cfg(snakepit_tls_qualification)'] }
 
 [features]
 default = []

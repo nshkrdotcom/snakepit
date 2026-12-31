@@ -388,7 +388,11 @@ defmodule Snakepit.Worker.Guest do
           {:ok, module, state, _} when not is_nil(module) ->
             {:noreply, %{shell | carrier_retirement: %{pid: pid, monitor: monitor,
               resource: {module, state}, notify: {:prepared, entry.token}, result: :unresolved}}}
-          _ -> react(shell, {:carrier_prepared, entry.token, {:error, :carrier_preparation_failed}})
+          _ ->
+            # The original callback may have acquired before throwing or
+            # dying without a result. No resource receipt is not no resource.
+            {:noreply, %{shell | carrier_retirement: %{pid: pid, monitor: monitor,
+              resource: nil, notify: {:prepared, entry.token}, result: :unresolved}}}
         end
     end
   end
@@ -558,7 +562,8 @@ defmodule Snakepit.Worker.Guest do
       true ->
         case {now() < deadline, shell.carrier} do
           {true, {mod, cstate}} ->
-            {result, next_cstate} = mod.send_frame(Carrier.deadline(cstate, deadline), bytes)
+            {result, next_cstate} = mod.send_frame(
+              Carrier.deadline(cstate, deadline, Frame.body_limit(shell.state.selected_limits)), bytes)
             prepend(%{shell | carrier: {mod, next_cstate}}, [{:event, {:carrier, token, result}}])
 
           _ ->
@@ -685,9 +690,15 @@ defmodule Snakepit.Worker.Guest do
 
   defp prepare_carrier(owner, token, channel, context) do
     monitor = Process.monitor(owner)
-    result = case channel do
-      :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
-      _ -> Carrier.open(channel, context)
+    result = try do
+      case channel do
+        :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
+        _ -> Carrier.open(channel, context)
+      end
+    rescue
+      _ -> {:uncertain, :carrier_preparation_failed}
+    catch
+      _, _ -> {:uncertain, :carrier_preparation_failed}
     end
     send(owner, {:carrier_reserved, token, self(), result})
     handoff = receive do
@@ -705,6 +716,7 @@ defmodule Snakepit.Worker.Guest do
     handoff = if handoff != :ok do
       retired = case result do
         {:ok, module, state, _} when not is_nil(module) -> Carrier.retire(module, state)
+        {:uncertain, _} -> :unresolved
         _ -> :ok
       end
       if retired == :ok, do: :retired, else: :unresolved
@@ -812,7 +824,7 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp encode(packet, limits) do
-    {:ok, Frame.encode(packet, limits: limits)}
+    {:ok, Frame.encode(packet, limits: Frame.session_limits(limits))}
   rescue
     _ in [ArgumentError, FunctionClauseError, MatchError, ErlangError] -> {:error, :invalid_frame}
   end

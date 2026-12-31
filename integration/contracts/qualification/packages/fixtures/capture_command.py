@@ -110,42 +110,130 @@ async def run(config, input_sha):
     # block its loop thread, so a later timer alone cannot be the only evidence.
     intent = acquisition_record(config, input_sha, attempt, end, original_executable, "intent")
     child, tasks, channels, failure = None, [], None, None
+    observed_eof = {"stdout": False, "stderr": False}
+    failed = asyncio.Event()
     state = "spawn_failed"
     creation = asyncio.create_task(asyncio.create_subprocess_exec(
         config["executable"], *config["args"], cwd=config["cwd"], env=environment,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE))
 
+    def fail(error):
+        nonlocal state, failure
+        # The first logical result is immutable. Later native completion only
+        # retires the original owner; it cannot turn a deadline into success.
+        if failure is None:
+            failure = type(error).__name__
+            state = ("deadline" if isinstance(error, TimeoutError) else
+                     "output_limit" if isinstance(error, OverflowError) else
+                     "cancelled" if isinstance(error, asyncio.CancelledError) else "io_or_process_error")
+            failed.set()
+
     async def drain(reader, name):
-        size, hasher = 0, hashlib.sha256()
-        with Path(config[name]).open("xb") as stream:
-            while block := await reader.read(16384):
-                if size + len(block) > config["limit"]:
-                    raise OverflowError(name)
-                stream.write(block)
-                hasher.update(block)
-                size += len(block)
-            stream.flush()
-            os.fsync(stream.fileno())
-        return {"path": config[name], "bytes": size, "sha256": hasher.hexdigest()}
+        size, hasher, stream, valid, read_failures = 0, hashlib.sha256(), None, True, 0
+        try:
+            try:
+                stream = Path(config[name]).open("xb")
+            except (OSError, ValueError) as error:
+                valid = False
+                fail(error)
+            while True:
+                try:
+                    block = await reader.read(16384)
+                except BaseException as error:
+                    fail(error)
+                    valid = False
+                    read_failures += 1
+                    if read_failures == 1:
+                        # Re-observe this same original stream once. A cancelled
+                        # adapter wait is not EOF and does not replace the pipe.
+                        continue
+                    # An errored original reader has not observed EOF. Keep its
+                    # finite owner instead of closing the handle or spinning.
+                    await retain_owner(asyncio.get_running_loop().create_future())
+                    raise AssertionError("unobserved original reader cannot retire")
+                if not block:
+                    observed_eof[name] = True
+                    break
+                if valid:
+                    try:
+                        if size + len(block) > config["limit"]:
+                            raise OverflowError(name)
+                        stream.write(block)
+                        hasher.update(block)
+                        size += len(block)
+                    except (OSError, ValueError, OverflowError) as error:
+                        valid = False
+                        fail(error)
+                # After a logical failure discard bounded chunks until the
+                # same original reader observes actual EOF. Never cancel it.
+            if valid:
+                try:
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                except (OSError, ValueError) as error:
+                    valid = False
+                    fail(error)
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError) as error:
+                    valid = False
+                    fail(error)
+        return {"path": config[name], "bytes": size, "sha256": hasher.hexdigest()} if valid else None
+
+    async def original_wait():
+        for _ in range(2):
+            try:
+                return await child.wait()
+            except BaseException as error:
+                fail(error)
+        await retain_owner(asyncio.get_running_loop().create_future())
+        raise AssertionError("unobserved original wait cannot retire")
+
+    async def own_original(coroutine):
+        try:
+            return await coroutine
+        except BaseException as error:
+            fail(error)
+            # A programming/callback error must not make gather abandon the
+            # sibling original owners. Retain this finite unresolved owner.
+            await retain_owner(asyncio.get_running_loop().create_future())
+            raise AssertionError("unobserved original owner cannot retire")
+
+    def start_capture():
+        tasks.extend([asyncio.create_task(own_original(drain(child.stdout, "stdout"))),
+                      asyncio.create_task(own_original(drain(child.stderr, "stderr"))),
+                      asyncio.create_task(own_original(original_wait()))])
+
+    failure_wait = None
+    completion = None
 
     try:
         # Do not cancel creation and lose a late acquired child. Its original
         # deadline is already running, and late acquisition is cleanup-only.
         child = await asyncio.wait_for(asyncio.shield(creation), max(0, end - loop.time()))
         state = "running"
-        tasks = [asyncio.create_task(drain(child.stdout, "stdout")),
-                 asyncio.create_task(drain(child.stderr, "stderr")), asyncio.create_task(child.wait())]
+        start_capture()
+        completion = asyncio.gather(*tasks, return_exceptions=True)
+        failure_wait = asyncio.create_task(failed.wait())
         remaining = end - loop.time()
         if remaining <= 0:
             raise TimeoutError("creation exhausted original command end")
-        results = await asyncio.wait_for(asyncio.gather(*tasks), remaining)
-        channels = {"stdout": results[0], "stderr": results[1]}
-        state = "exited"
+        # asyncio.wait does not cancel these original owners on expiry or
+        # cancellation of this waiter. The cleanup join below retains them.
+        done, _ = await asyncio.wait([completion, failure_wait], timeout=remaining,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            raise TimeoutError("original command end")
+        if failure is None:
+            if loop.time() >= end:
+                raise TimeoutError("completion after original command end")
+            results = completion.result()
+            channels = {"stdout": results[0], "stderr": results[1]}
+            state = "exited"
     except BaseException as error:
-        failure = type(error).__name__
-        state = ("deadline" if isinstance(error, TimeoutError) else
-                 "output_limit" if isinstance(error, OverflowError) else
-                 "cancelled" if isinstance(error, asyncio.CancelledError) else "io_or_process_error")
+        fail(error)
     finally:
         if child is None:
             if not creation.done():
@@ -159,34 +247,45 @@ async def run(config, input_sha):
                 child = await retain_owner(creation)
             except BaseException as error:
                 failure = failure or type(error).__name__
-        if child is not None and child.returncode is None:
-            try:
-                child.kill()
-            except (ProcessLookupError, OSError):
-                pass
-            try:
-                completion = asyncio.create_task(asyncio.wait_for(child.wait(), 5))
-                await retain_owner(completion)
-            except (TimeoutError, asyncio.CancelledError, OSError):
-                pass
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await retain_owner(asyncio.gather(*tasks, return_exceptions=True))
+        if child is not None:
+            if not tasks:
+                start_capture()
+            if child.returncode is None:
+                try:
+                    child.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+            if completion is None:
+                completion = asyncio.gather(*tasks, return_exceptions=True)
+            # A kill request, accepted cancellation, timeout or helper caller
+            # loss cannot discharge the original process/readers. This join has
+            # no new deadline. If native completion stays unresolved this one
+            # helper and its outer charged command remain original owners.
+            retired = await retain_owner(completion)
+            if (any(isinstance(value, BaseException) for value in retired) or
+                    not all(observed_eof.values()) or type(child.returncode) is not int):
+                fail(RuntimeError("original owner retirement remains unobserved"))
+                await retain_owner(asyncio.get_running_loop().create_future())
+        if failure_wait is not None:
+            failure_wait.cancel()
+            await retain_owner(asyncio.gather(failure_wait, return_exceptions=True))
     try:
         require(executable_pin(config["executable"]) == original_executable, "executable changed during command")
     except (OSError, ValueError) as error:
-        state, failure, channels = "executable_changed", type(error).__name__, None
+        channels = None
+        if failure is None:
+            state, failure = "executable_changed", type(error).__name__
     receipt = {"schema": "snake.packages.command-result/1", "input_sha256": input_sha,
                "attempt": attempt, "owner_pid": os.getpid(), "acquisition_intent": intent,
                "state": state, "failure": failure, "exit": child.returncode if child else None,
                "os_pid": child.pid if child else None, "executable_sha256": original_executable,
                "root_exit_observed": child is not None and child.returncode is not None,
+               "output_complete": child is not None and all(observed_eof.values()),
                "descendant_cessation": "not_inferred", "elapsed_ms": round((loop.time() - start) * 1000),
                "original_timeout_ms": config["timeout_ms"], "channels": channels}
     # Preserve the actual tool PID on the parent's bounded channel even if the
     # owned receipt file cannot be created/flushed (e.g. full disk).
-    ownership = {key: receipt[key] for key in ("schema", "state", "os_pid", "root_exit_observed", "descendant_cessation")}
+    ownership = {key: receipt[key] for key in ("schema", "state", "os_pid", "root_exit_observed", "output_complete", "descendant_cessation")}
     print(json.dumps(ownership, sort_keys=True), file=sys.stderr, flush=True)
     with Path(config["receipt"]).open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, sort_keys=True, separators=(",", ":"))

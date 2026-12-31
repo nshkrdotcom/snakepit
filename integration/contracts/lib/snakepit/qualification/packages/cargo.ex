@@ -1,10 +1,9 @@
 defmodule Snakepit.Qualification.Packages.Cargo do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Files, Command}
+  alias Snakepit.Qualification.Packages.{Files, NativeScope}
   @names ~w(snakepit-wire snakepit-guest snakebridge-guest)
   defp machine(ctx, args, directory) do
-    Command.machine!(ctx.tools["cargo"], args, directory, ctx.env, ctx.logs,
-      ctx.tools["python"], Path.join(ctx.fixtures, "capture_command.py"))
+    NativeScope.run!(ctx, ctx.tools["cargo"], args, directory)
   end
   defp q(s), do: JSON.encode!(s)
   defp value(v) when is_binary(v) or is_number(v) or is_boolean(v), do: JSON.encode!(v)
@@ -100,11 +99,11 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     end)
     File.write!(Path.join(root,"Cargo.toml"),table("workspace",[{"resolver","2"},{"members",@names}]))
     args=["--manifest-path",Path.join(root,"Cargo.toml")]
-    Command.run!(ctx.tools["cargo"],["generate-lockfile"]++args++["--offline"],root,ctx.env,ctx.logs)
+    NativeScope.run!(ctx, ctx.tools["cargo"],["generate-lockfile"]++args++["--offline"],root,ctx.env)
     {staged,_}=machine(ctx,["metadata"]++args++["--offline","--no-deps","--format-version=1"],root)
     compare_metadata!(selected,Files.json(staged)["packages"])
     build=Path.join(ctx.output,"cargo-build")
-    Command.run!(ctx.tools["cargo"],["package"]++args++["--workspace","--registry","crates-io","--offline","--no-verify","--target-dir",build],root,ctx.env,ctx.logs)
+    NativeScope.run!(ctx, ctx.tools["cargo"],["package"]++args++["--workspace","--registry","crates-io","--offline","--no-verify","--target-dir",build],root,ctx.env)
     provenance = Path.join(ctx.output, "preparation")
     File.mkdir_p!(provenance)
     lock = Path.join(provenance, "cargo-workspace.lock")
@@ -117,7 +116,7 @@ defmodule Snakepit.Qualification.Packages.Cargo do
       entries=Files.extract_tar!(path,dest)
       package_root=Path.join(dest,name<>"-2.0.0")
       normalized=Files.read(Path.join(package_root,"Cargo.toml"))
-      if Regex.match?(~r/^\s*\[(?:workspace|patch|replace)(?:\.|\])/m,normalized),do: Files.fail("Cargo normalized release manifest retains source path/workspace")
+      validate_normalized!(normalized, name)
       %{"name"=>name,"archive"=>Files.artifact(path),"root"=>package_root,"inventory"=>Files.inventory(package_root),
         "container_inventory"=>entries,"state"=>"packaged_not_verified"}
         |> Map.put("workspace_lock", Files.artifact(lock))
@@ -125,6 +124,44 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     end)
     unless Enum.sort(declared)==Enum.sort(@names),do: Files.fail("unapproved Cargo SDK set")
     artifacts
+  end
+
+  @doc false
+  def validate_normalized!(bytes, name) when name in @names do
+    {:ok, manifest} = Toml.decode(bytes)
+    unless manifest["package"]["name"] == name and manifest["package"]["version"] == "2.0.0" and
+        Enum.all?(~w(workspace patch replace), &(not Map.has_key?(manifest, &1))),
+      do: Files.fail("Cargo normalized release manifest has the wrong identity or workspace override")
+    scopes = [manifest | Map.values(manifest["target"] || %{})]
+    for scope <- scopes, key <- ~w(dependencies dev-dependencies build-dependencies),
+        {dependency, raw} <- scope[key] || %{} do
+      specification = if is_binary(raw), do: %{"version" => raw}, else: raw
+      unless is_map(specification) and is_binary(specification["version"]) and
+          Enum.all?(~w(path git branch tag rev registry workspace), &(not Map.has_key?(specification, &1))),
+        do: Files.fail("normalized Cargo dependency is not a registry-only declaration")
+      if (specification["package"] || dependency) in @names and specification["version"] != "=2.0.0",
+        do: Files.fail("normalized Cargo SDK dependency changed the coordinated version")
+    end
+    :ok
+  end
+
+  @doc false
+  def validate_observation!(metadata, tls?) do
+    packages = metadata["packages"]
+    unless is_list(packages) and length(packages) in 3..2048 and
+        Enum.all?(packages, &(is_map(&1) and is_binary(&1["name"]) and is_binary(&1["version"]))),
+      do: Files.fail("Cargo graph lacks its actual bounded package observation")
+    sdk = Enum.filter(packages, &(&1["name"] in @names))
+    unless Enum.sort(Enum.map(sdk, & &1["name"])) == Enum.sort(@names) and
+        Enum.all?(sdk, &(&1["version"] == "2.0.0")),
+      do: Files.fail("Cargo graph lacks the three coordinated resolved SDK identities")
+    if not tls? and Enum.any?(packages, &(&1["name"] in ~w(rustls tokio-rustls native-tls openssl))),
+      do: Files.fail("TLS leaked into local SDK closure")
+    if tls? and not Enum.any?(packages, &(&1["name"] == "rustls")),
+      do: Files.fail("required TLS SDK capability missing")
+    if Enum.any?(packages, &(&1["name"] in ~w(trustfall trustfall_rustdoc rustdoc-types snakebridge-rust-observer))),
+      do: Files.fail("authoring tool leaked into public SDK runtime closure")
+    :ok
   end
 
   def compare_metadata!(before,after_) do
@@ -144,6 +181,7 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     Enum.each(artifacts,fn a->
       Files.verify_artifact!(a["archive"]); Files.verify_artifact!(a["workspace_lock"])
       Files.verify_artifact!(a["projection"]); Files.verify_inventory!(a["root"],a["inventory"])
+      validate_normalized!(Files.read(Path.join(a["root"], "Cargo.toml")), a["name"])
     end)
     root=Path.join(ctx.output,if(tls?,do: "cargo-tls",else: "cargo-local"));File.mkdir!(root);File.mkdir!(Path.join(root,"src"))
     deps=Enum.map(@names,fn name ->
@@ -154,9 +192,12 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     patches=Enum.map(artifacts,fn a -> table("patch.crates-io."<>q(a["name"]),[{"path",a["root"]}]) end)
     File.write!(Path.join(root,"Cargo.toml"),[table("package",[{"name",if(tls?,do: "package_tls_consumer",else: "package_local_consumer")},{"version","0.0.0"},{"edition","2021"}]),deps,patches])
     Files.copy_files!(ctx.fixtures,Path.join(root,"src"),["lib.rs"])
-    Command.run!(ctx.tools["cargo"],["generate-lockfile","--offline"],root,ctx.env,ctx.logs)
-    for task<-~w(build test),do: Command.run!(ctx.tools["cargo"],[task,"--frozen"],root,ctx.env,ctx.logs)
-    {raw,_}=machine(ctx,["metadata","--frozen","--format-version=1"],root)
+    NativeScope.run!(ctx, ctx.tools["cargo"],["generate-lockfile","--offline"],root,ctx.env)
+    commands = for task<-~w(build test) do
+      {_, receipt} = NativeScope.run!(ctx, ctx.tools["cargo"],[task,"--frozen"],root,ctx.env)
+      receipt
+    end
+    {raw, metadata_command}=machine(ctx,["metadata","--frozen","--format-version=1"],root)
     metadata=Files.json(raw)
     Enum.each(metadata["packages"],fn p ->
       if p["name"] in @names do
@@ -167,11 +208,10 @@ defmodule Snakepit.Qualification.Packages.Cargo do
         unless p["source"]!=nil or Path.dirname(p["manifest_path"])==root,do: Files.fail("undeclared Cargo source path")
       end
     end)
-    if not tls? and Enum.any?(metadata["packages"],&(&1["name"] in ~w(rustls tokio-rustls native-tls openssl))),do: Files.fail("TLS leaked into local SDK closure")
-    if tls? and not Enum.any?(metadata["packages"], &(&1["name"] == "rustls")), do: Files.fail("required TLS SDK capability missing")
-    if Enum.any?(metadata["packages"], &(&1["name"] in ~w(trustfall trustfall_rustdoc rustdoc-types snakebridge-rust-observer))),
-      do: Files.fail("authoring tool leaked into public SDK runtime closure")
+    validate_observation!(metadata, tls?)
     Enum.each(artifacts,&Files.verify_inventory!(&1["root"],&1["inventory"]))
-    %{"graph"=>if(tls?,do: "cargo-tls",else: "cargo-local"),"state"=>"executed_passed","metadata"=>metadata}
+    graph = if(tls?,do: "cargo-tls",else: "cargo-local")
+    %{"graph"=>graph,"state"=>"executed_passed","metadata"=>metadata,
+      "evidence" => Snakepit.Qualification.Packages.evidence(ctx, graph, commands ++ [metadata_command], metadata)}
   end
 end

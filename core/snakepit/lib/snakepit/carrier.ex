@@ -15,14 +15,21 @@ defmodule Snakepit.Carrier do
   alias Snakepit.Carrier.{LocalPort, LocalSocket}
 
   def open(channel, context) when is_map(context) do
-    with {:ok, module, spec} <- resolve(channel),
-         {:ok, state, bootstrap} <- module.open(spec, context) do
-      {:ok, module, state, bootstrap}
-    else _ -> {:error, :carrier_preparation_failed} end
+    case resolve(channel) do
+      {:ok, module, spec} ->
+        case module.open(spec, context) do
+          {:ok, state, bootstrap} -> {:ok, module, state, bootstrap}
+          {:error, _} -> {:error, :carrier_preparation_failed}
+          _ -> raise ArgumentError, "unobserved carrier preparation result"
+        end
+      _ -> {:error, :carrier_preparation_failed}
+    end
   end
   def open(_, _), do: {:error, :invalid_carrier_context}
 
-  def deadline(state, end_at) when is_map(state) and is_integer(end_at), do: Map.put(state, :deadline, end_at)
+  def deadline(state, end_at, body_limit)
+      when is_map(state) and is_integer(end_at) and is_integer(body_limit) and body_limit in 5..8_388_608,
+    do: state |> Map.put(:deadline, end_at) |> Map.put(:body_limit, body_limit)
 
   @doc false
   def handoff(module, state, recipient) do
@@ -45,13 +52,23 @@ defmodule Snakepit.Carrier do
     # request or deadline is not disposal of its original concrete owner.
     resource = resource(module, state)
     monitor = monitor(resource)
-    result = module.close(state)
+    result = try do
+      module.close(state)
+    rescue
+      _ -> :unresolved
+    catch
+      _, _ -> :unresolved
+    end
     if monitor do
       receive do
         {:DOWN, ^monitor, _, ^resource, _} -> :ok
       end
     end
-    result
+    if result == :ok, do: :ok, else: :unresolved
+  rescue
+    _ -> :unresolved
+  catch
+    _, _ -> :unresolved
   end
 
   def resolve(:local) do

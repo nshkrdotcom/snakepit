@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.ServiceOwner do
   @moduledoc "Finite physical owner for the independent installed service fixtures."
-  alias Snakepit.Qualification.Packages.Files
+  alias Snakepit.Qualification.Packages.{Files, PythonImage}
   alias Snakepit.Qualification.ServiceCapacity
   @buffer_limit 65_536
   @total_limit 1_048_576
@@ -14,12 +14,31 @@ defmodule Snakepit.Qualification.ServiceOwner do
     ServiceCapacity.available!(ending)
     true = is_list(arguments) and length(arguments) <= 128 and Enum.all?(arguments,
       &(is_binary(&1) and byte_size(&1) <= 8192 and not String.contains?(&1, <<0>>)))
-    true = is_list(environment) and length(environment) <= 128
+    true = is_list(environment) and length(environment) <= 128 and Enum.all?(environment, fn
+      {key, value} when is_binary(key) and (is_binary(value) or is_nil(value)) ->
+        byte_size(key) in 1..128 and not String.contains?(key, [<<0>>, "="]) and
+          (is_nil(value) or (byte_size(value) <= 8192 and not String.contains?(value, <<0>>)))
+      _ -> false
+    end)
+    keys = Enum.map(environment, fn {key, _} ->
+      if match?({:win32, _}, :os.type()), do: String.downcase(key), else: key
+    end)
+    true = length(keys) == length(Enum.uniq(keys))
+    selected = Files.artifact(program)
+    {launcher, environment, image} = if match?({:win32, _}, :os.type()) and
+        String.downcase(Path.basename(program)) == "python.exe" do
+      image = PythonImage.capture!(program)
+      {launcher, environment} = PythonImage.launch!(program, image, environment)
+      {launcher, environment, image}
+    else
+      {program, environment, nil}
+    end
     lifetime = ending + hard_ms + 30_000
     token = make_ref()
     audit = Path.join(directory, "native-owner")
     File.mkdir!(audit)
-    base = %{"schema" => "snakepit.foundation.service-owner/1", "executable" => Files.artifact(program),
+    base = %{"schema" => "snakepit.foundation.service-owner/1", "executable" => selected,
+      "native_executable" => Files.artifact(launcher), "python_image" => image,
       "argv" => arguments, "cwd" => directory, "creator_pid" => System.pid(),
       "started_ms" => started, "original_readiness_end_ms" => ending, "owner_watchdog_end_ms" => lifetime,
       "descendant_cessation" => "not_asserted"}
@@ -28,7 +47,7 @@ defmodule Snakepit.Qualification.ServiceOwner do
     caller = self()
     {owner, monitor} = spawn_monitor(fn ->
       receive do
-        {:activate, ^token} -> own(caller, token, program, arguments, directory, environment, ending, lifetime, audit, base, capacity)
+        {:activate, ^token} -> own(caller, token, launcher, arguments, directory, environment, ending, lifetime, audit, base, capacity)
       after
         max(ending-now(), 0) -> ServiceCapacity.completed(capacity, self(), :not_acquired)
       end
@@ -126,6 +145,7 @@ defmodule Snakepit.Qualification.ServiceOwner do
       state = %{port: port, caller: caller, caller_monitor: caller_monitor, token: token,
         capacity: capacity, audit: audit,
         lifetime: lifetime, buffer: "", total: 0, exit: nil, eof: false, pending: nil, commands: 0}
+      Process.put({__MODULE__, :original_state}, state)
       ServiceCapacity.acquired(capacity, self(), pid)
       result = try do
         record!(audit, "acquired", Map.merge(base, %{"state" => "acquired", "os_pid" => pid}))
@@ -136,13 +156,17 @@ defmodule Snakepit.Qualification.ServiceOwner do
           true -> loop(state)
         end
       rescue
-        _ -> final(state, "original_io_owner_exception")
+        _ -> final(Process.get({__MODULE__, :original_state}), "original_io_owner_exception")
       catch
-        _, _ -> final(state, "original_io_owner_failure")
+        _, _ -> final(Process.get({__MODULE__, :original_state}), "original_io_owner_failure")
       end
       # Every normal return above has actual root exit plus EOF. This closes
       # only that already-retired driver, never a still-running native root.
       try do Port.close(port) rescue ArgumentError -> :ok end
+      identity = identity_unchanged?(base)
+      result = Map.put(result, "executable_identity_verified", identity)
+      result = if not identity and result["state"] == "retired",
+        do: Map.put(result, "state", "executable_changed"), else: result
       record!(audit, "final", Map.merge(base, Map.put(result, "os_pid", pid)))
       physically_retired = result["root_exit_observed"] and result["output_complete"]
       ServiceCapacity.completed(capacity, self(), if(physically_retired, do: :retired, else: :unresolved))
@@ -160,7 +184,22 @@ defmodule Snakepit.Qualification.ServiceOwner do
       send(caller, {token, :failed, Exception.message(error)})
   end
 
+  defp identity_unchanged?(base) do
+    Files.verify_artifact!(base["executable"])
+    Files.verify_artifact!(base["native_executable"])
+    is_nil(base["python_image"]) or
+      PythonImage.verify!(base["executable"]["path"], base["python_image"]) == base["python_image"]
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
   defp loop(state) do
+    # Preserve already consumed exit/EOF observations across a later callback or
+    # receipt-I/O exception. Reverting to the acquisition snapshot would wait
+    # forever for evidence this same original owner has already consumed.
+    Process.put({__MODULE__, :original_state}, state)
     case settle(state) do
       {:done, result} -> result
       {:continue, state} ->
@@ -228,8 +267,12 @@ defmodule Snakepit.Qualification.ServiceOwner do
   end
   defp settle(%{exit: code, eof: true} = state) when is_integer(code), do: {:done, final(state, "unexpected_exit")}
   defp settle(state), do: {:continue, state}
-  defp final(state, "retired"), do: evidence(state, "retired")
+  defp final(state, "retired") do
+    Process.put({__MODULE__, :original_state}, state)
+    evidence(state, "retired")
+  end
   defp final(state, label) do
+    Process.put({__MODULE__, :original_state}, state)
     ServiceCapacity.unresolved(state.capacity)
     try do record!(state.audit, "failure", evidence(state, label))
     rescue _ -> :unrecorded_failure end
@@ -239,9 +282,12 @@ defmodule Snakepit.Qualification.ServiceOwner do
     # with a reusable PID. One bounded owner retains it until exit plus EOF.
     await_original_retirement(%{state | buffer: "", pending: nil}, label)
   end
-  defp await_original_retirement(%{exit: exit, eof: true} = state, label) when is_integer(exit),
-    do: evidence(state, label)
+  defp await_original_retirement(%{exit: exit, eof: true} = state, label) when is_integer(exit) do
+    Process.put({__MODULE__, :original_state}, state)
+    evidence(state, label)
+  end
   defp await_original_retirement(state, label) do
+    Process.put({__MODULE__, :original_state}, state)
     port = state.port
     receive do
       {^port, {:exit_status, status}} when is_integer(status) -> await_original_retirement(%{state | exit: status}, label)

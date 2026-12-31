@@ -2,6 +2,19 @@ defmodule Snakepit.Core.FrameTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.Frame
 
+  test "session reads admit the outer prefix before the Hello or selected body" do
+    assert {:ok, 4} = Frame.read_size("", nil)
+    assert {:ok, 1} = Frame.read_size(<<0, 0, 128>>, nil)
+    assert {:ok, 32_768} = Frame.read_size(<<32_768::32>>, nil)
+    assert :error = Frame.read_size(<<32_769::32>>, nil)
+    assert :error = Frame.feed("", <<32_769::32>>, limits: Frame.session_limits(nil))
+    selected = %{"frame_bytes" => 256}
+    assert {:ok, 251} = Frame.read_size(<<256::32, "PG3", 0, 0>>, selected)
+    assert :error = Frame.read_size(<<257::32>>, selected)
+    assert :error = Frame.feed("", <<257::32>>, limits: Frame.session_limits(selected))
+    assert {:ok, 131_072} = Frame.read_size(<<8_388_608::32>>, %{"frame_bytes" => 8_388_608})
+  end
+
   test "common wire corpus and contextual Hello evidence" do
     cases =
       File.read!(Path.expand("../../../contracts/frame-vectors.json", __DIR__))

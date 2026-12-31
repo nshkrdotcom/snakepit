@@ -13,6 +13,7 @@ defmodule Snakepit.Worker.Endpoint do
   @behaviour Snakepit.Core.Service
   alias Snakepit.Inbox
   alias Snakepit.Worker.{Observation, Publication, ResourceDomain}
+  alias Snakepit.Worker.Endpoint.Connections
 
   alias Snakepit.Core.{
     Admission,
@@ -56,7 +57,7 @@ defmodule Snakepit.Worker.Endpoint do
       {:error, Error.new(:invalid_config)}
     else
     deadline = min(now() + min(10_000, budget), Keyword.get(opts, :original_end, now() + min(10_000, budget)))
-    opts = opts |> Keyword.delete(:original_end) |> prepare_diagnostics()
+    opts = opts |> Keyword.delete(:original_end) |> prepare_options()
     case GenServer.start_link(__MODULE__, {opts, deadline},
            Keyword.take(opts, [:name]) |> Keyword.put(:timeout, max(1, deadline - now()))) do
       {:ok, pid} = started ->
@@ -70,7 +71,7 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   def child_spec(opts) do
-    opts = prepare_diagnostics(opts)
+    opts = prepare_options(opts)
     %{
       id: {__MODULE__, Keyword.fetch!(opts, :id)},
       start: {__MODULE__, :start_link, [opts]},
@@ -79,8 +80,9 @@ defmodule Snakepit.Worker.Endpoint do
     }
   end
 
-  defp prepare_diagnostics(opts),
-    do: Keyword.update(opts, :telemetry_sink, nil, &Observation.prepare/1)
+  @doc "Prepare restart-stable diagnostics and attached-Session admission in the host."
+  def prepare_options(opts), do: opts |> Connections.prepare()
+    |> Keyword.update(:telemetry_sink, nil, &Observation.prepare/1)
 
   @impl Snakepit.Core.Service
   def invoke(server, %Request{} = request, opts \\ []) do
@@ -218,7 +220,8 @@ defmodule Snakepit.Worker.Endpoint do
       :telemetry_sink,
       :task_supervisor,
       :cleanup_verifier,
-      :cleanup_verification_ms
+      :cleanup_verification_ms,
+      :connection_owner
     ]
 
     if endpoint_options?(opts, keys) and
@@ -368,7 +371,8 @@ defmodule Snakepit.Worker.Endpoint do
     ownership = Keyword.get(opts, :ownership, :attached)
     Process.put({__MODULE__, :cleanup_budget}, Keyword.get(opts, :cleanup_verification_ms, 8000))
 
-    with {:ok, tasks, owns_tasks} <- tasks(opts) do
+    with {:ok, generation} <- Connections.claim(opts[:connection_owner], deadline),
+         {:ok, tasks, owns_tasks} <- tasks(opts) do
       state = %{
         identity: %{authority_id: authority, authority_epoch: epoch,
           worker_id: worker_id, incarnation_id: nil},
@@ -378,6 +382,7 @@ defmodule Snakepit.Worker.Endpoint do
         cleanup_verifier: opts[:cleanup_verifier], cleanup_reconciliation: nil,
         application_fence: nil, original_provider_evidence: nil,
         binding: binding, binding_options: binding_options, connection: nil,
+        connection_generation: generation,
         capabilities: %{}, tasks: tasks, owns_tasks: owns_tasks, ownership: ownership,
         custody_lost: false, custody_retirement: nil, eligibility: :starting, session_id: nil, binding_ref: nil,
         binding_monitor: nil, transport_state: :connecting,
@@ -584,13 +589,14 @@ defmodule Snakepit.Worker.Endpoint do
     binding = state.binding
     identity = state.identity
     ownership = state.ownership
+    generation = state.connection_generation
     catalog = state.catalog
     permit = :atomics.new(1, signed: false)
     :atomics.put(permit, 1, 1)
     open? = fn -> :atomics.get(permit, 1) == 1 and now() < end_at and Process.alive?(owner) end
     task = Task.Supervisor.async_nolink(state.tasks, fn ->
       with :ok <- prepare_binding(binding, options, catalog, open?), true <- open?.() do
-        connect(binding, options, identity, ownership, owner, end_at, token, open?)
+        connect(binding, options, identity, ownership, owner, end_at, token, open?, generation)
       else _ -> {:error, Error.new(:invalid_config)} end
     end)
     timer = Process.send_after(self(), {:connect_deadline, task.ref}, max(0, end_at - now()))
@@ -623,11 +629,11 @@ defmodule Snakepit.Worker.Endpoint do
     _, _ -> {:error, Error.new(:invalid_config)}
   end
 
-  defp connect(binding, options, identity, ownership, recipient, end_at, token, open?) do
+  defp connect(binding, options, identity, ownership, recipient, end_at, token, open?, generation) do
     result = case ownership do
       :attached ->
         if binding == Snakepit.Binding.Guest,
-          do: binding.connect_for(options, recipient, end_at), else: binding.connect(options)
+          do: binding.connect_for(options, recipient, end_at, generation), else: binding.connect(options)
       {:owned, custodian} ->
         with true <- Code.ensure_loaded?(binding) and function_exported?(binding, :connect_owned, 2),
              {:ok, secret} <- Custodian.launch_proof(custodian), true <- open?.() do
@@ -657,6 +663,13 @@ defmodule Snakepit.Worker.Endpoint do
       {:error, %Error{}} = error -> error
       _ -> {:uncertain, Error.new(:connection_failed)}
     end
+  rescue
+    # An acquired-but-unobserved callback is uncertainty, never proof that no
+    # connection exists. Retain the original task/domain charge without Task's
+    # default inspection of credential-bearing binding options.
+    _ -> {:uncertain, Error.new(:connection_failed)}
+  catch
+    _, _ -> {:uncertain, Error.new(:connection_failed)}
   end
 
   defp validate_ownership(:attached), do: :ok
@@ -1261,6 +1274,14 @@ defmodule Snakepit.Worker.Endpoint do
       _ ->
         {:error, :not_dispatched, Error.new(:deadline_exceeded)}
     end
+  rescue
+    # Binding callbacks may contain launch credentials, key paths or application
+    # payloads in their exception and arguments. Never let Task's default error
+    # reporting inspect those values. Dispatch certainty remains conservative;
+    # the actual Task DOWN and original domain cleanup still own retirement.
+    _ -> {:error, :possibly_dispatched, Error.new(:binding_failed)}
+  catch
+    _, _ -> {:error, :possibly_dispatched, Error.new(:binding_failed)}
   end
 
   @impl true
@@ -1444,6 +1465,7 @@ defmodule Snakepit.Worker.Endpoint do
     Process.cancel_timer(entry.timer)
     Process.demonitor(entry.monitor, [:flush])
     sufficient = reason == :normal and entry.verdict == :complete and state.prior_domain_debt === entry.domain
+    sufficient = sufficient and Connections.reconciled(state.connection_generation, entry.domain.connection) == :ok
     next = if sufficient, do: %{state | prior_domain_debt: nil}, else: state
     answer = if sufficient, do: :ok, else: {:error, Error.new(:cleanup_unconfirmed)}
     if entry.from, do: GenServer.reply(entry.from, answer)

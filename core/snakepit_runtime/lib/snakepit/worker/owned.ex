@@ -36,7 +36,7 @@ defmodule Snakepit.Worker.Owned do
   defp prepare_diagnostics(opts) do
     opts = Keyword.put_new_lazy(opts, :effect_owner, fn -> Snakepit.Worker.Lifecycle.Effects.new(self()) end)
     Keyword.update!(opts, :endpoint, fn endpoint ->
-      Keyword.update(endpoint, :telemetry_sink, nil, &Snakepit.Worker.Observation.prepare/1)
+      Endpoint.prepare_options(endpoint)
     end)
   end
 
