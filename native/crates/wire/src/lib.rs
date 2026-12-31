@@ -254,7 +254,9 @@ fn typed(v: &Value, handles: bool, depth: usize) -> Result<()> {
         "string" => text(child, 0, META),
         "bytes" => {
             fields(child, &["offset", "length"])
-                && child["offset"].as_u64().is_some_and(|n| n <= (CAP + 4) as u64)
+                && child["offset"]
+                    .as_u64()
+                    .is_some_and(|n| n <= (CAP + 4) as u64)
                 && child["length"].as_u64().is_some_and(|n| n <= META as u64)
         }
         "list" => {
@@ -791,6 +793,15 @@ impl<'a> Encoder<'a> {
 // PG3 Binary Decoder
 // ---------------------------------------------------------------------------
 
+// Move already decoded subtrees into their parent. json! would serialize
+// every descendant again at each enclosing level.
+fn typed_node(kind: &str, child: Value) -> Value {
+    Value::Object(Map::from_iter([
+        ("type".into(), Value::String(kind.into())),
+        ("value".into(), child),
+    ]))
+}
+
 struct Decoder<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -922,9 +933,7 @@ impl<'a> Decoder<'a> {
                 }
                 let obj = Value::Object(map);
                 if obj.get("type").is_some()
-                    && (obj["type"] == "bytes"
-                        || typed(&obj, true, 0).is_ok()
-                        || valid_slots(&obj))
+                    && (obj["type"] == "bytes" || typed(&obj, true, 0).is_ok() || valid_slots(&obj))
                 {
                     return Err("non-canonical object");
                 }
@@ -950,9 +959,9 @@ impl<'a> Decoder<'a> {
                     let vtag = self.read_u8()?;
                     let val = self.decode_typed_tag(vtag, depth + 1, 0)?;
                     prev = Some(name.clone());
-                    pairs.push(json!([name, val]));
+                    pairs.push(Value::Array(vec![Value::String(name), val]));
                 }
-                Ok(json!({"type": "slots", "value": pairs}))
+                Ok(typed_node("slots", Value::Array(pairs)))
             }
             V_NULL..=V_EXT => self.decode_typed_tag(tag, depth, 0),
             _ => Err("unknown tag"),
@@ -1037,7 +1046,7 @@ impl<'a> Decoder<'a> {
                     let t = self.read_u8()?;
                     items.push(self.decode_typed_tag(t, depth + 1, tdepth + 1)?);
                 }
-                Ok(json!({"type": "list", "value": items}))
+                Ok(typed_node("list", Value::Array(items)))
             }
             V_MAP => {
                 self.budget.charge_nodes(1)?;
@@ -1058,9 +1067,9 @@ impl<'a> Decoder<'a> {
                     }
                     let t = self.read_u8()?;
                     let v = self.decode_typed_tag(t, depth + 1, tdepth + 1)?;
-                    pairs.push(json!([k, v]));
+                    pairs.push(Value::Array(vec![Value::String(k), v]));
                 }
-                Ok(json!({"type": "map", "value": pairs}))
+                Ok(typed_node("map", Value::Array(pairs)))
             }
             V_HANDLE => {
                 self.budget.charge_nodes(10)?;
@@ -1094,7 +1103,10 @@ impl<'a> Decoder<'a> {
                 let name = self.read_str(1, 256)?;
                 let t = self.read_u8()?;
                 let child = self.decode_typed_tag(t, depth + 1, tdepth + 1)?;
-                Ok(json!({"type": "extension", "namespace": ns, "name": name, "value": child}))
+                let mut node = typed_node("extension", child);
+                node["namespace"] = Value::String(ns);
+                node["name"] = Value::String(name);
+                Ok(node)
             }
             _ => Err("invalid typed tag"),
         }
@@ -1102,6 +1114,9 @@ impl<'a> Decoder<'a> {
 }
 
 pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> {
+    if raw.len() > CAP + 4 {
+        return Err("raw buffer limit");
+    }
     root(v)?;
     context(v, true, None)?;
     let mut enc = Encoder::new(raw);
@@ -1196,7 +1211,10 @@ fn vectors() {
             let reencoded = encode(&m, raw).unwrap();
             assert_eq!(reencoded, b, "canonical roundtrip {}", v["name"]);
             let (m2, raw2) = decode(&reencoded, true, req).unwrap();
-            assert_eq!((m2, raw2), (m, reencoded.as_slice().get(..raw.len()).unwrap()));
+            assert_eq!(
+                (m2, raw2),
+                (m, reencoded.as_slice().get(..raw.len()).unwrap())
+            );
         }
     }
 }

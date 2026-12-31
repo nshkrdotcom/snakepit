@@ -17,7 +17,7 @@ For dynamic authorization a trusted host configures `admission_mode: :contract_b
 Scope and Handle are portable descriptors with `domain_id` and `domain_epoch`. The worker mapping uses real worker/incarnation IDs; transport fences continue using those fields. `Core.Value` is bounded copied control-plane data plus inert references. `LocalResource` is intentionally not a portable Value. No implicit copies or migration.
 
 The future standalone gRPC extension uses `snakepit.body/3` inside protobuf frame protocol 1.
-Owned serial guests use the separate bounded `Frame` protocol 2 with contiguous
+Owned serial guests use the separate bounded `Frame` protocol 3 with inline
 raw byte slices. Both operation projections include explicit `ref`, null or the
 exact operation/interface pair. No migration is provided for older greenfield
 bodies or job schemas. Host grants and requirements never travel as credentials.

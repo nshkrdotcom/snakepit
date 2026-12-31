@@ -78,6 +78,7 @@ fn full_physical_frame_limit_and_partial_tail() {
     let raw = vec![0; offset];
     let frame = encode(&message, &raw).unwrap();
     assert_eq!(frame.len(), CAP + 4);
+    assert_eq!(encode(&message, &vec![0; CAP + 5]), Err("raw buffer limit"));
     let (decoded, decoded_raw) = decode(&frame, true, None).unwrap();
     assert_eq!(encode(&decoded, decoded_raw).unwrap(), frame);
     assert!(decode(&frame[..frame.len() - 1], true, None).is_err());
@@ -133,7 +134,9 @@ fn adversarial_pg3_inputs_and_pg2_peer_abort_before_allocation() {
     assert!(decode(&framed(&deep), true, None).is_err());
 
     // 4. Duplicate and unsorted object keys
-    let dup = [0x08, 0, 0, 0, 2, 0, 0, 0, 1, b'a', 0x00, 0, 0, 0, 1, b'a', 0x00];
+    let dup = [
+        0x08, 0, 0, 0, 2, 0, 0, 0, 1, b'a', 0x00, 0, 0, 0, 1, b'a', 0x00,
+    ];
     assert!(decode(&framed(&dup), true, None).is_err());
 
     // 5. Giant 2.5 MiB string
