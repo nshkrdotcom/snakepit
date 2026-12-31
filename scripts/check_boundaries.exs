@@ -49,7 +49,7 @@ for path <- paths do
         elem(dep, 0) in Map.get(
           %{
             snakepit_runtime: [:telemetry, :ex_doc],
-            snakepit_contracts: [:stream_data]
+            snakepit_contracts: [:stream_data, :toml]
           },
           app,
           []

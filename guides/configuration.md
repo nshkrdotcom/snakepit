@@ -1,34 +1,13 @@
 # Explicit configuration
 
-No project-specific OS environment variable is required or consulted for topology, admission, lifecycle, provider selection or publication. Pass validated keyword options and local runtime references explicitly. Host-wide native dependency configuration (notably `config :grpc, max_message_length: ...`) belongs to the consuming application's configuration boundary. Use application environment only for genuinely application-wide configuration. Standard Mix/Hex and OS conventions remain standard tooling, not product configuration.
+Configuration is host-installed input. Requests cannot select credentials, replace a reviewed binding, invent a principal or extend a grant. Native routes, application routes, certificate identity and custody intent are independent values.
 
-```elixir
-opts = [name: MyHost.Runtime, registry: MyHost.Registry,
-        authority_id: "analysis", workers: [...], pools: []]
-# Host supervises {Snakepit.Runtime, opts}
-ref = Snakepit.Runtime.ref(opts)
-Snakepit.describe(Snakepit.worker("gpu", authority_id: "analysis"), runtime: ref)
-```
+Application TLS routes use numeric IPv4/IPv6 socket addresses; SDKs perform no DNS lookup. `peer_name` is a separately authenticated certificate identity. Configure TLS 1.3, mutual certificate verification and exact ALPN `snakepit-guest/4`. Credential/trust references resolve through the host installation. Do not place raw secrets in argv or ordinary environment variables.
 
-Declare lifecycle stores, provider options, credentials and limits explicitly. Environment values needed by an external process belong to that process only. No implicit provider selection, directory-driven mode switch, global registry lookup outside the selected resolver or ambient topology defaults beyond the documented convenience names. Observability uses explicit sinks; composition uses ordinary synchronous Telemetry.
+Managed owned launches receive the one-shot protected Sub bootstrap. Only the platform-specific decimal descriptor/handle key is injected. The binary payload is length-prefixed and bounded by 4096 bytes; descriptor inheritance is normalized by the Sub owner. Pit's canonical bootstrap contains the selected client identity, launch proof and transport facts. Independent guest and native lease horizons remain separate.
 
-## Resolved startup controls
+Endpoint accepts a host-installed Catalog, `admission_mode`, `admission_policy` and optional `principal_resolver`. Static local catalog approval is restricted to its explicit local profile. Dynamic and constrained-service requests require trusted policy. Scope capacity is configured from 1 through 4096, with actual negotiated profile limits still enforced by the SDK. Budget and observer capacities are finite.
 
-Host topology is immutable for each runtime instance. Explicit instance values replace
-owner defaults; collections replace rather than recursively merge. Runtime validates
-endpoint and built-in pool options before reconciliation. The future standalone gRPC client validates its own configuration. A direct leaf uses its own validation.
+`cleanup_verifier` is optional and defaults to refusal. Its exact original-evidence API is documented in [ownership](ownership.md). `cleanup_verification_ms` is 1–8000; expiration cannot replace an unresolved verifier task.
 
-| Owner | Inputs and defaults |
-|---|---|
-| Core | `Request.default_budget_ms/0` = 5,000 ms; positive remaining budget at most 86,400,000 ms. |
-| Runtime | Explicit `workers`, `pools`, `lifecycle_stores`; omitted lists are empty. `allow_shared_workers: false`; names and authority scoped per instance. |
-| Endpoint | Explicit `id`, `authority_id`, `binding`, `binding_options`; `ownership: :attached`; `max_scopes: 1024`; `max_budget_ms` = Core maximum; `start_timeout: 60000` ms. Optional labels, resource facts, profile, warmup, telemetry sink. |
-| Pool | Explicit worker targets/executor; `max_active` defaults to member count; `max_queue: 128` (0 disables waiting); default round-robin. |
-| Future gRPC client | Explicit endpoint, worker and token file; TLS unless explicit insecure loopback. `connect_timeout_ms: 5000`, `session_ttl_ms: 30000` (300–300000), `max_frame_bytes: 8388608` (4096–8388608). Driver ceiling is a host dependency setting. |
-
-No opt-in permits uncertain same-incarnation reuse. Planned owned retirement is
-requested through endpoint drain; lifecycle can reclaim after loss or retry
-physical reclamation, not replay guest finalizers. The launch secret is transient,
-not a persisted config value. Status excludes credentials and payloads.
-
-See [foundation refinement](foundations.md) for operation-bound admission, resource-domain fences and optional profile boundaries. Earlier worker descriptions are specific to the worker profile.
+Qualification tools take explicit host and fixture manifest paths. Their environment variables are child-local coordinator wiring, not mandatory developer startup settings. Ordinary neutral tests do not discover native fixture tests automatically.

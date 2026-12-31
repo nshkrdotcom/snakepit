@@ -2,6 +2,18 @@ defmodule Snakepit.CompositionTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Error, Operation, Outcome, Request, Trace}
 
+  defp fixture_policy do
+    fn request, authority, access ->
+      alias Snakepit.Core.{Admission, Principal}
+      approved = (access.dispatch.namespace == "fixture" and access.dispatch.name in ~w(echo hold lost)) or
+        (access.dispatch.namespace == "snakepit.resource" and access.dispatch.name in ~w(open_scope close_scope release_handles))
+      if access.principal == Principal.local() and approved do
+        {:ok, %Admission.Evidence{authority: authority, deployment_id: "approved-fixture", bindings: %{}, isolation: :external},
+          %Admission.Grant{authority: authority, deployment_id: "approved-fixture", request: request, access: access}}
+      else {:error, Snakepit.Core.Error.new(:admission_denied)} end
+    end
+  end
+
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
     def connect(unavailable: true), do: {:error, Error.new(:connection_unavailable)}
@@ -72,6 +84,7 @@ defmodule Snakepit.CompositionTest do
           do: [
             id: id,
             admission_mode: :trusted_dynamic,
+            admission_policy: fixture_policy(),
             binding: Binding,
             binding_options: [worker_id: id, incarnation: id <> "-guest", observer: self()]
           ]
@@ -137,18 +150,21 @@ defmodule Snakepit.CompositionTest do
          [
            id: "offline",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [unavailable: true]
          ],
          [
            id: "broken",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [raise_on_start: true]
          ],
          [
            id: "healthy",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [worker_id: "healthy", incarnation: "g", observer: self()]
          ]
@@ -200,6 +216,7 @@ defmodule Snakepit.CompositionTest do
          [
            id: "offline",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [unavailable: true]
          ]
@@ -216,6 +233,7 @@ defmodule Snakepit.CompositionTest do
         [
           id: worker,
           admission_mode: :trusted_dynamic,
+          admission_policy: fixture_policy(),
           binding: Binding,
           binding_options: [],
           lifecycle: [store: store, intent: %{id: "same-workload"}]
@@ -246,6 +264,7 @@ defmodule Snakepit.CompositionTest do
          [
            id: "owned",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [],
            lifecycle: [store: "store", intent: %{id: "host-owned"}]
@@ -253,6 +272,7 @@ defmodule Snakepit.CompositionTest do
          [
            id: "other",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [observer: self(), worker_id: "other", incarnation: "clean"]
          ]

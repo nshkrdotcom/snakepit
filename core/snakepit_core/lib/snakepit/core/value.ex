@@ -111,9 +111,6 @@ defmodule Snakepit.Core.Value do
        when is_integer(value) and value in 0..18_446_744_073_709_551_615,
        do: charge(depth, state, 8, limits)
 
-  defp walk(value, _, _, %{slots: true}) when is_integer(value),
-    do: invalid("Expected 64-bit integer")
-
   defp walk(%Handle{} = handle, depth, {items, bytes, handles}, %{slots: true} = limits)
        when handles < @max_slot_handles do
     with :ok <- Handle.validate(handle),

@@ -426,15 +426,16 @@
           "minLength": 1,
           "maxLength": 256
         },
-        "interface_id": {
+        "interface_hash": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
         }
       },
       "required": [
         "operation_id",
-        "interface_id"
+        "interface_hash"
       ],
       "additionalProperties": false
     },
@@ -651,15 +652,13 @@
       "properties": {
         "request_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256
         },
         "attempt_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256
         },
         "budget_ms": {
           "type": "integer",
@@ -741,7 +740,8 @@
         "message",
         "details"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Message <=4096 UTF-8 bytes. Details <=16384 semantic bytes,256 nodes,depth8; no handles."
     },
     "Worker": {
       "type": "object",
@@ -776,15 +776,13 @@
         },
         "request_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256
         },
         "attempt_id": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+          "minLength": 1,
+          "maxLength": 256
         },
         "trace": {
           "$ref": "#/$defs/Trace"

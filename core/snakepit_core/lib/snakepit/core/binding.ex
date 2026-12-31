@@ -1,6 +1,6 @@
 defmodule Snakepit.Core.Binding do
   @moduledoc """
-  Serial profile only. Concurrent sessions use Snakepit.Core.Session ports and delivery tokens.
+  One serial protocol4 conversation per admitted authority.
   Communication effects. A binding drives its protocol from explicit byte,
   time, demand and loss events. Only the driver owns I/O and timers. Protocol
   transitions never invoke guest code, grant admission or release capacity.
@@ -21,7 +21,9 @@ defmodule Snakepit.Core.Binding do
           optional(:session_id) => binary(),
           optional(:binding_ref) => term(),
           optional(:event_source) => pid(),
-          optional(:protocol_version) => pos_integer()
+          optional(:protocol_version) => pos_integer(),
+          optional(:fence) => map(),
+          optional(:original_identity) => map()
         }
   # A session-bearing binding sends {:snakepit_binding_event, binding_ref,
   # {:session_lost, fence}} to its connecting owner. This is not cessation evidence.

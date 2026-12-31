@@ -12,15 +12,15 @@ defmodule Snakepit.Runtime.MixProject do
         links: %{
           "Source" => "https://github.com/nshkrdotcom/snakepit/tree/main/core/snakepit_runtime"
         },
-        files: ~w(lib mix.exs)
+        files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "1.0.0",
+      version: "2.0.0",
       elixir: "~> 1.18",
       deps: [
         {:telemetry, "~> 1.0"},
-        dep(:snakepit_core, "~> 1.0.0", "../snakepit_core"),
-        dep(:snakepit, "~> 1.0.0", "../snakepit"),
-        dep(:snakepit_pool, "~> 1.0.0", "../snakepit_pool", optional: true),
+        dep(:snakepit_core, "2.0.0", "../snakepit_core"),
+        dep(:snakepit, "2.0.0", "../snakepit"),
+        dep(:snakepit_pool, "2.0.0", "../snakepit_pool", optional: true),
         {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}
       ],
       docs: [

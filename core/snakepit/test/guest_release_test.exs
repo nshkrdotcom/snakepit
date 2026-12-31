@@ -14,6 +14,7 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
   }
 
   alias Snakepit.Worker.Guest.State
+  alias Snakepit.Test.GuestFixture, as: Fixture
   defp hex(i), do: Base.encode16(<<i::128>>, case: :lower)
 
   defp step(s, event),
@@ -51,11 +52,11 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
 
     s =
       State.new(
-        %{id: "worker", containment: :group, ttl: nil},
+        %{id: "worker", containment: :group, ttl: nil, catalog: nil},
         %{
           target: %Target{authority_id: "authority", selector: {:worker, "worker"}},
           sid: <<1::128>>,
-          hello: %{}
+          hello: Fixture.hello()
         },
         0
       )
@@ -63,14 +64,17 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
     s = %{
       s
       | phase: :ready,
-        scope: scope,
-        owner: {self(), make_ref()},
+        scopes: %{scope.id => %{scope: scope, owner: self(), monitor: make_ref()}},
+        guest_grant: Fixture.grant(),
+        selected_limits: GuestMessage.limits(),
         session: %{
           "worker_id" => "worker",
+          "authority_id" => "authority",
+          "custody_ref" => nil,
           "authority_epoch" => hex(1),
           "domain_epoch" => hex(2),
           "session_id" => hex(4),
-          "incarnation_id" => hex(5)
+          "incarnation_id" => hex(2)
         },
         handles: Map.new(handles, &{&1.id, &1})
     }
@@ -92,9 +96,14 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
     for count <- [0, 1, 2, 32] do
       {s, handles} = fixture()
       selected = Enum.take(handles, count)
-      request = request(s.scope, selected)
+      request = request(s.scopes[hex(3)].scope, selected)
       {offered, effects} = step(s, {:offer, self(), make_ref(), request, 100, true})
       assert offered.handles == s.handles
+      assert [{:prepare, prepare, _, proposed, inventory}] = Enum.filter(effects, &match?({:prepare, _, _, _, _}, &1))
+      refute Enum.any?(effects, &match?({:encode, _, _}, &1))
+      assert inventory == s.handles
+      assert {:ok, prepared} = Snakepit.Core.Authority.prepare(nil, proposed, inventory)
+      {offered, effects} = step(offered, {:prepared, prepare, {:ok, prepared}})
       assert [{:encode, _, packet}] = Enum.filter(effects, &match?({:encode, _, _}, &1))
       assert length(packet["body"]["request"]["operation"]["payload"]["value"]) == count
       sent = packet["body"]["request"]
@@ -115,7 +124,7 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
           Map.merge(packet, %{
             "kind" => "reply",
             "status" => "ok",
-            "body" => Map.put(offered.session, "outcome", outcome)
+            "body" => %{"fence" => offered.session, "outcome" => outcome}
           })
         )
 
@@ -128,7 +137,7 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
           pending: %{token => %{command: {:read, :stdout, 0, 131_072}, accepted: true}}
       }
 
-      {done, _} =
+      {done, effects} =
         step(
           terminal,
           {:custody,
@@ -144,7 +153,9 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
         )
 
       assert map_size(done.handles) == 32 - count
-      assert %Outcome{status: :completed, value: nil} = done.last_outcome
+      assert %{delivery_status: :completed, execution_status: :completed} = done.last_outcome
+      assert Enum.any?(effects, &match?({:deliver, _, %Outcome{status: :completed, value: nil}}, &1))
+      refute Map.has_key?(done.last_outcome, :value)
     end
   end
 
@@ -159,7 +170,7 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
           [one, %{two | id: hex(999)}]
         ] do
       {next, effects} =
-        step(s, {:offer, self(), make_ref(), request(s.scope, invalid), 100, true})
+        step(s, {:offer, self(), make_ref(), request(s.scopes[hex(3)].scope, invalid), 100, true})
 
       assert next.handles == s.handles
       assert next.active == nil

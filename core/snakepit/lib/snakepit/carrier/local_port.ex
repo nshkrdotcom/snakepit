@@ -1,70 +1,61 @@
 defmodule Snakepit.Carrier.LocalPort do
-  @moduledoc """
-  `Snakepit.Carrier` backed by the disposable `snakepit-local` Erlang Port relay.
-
-  Used on Windows (private DACL named pipe) and whenever a caller explicitly
-  passes `channel: {:local, relay_path}`.
-  """
+  @moduledoc "Private native relay: reserve listener, bind exact child PID, then carry one bounded delivery."
   @behaviour Snakepit.Carrier
-
   @maximum 8_388_612
-
-  @impl Snakepit.Carrier
-  def open(path, pid) when is_binary(path) and is_integer(pid) and pid > 0 do
-    port =
-      Port.open({:spawn_executable, String.to_charlist(path)}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:packet, 4},
-        {:busy_limits_port, {8_388_612, 16_777_224}},
-        {:busy_limits_msgq, {8_388_612, 16_777_224}}
-      ])
-
-    {:ok, port, generate_bootstrap(), pid}
-  rescue
-    _ in [ArgumentError, ErlangError] -> {:error, :local_channel_unavailable}
-  end
-
+  defp now, do: System.monotonic_time(:millisecond)
+  @impl true
+  def open(path, context) when is_binary(path) and is_map(context) do
+    bootstrap = :crypto.strong_rand_bytes(80)
+    port = Port.open({:spawn_executable, String.to_charlist(path)}, [
+      :binary, :exit_status, :use_stdio, {:packet, 4},
+      {:busy_limits_port, {@maximum + 8, @maximum + 9}},
+      {:busy_limits_msgq, {@maximum + 8, @maximum + 9}}])
+    remaining = max(0, context.deadline - now())
+    if remaining > 0 and Port.command(port, <<"PREP", remaining::32, bootstrap::binary>>, [:nosuspend]) do
+      receive do
+        {^port, {:data, "bound"}} ->
+          {:ok, %{port: port, bootstrap: bootstrap, bound: false, pending: false, deadline: context.deadline},
+           {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+        {^port, {:exit_status, _}} -> {:error, :local_reservation_failed}
+      after remaining -> Port.close(port); {:error, :local_reservation_expired} end
+    else
+      Port.close(port)
+      {:error, :local_reservation_failed}
+    end
+  rescue _ in [ArgumentError, ErlangError] -> {:error, :local_channel_unavailable} end
   def open(_, _), do: {:error, :local_channel_unavailable}
-
-  @impl Snakepit.Carrier
-  def send_frame(port, frame)
-      when is_port(port) and is_binary(frame) and byte_size(frame) <= @maximum do
-    result = if Port.command(port, frame, [:nosuspend]), do: :accepted, else: :busy
-    {result, port}
-  rescue
-    _ in [ArgumentError, ErlangError] -> {:lost, port}
-  end
-
-  def send_frame(port, _), do: {:lost, port}
-
-  @impl Snakepit.Carrier
-  def handle_info(port, {port, {:data, bytes}}) when is_binary(bytes), do: {:frame, bytes, port}
-  def handle_info(port, {port, {:exit_status, _}}), do: {:lost, port}
-  def handle_info(_port, _message), do: :unmatched
-
-  @impl Snakepit.Carrier
-  def close(port) when is_port(port) do
+  @impl true
+  def bind(%{bound: false, port: port} = state, %{os_pid: pid, custody_ref: ref})
+      when is_integer(pid) and pid in 1..2_147_483_647 and not is_nil(ref) do
+    if now() < state.deadline and Port.command(port, <<"BIND", pid::32>>, [:nosuspend]),
+      do: {:ok, %{state | bound: true}, %{custody_ref: ref, os_pid: pid, peer: :local_kernel}},
+      else: {:error, :local_bind_failed}
+  rescue _ -> {:error, :local_bind_failed} end
+  def bind(_, _), do: {:error, :invalid_acquired_peer}
+  @impl true
+  def send_frame(%{port: port, pending: false, bound: true} = state, frame)
+      when is_binary(frame) and byte_size(frame) <= @maximum do
+    remaining = max(0, state.deadline - now())
+    cond do
+      remaining == 0 -> {:lost, state}
+      Port.command(port, <<"SEND", remaining::32, frame::binary>>, [:nosuspend]) -> {:accepted, %{state | pending: true}}
+      true -> {:busy, state}
+    end
+  rescue _ in [ArgumentError, ErlangError] -> {:lost, state} end
+  def send_frame(%{pending: true} = state, _), do: {:busy, state}
+  def send_frame(state, _), do: {:lost, state}
+  @impl true
+  def handle_info(%{port: port} = state, {port, {:data, bytes}}) when is_binary(bytes),
+    do: {:frame, bytes, %{state | pending: false}}
+  def handle_info(%{port: port} = state, {port, {:exit_status, _}}), do: {:lost, state}
+  def handle_info(_, _), do: :unmatched
+  @impl true
+  def close(%{port: port}) do
     Port.close(port)
     :ok
-  rescue
-    _ in [ArgumentError, ErlangError] -> :ok
-  end
-
-  def close(_), do: :ok
-
-  @impl Snakepit.Carrier
-  def handle(port), do: port
-
-  def valid_spec?(path) when is_binary(path),
-    do: Path.type(path) == :absolute and File.regular?(path)
-
+  rescue _ in [ArgumentError, ErlangError] -> :ok end
+  @impl true
+  def handle(state), do: state.port
+  def valid_spec?(path) when is_binary(path), do: Path.type(path) == :absolute and File.regular?(path)
   def valid_spec?(_), do: false
-
-  defp generate_bootstrap do
-    bytes = :crypto.strong_rand_bytes(80)
-    <<name::binary-size(16), _::binary>> = bytes
-    if name == <<0::128>>, do: generate_bootstrap(), else: bytes
-  end
 end

@@ -2,6 +2,7 @@ import struct
 import tracemalloc
 import unittest
 from snakepit_guest import FRAME, MAGIC, META, decode, encode
+from test_error_budget import failure
 
 
 def physical_limit():
@@ -33,13 +34,12 @@ class FrameLimits(unittest.TestCase):
         self.assertEqual(decode(encode(root)), root)
         with self.assertRaises(ValueError):
             encode(dict(type="string", value="x" * (META + 1)))
-        failure = dict(protocol=3, kind="reply", method="invoke", call_id="1" * 32,
-                       status="unknown", error=dict(code="test", message="é" * 2049,
-                                                    details=dict(type="map", value=[])))
+        message = failure(dict(type="map", value=[]))
+        message["body"]["error"]["message"] = "é" * 2049
         with self.assertRaises(ValueError):
-            encode(failure)
-        failure["error"]["message"] = "é" * 2048
-        self.assertEqual(decode(encode(failure)), failure)
+            encode(message)
+        message["body"]["error"]["message"] = "é" * 2048
+        self.assertEqual(decode(encode(message)), message)
 
     def test_adversarial_7mib_pg3_aborts_before_allocation(self):
         # Dense 7 MiB list claiming 7,000,000 elements (> MAX_NODES) rejected in O(1) with ~0 peak RAM

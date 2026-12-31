@@ -2,11 +2,11 @@ defmodule Snakepit.Core.OperationRef do
   @moduledoc "One semantic operation/interface pair. Data, not a grant. A deployment may support several pairs for one operation."
   alias Snakepit.Core.Contract
   @type t :: %{required(String.t()) => String.t()}
-  def new(operation_id, interface_id),
-    do: %{"operation_id" => operation_id, "interface_id" => interface_id}
+  def new(operation_id, interface_hash),
+    do: %{"operation_id" => operation_id, "interface_hash" => interface_hash}
 
-  def valid?(%{"operation_id" => op, "interface_id" => iface} = pair) when map_size(pair) == 2,
-    do: Contract.id?(op) and Contract.id?(iface)
+  def valid?(%{"operation_id" => op, "interface_hash" => iface} = pair) when map_size(pair) == 2,
+    do: Contract.id?(op) and is_binary(iface) and Regex.match?(~r/\A[0-9a-f]{64}\z/, iface)
 
   def valid?(_), do: false
 

@@ -1,0 +1,8 @@
+{
+  "schema": "snakepit.foundation.fixtures/1",
+  "address": "127.0.0.1",
+  "readiness_ms": 10000,
+  "grant_ms": 30000,
+  "hard_ms": 60000,
+  "cleanup_reserve_ms": 250
+}

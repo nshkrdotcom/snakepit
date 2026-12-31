@@ -3,6 +3,18 @@ defmodule Snakepit.Worker.EndpointTest do
   alias Snakepit.Core.{Error, Handle, Operation, Outcome, Request, Scope, Trace, Value}
   alias Snakepit.Worker.{Endpoint, Publication}
 
+  defp fixture_policy do
+    fn request, authority, access ->
+      alias Snakepit.Core.{Admission, Principal}
+      approved = (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo nested)) or
+        (access.dispatch.namespace == "snakepit.resource" and access.dispatch.name in ~w(open_scope close_scope release_handles))
+      if access.principal == Principal.local() and approved do
+        {:ok, %Admission.Evidence{authority: authority, deployment_id: "approved-fixture", bindings: %{}, isolation: :external},
+          %Admission.Grant{authority: authority, deployment_id: "approved-fixture", request: request, access: access}}
+      else {:error, Snakepit.Core.Error.new(:admission_denied)} end
+    end
+  end
+
   defmodule Binding do
     @behaviour Snakepit.Core.Binding
     def connect(opts) do
@@ -50,6 +62,7 @@ defmodule Snakepit.Worker.EndpointTest do
        authority_id: "test-host",
        id: id,
        admission_mode: :trusted_dynamic,
+       admission_policy: fixture_policy(),
        binding: Binding,
        binding_options: [id: id, incarnation: id <> "-inc", test: self()]},
       id: id
@@ -336,6 +349,7 @@ defmodule Snakepit.Worker.EndpointTest do
                authority_id: "test",
                id: "invalid-limits",
                admission_mode: :trusted_dynamic,
+               admission_policy: fixture_policy(),
                binding: Binding,
                binding_options: [id: "invalid-limits", incarnation: "inc", test: self()],
                max_scopes: 0

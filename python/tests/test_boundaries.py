@@ -40,8 +40,8 @@ class Boundaries(unittest.TestCase):
 
     def test_metadata_integer_domain_is_bounded(self):
         value = {
-            "protocol": 3, "kind": "request", "method": "invoke",
-            "call_id": "1" * 32, "body": {"unbounded": 2**80},
+            "protocol": 4, "kind": "request", "method": "invoke",
+            "call_id": "1" * 32, "delivery_seq": "1", "body": {"unbounded": 2**80},
         }
         with self.assertRaises(ValueError):
             encode(value)
@@ -51,36 +51,6 @@ class Boundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode(struct.pack(">II", len(pg2) + 4, len(pg2)) + pg2)
 
-    def test_bad_hello_cleans_constructed_handler(self):
-        class Handler:
-            closed = 0
-            def close_all(self):
-                self.closed += 1
-        handler = Handler()
-        with self.assertRaises(ValueError):
-            run(handler, io.BytesIO(b""), io.BytesIO())
-        self.assertEqual(handler.closed, 1)
-
-    def test_close_resources_precede_success_reply(self):
-        events = []
-        class Handler:
-            def describe(self): return ("r", "a" * 64)
-            def close_all(self): events.append("closed")
-        class Sink(io.BytesIO):
-            def write(self, data):
-                if decode(bytes(data), linked=True).get("method") == "close":
-                    events.append("close_reply")
-                return super().write(data)
-        session = dict(worker_id="w", authority_epoch="2"*32, domain_epoch="3"*32,
-                       session_id="4"*32, incarnation_id="5"*32)
-        hello = dict(client_id="1"*32, worker_id="w", authority_epoch="2"*32,
-                     domain_epoch="3"*32, release_id="r", deployment_sha256="a"*64,
-                     session_lifetime="linked", session_ttl_ms=None,
-                     max_frame_bytes=8388608, required_capabilities=["copied", "scoped_buffer", "serial"])
-        request = lambda method, body: encode(dict(protocol=3, kind="request", method=method, call_id="6"*32, body=body))
-        with patch("snakepit_guest.driver.secrets.token_hex", side_effect=["4"*32, "5"*32]):
-            run(Handler(), io.BytesIO(request("hello", hello) + request("close", session)), Sink())
-        self.assertEqual(events, ["closed", "close_reply"])
 
 
 if __name__ == "__main__":

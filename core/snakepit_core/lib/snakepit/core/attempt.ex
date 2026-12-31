@@ -33,6 +33,45 @@ defmodule Snakepit.Core.Attempt do
   def step(attempt, :authority_down), do: fail(attempt, :authority_down)
   def step(attempt, _), do: {attempt, []}
 
+  @doc "One bounded settled correlation; no result payload or cleanup authority is retained."
+  def evidence(%Request{} = request, definition, correlation, %Outcome{} = delivered, digest \\ nil) do
+    %{request: request, definition: definition, correlation: correlation,
+      delivery_status: delivered.status, execution_status: delivered.status,
+      result_validity: delivered.result_validity, resource_safety: delivered.resource_safety,
+      knowledge_revision: 0, terminal_digest: digest}
+  end
+
+  @doc "Refine execution knowledge only. No caller reply, publication or release follows."
+  def refine(record, correlation, %Outcome{status: :completed} = terminal, digest)
+      when is_map(record) and is_binary(digest) and byte_size(digest) == 32 do
+    cond do
+      record.correlation == nil or record.correlation !== correlation -> {:ignored, record}
+      not Outcome.valid_for?(terminal, record.request) -> {:fault, :invalid_late_terminal, record}
+      record.terminal_digest == digest -> {:duplicate, record}
+      record.terminal_digest != nil -> {:fault, :conflicting_terminal, record}
+      record.delivery_status == :completed -> {:known, %{record | terminal_digest: digest}}
+      record.delivery_status != :unknown or record.knowledge_revision != 0 -> {:ignored, record}
+      true ->
+        assessed = Snakepit.Core.Authority.assess(record.request, record.definition, terminal)
+        updated = %{record | execution_status: :completed, knowledge_revision: 1,
+          terminal_digest: digest, result_validity: assessed.result_validity,
+          resource_safety: :quarantine}
+        {:refined, updated, evidence_metadata(updated)}
+    end
+  end
+  def refine(record, _, _, _), do: {:ignored, record}
+
+  def evidence_metadata(record) do
+    correlation = record.correlation
+    fence = correlation.fence
+    %{request_id: record.request.request_id, attempt_id: record.request.attempt_id,
+      call_id: correlation.call_id, delivery_seq: correlation.delivery_seq,
+      session_id: fence["session_id"], incarnation_id: fence["incarnation_id"],
+      knowledge_revision: record.knowledge_revision, execution_status: record.execution_status,
+      result_validity: record.result_validity, resource_safety: record.resource_safety,
+      delivery_status: record.delivery_status}
+  end
+
   defp fail(%__MODULE__{phase: :pending} = attempt, reason),
     do: settle(attempt, Outcome.rejected(attempt.request, reason))
 

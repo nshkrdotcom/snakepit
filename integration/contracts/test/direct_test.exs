@@ -1,14 +1,19 @@
 defmodule Contract.DirectTest do
   use ExUnit.Case, async: true
+  defmodule LocalResource do
+    defstruct [:domain, :epoch, :type_id, :token, :owner_lane, :release]
+  end
   use ExUnitProperties
   import Contract.Client
   alias Snakepit.Core.{Outcome, Requirements, Value}
 
   setup do
     book = start_supervised!({Agent, fn -> [] end})
-    %{book: book, a: start("a", book), b: start("b", book)}
+    runs = start_supervised!({Agent, fn -> 0 end}, id: :property_runs)
+    %{book: book, runs: runs, a: start("a", book), b: start("b", book)}
   end
 
+  @tag foundation_witness: "Q10.property.P1", foundation_property: %{family: "Pit.P1", max_runs: 100, history_min: 1, history_max: 20}
   property "P1 histories preserve routing, values, certainty and correlation", ctx do
     leaf =
       one_of([
@@ -63,9 +68,12 @@ defmodule Contract.DirectTest do
         end
 
       assert history(ctx.book) == Enum.reverse(expected)
+      Agent.update(ctx.runs, &(&1 + 1))
     end
+    assert Agent.get(ctx.runs, & &1) == 100
   end
 
+  @tag foundation_witness: "Q10.property.P2", foundation_property: %{family: "Pit.P2", max_runs: 20, contenders_min: 1, contenders_max: 4}
   property "P2 either worker may stall without serializing its sibling", ctx do
     check all(
             {first, count, value} <- tuple({boolean(), integer(1..4), integer(-100..100)}),
@@ -88,9 +96,12 @@ defmodule Contract.DirectTest do
       send(barrier, :reply)
       assert %{status: :completed, attempt_id: ^attempt, value: ^value} = Task.await(parked)
       assert history(ctx.book) == [{left, attempt, value}, {right, other.attempt_id, value}]
+      Agent.update(ctx.runs, &(&1 + 1))
     end
+    assert Agent.get(ctx.runs, & &1) == 20
   end
 
+  @tag foundation_witness: "Q10.property.stale_context"
   test "P2 a stale context cannot follow a reused name", %{a: old, book: book} do
     stop_supervised!({:host, "a"})
     fresh = start("a", book)
@@ -115,7 +126,7 @@ defmodule Contract.DirectTest do
   end
 
   test "P3 local resources cannot escape inside an ordinary copied argument", ctx do
-    local = %Snakepit.Core.DataPlane.LocalResource{
+    local = %LocalResource{
       domain: "a",
       epoch: 1,
       type_id: "frame",

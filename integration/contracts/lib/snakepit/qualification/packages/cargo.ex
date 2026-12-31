@@ -1,0 +1,177 @@
+defmodule Snakepit.Qualification.Packages.Cargo do
+  @moduledoc false
+  alias Snakepit.Qualification.Packages.{Files, Command}
+  @names ~w(snakepit-wire snakepit-guest snakebridge-guest)
+  defp machine(ctx, args, directory) do
+    Command.machine!(ctx.tools["cargo"], args, directory, ctx.env, ctx.logs,
+      ctx.tools["python"], Path.join(ctx.fixtures, "capture_command.py"))
+  end
+  defp q(s), do: JSON.encode!(s)
+  defp value(v) when is_binary(v) or is_number(v) or is_boolean(v), do: JSON.encode!(v)
+  defp value(v) when is_list(v), do: "["<>Enum.map_join(v,", ",&value/1)<>"]"
+  defp value(v) when is_map(v) and not is_struct(v) do
+    "{ " <> Enum.map_join(Enum.sort(v), ", ", fn {k, x} -> q(k) <> " = " <> value(x) end) <> " }"
+  end
+  defp table(name,fields) do
+    ["[",name,"]\n",Enum.map(fields,fn {k,v}->[q(k)," = ",value(v),"\n"] end),"\n"]
+  end
+
+  def manifest(package) do
+    unless package["name"] in @names and package["version"] == "2.0.0",
+      do: Files.fail("SDK identity mismatch")
+    {:ok, original} = package["manifest_path"] |> Files.read() |> Toml.decode()
+    workspace_path = Path.expand("../../Cargo.toml", Path.dirname(package["manifest_path"]))
+    {:ok, workspace} = workspace_path |> Files.read() |> Toml.decode()
+    inherited = workspace["workspace"] || %{}
+    package_fields = Map.new(original["package"], fn {key, val} ->
+      case val do
+        %{"workspace" => true} -> {key, Map.fetch!(inherited["package"] || %{}, key)}
+        _ -> {key, val}
+      end
+    end)
+    projected = original |> Map.delete("workspace") |> Map.put("package", package_fields)
+    projected = case projected["lints"] do
+      %{"workspace" => true} -> Map.put(projected, "lints", Map.fetch!(inherited, "lints"))
+      _ -> projected
+    end
+    projected = expand_dependencies(projected, inherited["dependencies"] || %{})
+    projected = if projected["target"] do
+      Map.update!(projected, "target", fn targets ->
+        Map.new(targets, fn {selector, body} -> {selector, expand_dependencies(body, inherited["dependencies"] || %{})} end)
+      end)
+    else
+      projected
+    end
+    Enum.map_join(Enum.sort(projected), "\n", fn {key, val} -> q(key) <> " = " <> value(val) end) <> "\n"
+  end
+
+  defp expand_dependencies(body, inherited) do
+    Enum.reduce(~w(dependencies dev-dependencies build-dependencies), body, fn key, acc ->
+      if acc[key] do
+        Map.update!(acc, key, fn ds ->
+          Map.new(ds, fn {name, spec} ->
+            spec = if is_binary(spec), do: %{"version" => spec}, else: spec
+            spec = if spec["workspace"] do
+              parent = Map.fetch!(inherited, name)
+              parent = if is_binary(parent), do: %{"version" => parent}, else: parent
+              local = Map.delete(spec, "workspace")
+              Map.merge(parent, local) |> Map.put("features", Enum.uniq((parent["features"] || []) ++ (local["features"] || [])))
+            else
+              spec
+            end
+            actual_name = spec["package"] || name
+            spec = cond do
+              actual_name in @names ->
+                unless spec["version"] == "=2.0.0", do: Files.fail("SDK dependency must use exact version")
+                Map.put(spec, "path", "../" <> actual_name)
+              spec["path"] || spec["git"] || spec["registry"] ->
+                Files.fail("undeclared nonregistry Cargo dependency")
+              true -> spec
+            end
+            {name, spec}
+          end)
+        end)
+      else
+        acc
+      end
+    end)
+  end
+
+  def prepare(ctx,declared) do
+    root=Path.join(ctx.output,"cargo-source");File.mkdir!(root)
+    metadata=Enum.flat_map(~w(snakepit snakebridge),fn repo ->
+      manifest=Path.join([ctx.repositories,repo,"native/Cargo.toml"])
+      {bytes,_}=machine(ctx,["metadata","--manifest-path",manifest,"--locked","--offline","--no-deps","--format-version=1"],ctx.output)
+      Files.json(bytes)["packages"]
+    end)
+    selected=Enum.map(@names,fn name->Enum.find(metadata,&(&1["name"]==name))||Files.fail("missing SDK in Cargo metadata") end)
+    mapping=Enum.map(selected,fn p ->
+      dir=Path.dirname(p["manifest_path"])
+      {listing,_}=machine(ctx,["package","--manifest-path",p["manifest_path"],"--list","--allow-dirty","--locked","--offline"],ctx.output)
+      paths=String.split(listing,"\n",trim: true)|>Enum.reject(&(&1 in ["Cargo.toml","Cargo.toml.orig","Cargo.lock",".cargo_vcs_info.json"]))
+      # Cargo lists normalized generated metadata separately. Every copied body is
+      # checked against an actual selected source; missing legal files are errors.
+      Enum.each(paths, fn path -> unless File.regular?(Path.join(dir,path)), do: Files.fail("selected Cargo source is missing: #{path}") end)
+      dst=Path.join(root,p["name"]);File.mkdir!(dst);Files.copy_files!(dir,dst,paths)
+      projected=manifest(p);File.write!(Path.join(dst,"Cargo.toml"),projected)
+      unless Enum.any?(paths,&String.starts_with?(&1,"LICENSE")) and Enum.any?(paths,&String.starts_with?(&1,"README")),do: Files.fail("SDK package lacks legal/readme source")
+      %{"name"=>p["name"],"source"=>dir,"source_manifest_sha256"=>Files.sha(Files.read(p["manifest_path"])),
+        "staged"=>dst,"staged_manifest_sha256"=>Files.sha(projected),"files"=>Files.inventory(dst),"metadata"=>p}
+    end)
+    File.write!(Path.join(root,"Cargo.toml"),table("workspace",[{"resolver","2"},{"members",@names}]))
+    args=["--manifest-path",Path.join(root,"Cargo.toml")]
+    Command.run!(ctx.tools["cargo"],["generate-lockfile"]++args++["--offline"],root,ctx.env,ctx.logs)
+    {staged,_}=machine(ctx,["metadata"]++args++["--offline","--no-deps","--format-version=1"],root)
+    compare_metadata!(selected,Files.json(staged)["packages"])
+    build=Path.join(ctx.output,"cargo-build")
+    Command.run!(ctx.tools["cargo"],["package"]++args++["--workspace","--registry","crates-io","--offline","--no-verify","--target-dir",build],root,ctx.env,ctx.logs)
+    provenance = Path.join(ctx.output, "preparation")
+    File.mkdir_p!(provenance)
+    lock = Path.join(provenance, "cargo-workspace.lock")
+    File.cp!(Path.join(root,"Cargo.lock"), lock)
+    projection = Path.join(provenance, "cargo-projection.json")
+    Files.write_json(projection, mapping)
+    artifacts=Enum.map(@names,fn name ->
+      path=Path.join([build,"package",name<>"-2.0.0.crate"])
+      dest=Path.join([ctx.output,"extracted","cargo",name]);File.mkdir_p!(dest)
+      entries=Files.extract_tar!(path,dest)
+      package_root=Path.join(dest,name<>"-2.0.0")
+      normalized=Files.read(Path.join(package_root,"Cargo.toml"))
+      if Regex.match?(~r/^\s*\[(?:workspace|patch|replace)(?:\.|\])/m,normalized),do: Files.fail("Cargo normalized release manifest retains source path/workspace")
+      %{"name"=>name,"archive"=>Files.artifact(path),"root"=>package_root,"inventory"=>Files.inventory(package_root),
+        "container_inventory"=>entries,"state"=>"packaged_not_verified"}
+        |> Map.put("workspace_lock", Files.artifact(lock))
+        |> Map.put("projection", Files.artifact(projection))
+    end)
+    unless Enum.sort(declared)==Enum.sort(@names),do: Files.fail("unapproved Cargo SDK set")
+    artifacts
+  end
+
+  def compare_metadata!(before,after_) do
+    fields= ~w(name version edition license license_file links features)
+    for p<-before do
+      q=Enum.find(after_,&(&1["name"]==p["name"]))||Files.fail("missing staged metadata")
+      unless Map.take(p,fields)==Map.take(q,fields),do: Files.fail("Cargo staging changed package meaning")
+      dep=fn ds -> ds|>Enum.map(&Map.take(&1,~w(name rename req kind optional uses_default_features features target)))|>Enum.sort() end
+      unless dep.(p["dependencies"])==dep.(q["dependencies"]),do: Files.fail("Cargo staging changed dependency requirements")
+      target=fn ts -> ts|>Enum.map(&Map.take(&1,~w(name kind crate_types required-features)))|>Enum.sort() end
+      unless target.(p["targets"])==target.(q["targets"]),do: Files.fail("Cargo staging changed targets")
+    end
+    :ok
+  end
+
+  def verify(ctx,artifacts,tls?) do
+    Enum.each(artifacts,fn a->
+      Files.verify_artifact!(a["archive"]); Files.verify_artifact!(a["workspace_lock"])
+      Files.verify_artifact!(a["projection"]); Files.verify_inventory!(a["root"],a["inventory"])
+    end)
+    root=Path.join(ctx.output,if(tls?,do: "cargo-tls",else: "cargo-local"));File.mkdir!(root);File.mkdir!(Path.join(root,"src"))
+    deps=Enum.map(@names,fn name ->
+      fields=[{"version","=2.0.0"}]
+      fields=if name=="snakepit-guest",do: fields++[{"default-features",false},{"features",if(tls?,do: ["tls"],else: [])}],else: fields
+      table("dependencies."<>q(name),fields)
+    end)
+    patches=Enum.map(artifacts,fn a -> table("patch.crates-io."<>q(a["name"]),[{"path",a["root"]}]) end)
+    File.write!(Path.join(root,"Cargo.toml"),[table("package",[{"name",if(tls?,do: "package_tls_consumer",else: "package_local_consumer")},{"version","0.0.0"},{"edition","2021"}]),deps,patches])
+    Files.copy_files!(ctx.fixtures,Path.join(root,"src"),["lib.rs"])
+    Command.run!(ctx.tools["cargo"],["generate-lockfile","--offline"],root,ctx.env,ctx.logs)
+    for task<-~w(build test),do: Command.run!(ctx.tools["cargo"],[task,"--frozen"],root,ctx.env,ctx.logs)
+    {raw,_}=machine(ctx,["metadata","--frozen","--format-version=1"],root)
+    metadata=Files.json(raw)
+    Enum.each(metadata["packages"],fn p ->
+      if p["name"] in @names do
+        if Enum.any?(p["dependencies"], &(&1["path"] != nil)), do: Files.fail("normalized SDK has a path dependency")
+        a=Enum.find(artifacts,&(&1["name"]==p["name"]))
+        unless Path.dirname(p["manifest_path"])==a["root"] and p["version"]=="2.0.0",do: Files.fail("SDK resolved outside verified artifact")
+      else
+        unless p["source"]!=nil or Path.dirname(p["manifest_path"])==root,do: Files.fail("undeclared Cargo source path")
+      end
+    end)
+    if not tls? and Enum.any?(metadata["packages"],&(&1["name"] in ~w(rustls tokio-rustls native-tls openssl))),do: Files.fail("TLS leaked into local SDK closure")
+    if tls? and not Enum.any?(metadata["packages"], &(&1["name"] == "rustls")), do: Files.fail("required TLS SDK capability missing")
+    if Enum.any?(metadata["packages"], &(&1["name"] in ~w(trustfall trustfall_rustdoc rustdoc-types snakebridge-rust-observer))),
+      do: Files.fail("authoring tool leaked into public SDK runtime closure")
+    Enum.each(artifacts,&Files.verify_inventory!(&1["root"],&1["inventory"]))
+    %{"graph"=>if(tls?,do: "cargo-tls",else: "cargo-local"),"state"=>"executed_passed","metadata"=>metadata}
+  end
+end

@@ -8,12 +8,12 @@ defmodule Snakepit.Sub.Independent do
   alias SubInd.Contract.RecoveryAnchor
   @behaviour Snakepit.Custody
   alias Snakepit.Custody
+  alias Snakepit.Sub.Independent.Protocol
   alias Snakepit.Managed.Intent
   alias SubCore.Channel, as: Binding
 
   def launch(profile, custody) do
-    if valid?(custody) and
-         (custody.client.route == :local or Map.get(profile, :channel, :stdio) == :stdio) do
+    if valid?(custody) do
       p =
         Map.merge(profile, %{
           containment: custody.containment,
@@ -76,6 +76,7 @@ defmodule Snakepit.Sub.Independent do
       ticket: nil,
       channel: nil,
       identity: nil,
+      original_handle: nil,
       facts: nil,
       commands: %{},
       subscription: nil,
@@ -128,10 +129,10 @@ defmodule Snakepit.Sub.Independent do
     do: failed(state, token, :custody_unavailable, :not_applied)
 
   defp submit(state, token, command, deadline, trace, purpose) do
-    {native, tag} = Custody.channel_command(command)
+    {native, tag} = Protocol.channel_command(command)
 
     result =
-      with {:ok, context} <- Custody.trace_context(trace),
+      with {:ok, context} <- Protocol.trace_context(trace),
            do: Binding.submit(state.channel, native, deadline, context)
 
     case result do
@@ -148,7 +149,7 @@ defmodule Snakepit.Sub.Independent do
         failed(state, token, error, :not_applied)
 
       {:lost, _, channel} ->
-        Custody.lost(%{state | channel: channel}, :custody_lost)
+        Protocol.lost(%{state | channel: channel}, :custody_lost)
     end
   end
 
@@ -160,23 +161,23 @@ defmodule Snakepit.Sub.Independent do
       when not is_nil(channel) do
     case Binding.receive_reply(channel, message) do
       {:ok, tag, result, next} -> completed(%{state | channel: next}, tag, result)
-      {:lost, _, next} -> Custody.lost(%{state | channel: next}, :custody_lost)
+      {:lost, _, next} -> Protocol.lost(%{state | channel: next}, :custody_lost)
       :unmatched -> :unmatched
     end
   end
 
   def message(state, {:sub, subscription, sid, sequence, %{snapshot: snapshot}})
       when sid == state.sid do
-    case Custody.facts(snapshot, state.identity) do
+    case Protocol.facts(snapshot, state.identity, Map.get(state.profile, :interaction, :managed)) do
       {:ok, facts} -> {%{state | facts: facts}, [{:observation, subscription, sequence, facts}]}
-      _ -> Custody.lost(state, :invalid_custody_observation)
+      _ -> Protocol.lost(state, :invalid_custody_observation)
     end
   end
 
   def message(%{channel: channel} = state, {:DOWN, _, :process, _, _} = message)
       when not is_nil(channel) do
     case Binding.handle_down(channel, message) do
-      {:lost, _, next} -> Custody.lost(%{state | channel: next}, :custody_lost)
+      {:lost, _, next} -> Protocol.lost(%{state | channel: next}, :custody_lost)
       :unmatched -> :unmatched
     end
   end
@@ -210,7 +211,8 @@ defmodule Snakepit.Sub.Independent do
               bytes: bytes,
               claim: claim,
               record: record,
-              identity: Custody.identity(anchor.handle)
+              identity: Protocol.identity(anchor.handle),
+              original_handle: anchor.handle
           }
 
           management(next, :prepare, {:prepare, anchor, bytes}, state.deadline, [])
@@ -245,7 +247,7 @@ defmodule Snakepit.Sub.Independent do
           {next,
            [
              {:failed, state.acquire,
-              Custody.failure(:startup_cancelled, :possible, [], state.identity)}
+              Protocol.failure(:startup_cancelled, :possible, [], state.identity)}
              | events
            ]}
         else
@@ -293,7 +295,7 @@ defmodule Snakepit.Sub.Independent do
        do: failed(state, state.acquire, error, :not_applied)
 
   defp advance(state, {:error, error}),
-    do: failed(state, state.acquire, error, Custody.effect(error))
+    do: failed(state, state.acquire, error, Protocol.effect(error))
 
   defp advance(state, _), do: failed(state, state.acquire, :invalid_acquisition_reply, :possible)
 
@@ -303,7 +305,7 @@ defmodule Snakepit.Sub.Independent do
         {%{state | ticket: ticket, phase: phase}, []}
 
       {:error, error} ->
-        failed(state, state.acquire, error, Custody.effect(error))
+        failed(state, state.acquire, error, Protocol.effect(error))
     end
   end
 
@@ -313,7 +315,7 @@ defmodule Snakepit.Sub.Independent do
   defp completed(state, tag, result) do
     case Map.pop(state.commands, tag) do
       {nil, _} ->
-        Custody.lost(state, :uncorrelated_custody_reply)
+        Protocol.lost(state, :uncorrelated_custody_reply)
 
       {{token, command, purpose, deadline}, remaining} ->
         next = %{state | commands: remaining}
@@ -334,7 +336,8 @@ defmodule Snakepit.Sub.Independent do
 
   defp completion(state, token, _, purpose, _, {:ok, status})
        when purpose in [:acquire_start, :acquire_status] do
-    case Custody.facts(status, state.identity) do
+    state = seal_original(state, status)
+    case Protocol.facts(status, state.identity, Map.get(state.profile, :interaction, :managed)) do
       {:ok, %{phase: :running, freshness: :authoritative} = facts} ->
         facts = %{
           facts
@@ -347,7 +350,7 @@ defmodule Snakepit.Sub.Independent do
         failed(%{state | facts: facts}, token, :startup_failed, :possible)
 
       _ ->
-        Custody.lost(state, :invalid_custody_observation)
+        Protocol.lost(state, :invalid_custody_observation)
     end
   end
 
@@ -365,7 +368,7 @@ defmodule Snakepit.Sub.Independent do
   end
 
   defp completion(state, token, command, _, _, result) do
-    case Custody.complete(state, token, command, result) do
+    case Protocol.complete(state, token, command, result) do
       {:error, error, effect} -> failed(state, token, error, effect)
       transition -> transition
     end
@@ -385,7 +388,19 @@ defmodule Snakepit.Sub.Independent do
         {effect, error}
       end
 
-    {state, [{:failed, token, Custody.failure(error, effect, [token], state.identity)}]}
+    {state, [{:failed, token, Protocol.failure(error, effect, [token], state.identity)}]}
+  end
+
+  defp seal_original(%{identity: %{custody_ref: _}} = state, _), do: state
+  defp seal_original(state, status) do
+    case SubCore.Observation.identity(state.original_handle, status) do
+      {:ok, record} ->
+        record = Map.new(record, fn {key, value} ->
+          {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
+        end)
+        %{state | identity: Custody.seal_identity(state.identity, "sub", record)}
+      _ -> state
+    end
   end
 
   @impl true
@@ -406,14 +421,16 @@ defmodule Snakepit.Sub.Independent do
       containment: c.containment,
       detach_policy: :terminate_on_lease_expiry,
       lease_ms: ttl,
-      stdout: :capture,
-      stderr: :capture,
+      bootstrap: Map.fetch!(p, :bootstrap),
+      stdin: if(Map.get(p, :interaction, :managed) == :managed, do: :pipe, else: :closed),
+      stdout: if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
+      stderr: if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
       output: %{bytes: 524_288, overflow: :block, retention_ms: 30_000}
     ]
 
     {program, opts} =
       if c.client.route == :local do
-        {exe, [stdin: :pipe, env_mode: :replace, env: Binding.environment(p)] ++ opts}
+        {exe, [env_mode: :replace, env: Binding.environment(p)] ++ opts}
       else
         {{:profile, c.profile}, opts}
       end

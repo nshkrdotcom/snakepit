@@ -32,12 +32,12 @@ defmodule Snakepit.Core.Authority do
     if contains_handle?(value), do: {:error, Error.new(:unsupported_handle_shape)}, else: :ok
   end
 
-  def prepare(catalog, request, inventory) do
+  def prepare(catalog, request, inventory, handle_limit \\ 32) do
     with :ok <- check_input(request.operation, request.scope, inventory),
          {:ok, prepared} <- Catalog.prepare(catalog, request),
          :ok <- check_lowered(prepared, request.scope, inventory),
          {:ok, ids} <- consumed_ids(prepared.operation, prepared.definition),
-         :ok <- room(prepared.definition, inventory, ids) do
+         :ok <- room(prepared.definition, inventory, ids, handle_limit) do
       {:ok, prepared}
     end
   end
@@ -45,7 +45,7 @@ defmodule Snakepit.Core.Authority do
   defp check_input(%Snakepit.Core.Invocation{input: slots}, scope, inventory) when is_map(slots),
     do: check_slots(slots, scope, inventory)
 
-  defp check_input(op, scope, inventory), do: operand_for(Request.input(op), scope, inventory)
+  defp check_input(op, scope, inventory), do: check_nested(Request.input(op), scope, inventory)
 
   # Invocation and lowered Operation both meter slots before use, permitting
   # bounded fenced handles (top-level or nested inside structured values). Every
@@ -101,7 +101,14 @@ defmodule Snakepit.Core.Authority do
        do: check_slots(slots, scope, inventory)
 
   defp check_lowered(prepared, scope, inventory),
-    do: operand_for(prepared.operation.payload, scope, inventory)
+    do: check_nested(prepared.operation.payload, scope, inventory)
+
+  # Nested handles remain inert data until the selected host policy admits the
+  # operation. Validate cumulative portable bounds and each exact owned handle;
+  # the neutral authority has no language-specific namespace exception.
+  defp check_nested(value, scope, inventory) do
+    with :ok <- Value.validate(value), do: check_slot_value(value, scope, inventory)
+  end
 
   defp operand_for(value, scope, :attached), do: validate_handles(value, scope)
   defp operand_for(value, scope, inventory), do: operand(value, scope, inventory)
@@ -134,13 +141,23 @@ defmodule Snakepit.Core.Authority do
   defp handle_ids(v) when is_map(v), do: Enum.flat_map(v, fn {_, child} -> handle_ids(child) end)
   defp handle_ids(_), do: []
 
-  defp room(_, :attached, _), do: :ok
+  defp room(_, :attached, _, _), do: :ok
 
-  defp room(%{result: :handle}, handles, ids) when map_size(handles) - length(ids) >= 32,
+  defp room(%{result: :handle}, handles, ids, limit) when map_size(handles) - length(ids) >= limit,
     do: {:error, Error.new(:handle_capacity)}
 
-  defp room(%{result: result}, _, _) when result in [:copy, :handle], do: :ok
-  defp room(_, _, _), do: {:error, Error.new(:unknown_resource_bound)}
+  defp room(%{result: result}, _, _, _) when result in [:copy, :handle, :dynamic], do: :ok
+  defp room(nil, _, _, _), do: :ok
+  defp room(_, _, _, _), do: {:error, Error.new(:unknown_resource_bound)}
+
+  @doc "Bounded live-reference projection after the approved result assessment."
+  def returned_handles(value), do: collect_handles(value, [])
+  defp collect_handles(%Handle{} = handle, acc), do: [handle | acc]
+  defp collect_handles(%Value.Extension{value: value}, acc), do: collect_handles(value, acc)
+  defp collect_handles(%_{}, acc), do: acc
+  defp collect_handles(value, acc) when is_list(value), do: Enum.reduce(value, acc, &collect_handles/2)
+  defp collect_handles(value, acc) when is_map(value), do: Enum.reduce(value, acc, fn {_, child}, a -> collect_handles(child, a) end)
+  defp collect_handles(_, acc), do: acc
 
   def grant(now, deadline, _) when deadline <= now, do: {:error, Error.new(:deadline_exceeded)}
   def grant(_, _, nil), do: :ok

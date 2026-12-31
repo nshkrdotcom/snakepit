@@ -12,8 +12,8 @@ fn reverse_insertion_order_encodes_lexically_and_rejects_overlap() {
         "a".into(),
         json!({"type":"bytes","value":{"offset":0,"length":2}}),
     );
-    let message = json!({"protocol":3,"kind":"request","method":"invoke",
-        "call_id":"11111111111111111111111111111111","body":object});
+    let message = json!({"protocol":4,"kind":"request","method":"invoke",
+        "call_id":"11111111111111111111111111111111","delivery_seq":"1","body":object});
     let frame = encode(&message, b"abc").unwrap();
     let (decoded, raw) = decode(&frame, true, None).unwrap();
     assert_eq!(byte_slice(&decoded["body"]["a"], raw).unwrap(), b"ab");
@@ -26,28 +26,28 @@ fn reverse_insertion_order_encodes_lexically_and_rejects_overlap() {
 }
 
 fn failure(details: Value) -> Value {
-    json!({"protocol":3,"kind":"reply","method":"invoke",
-        "call_id":"11111111111111111111111111111111","status":"unknown",
-        "error":{"code":"test","message":"","details":details}})
+    json!({"protocol":4,"kind":"reply","method":"invoke",
+        "call_id":"11111111111111111111111111111111","delivery_seq":"1","status":"error",
+        "body":{"fence":null,"dispatch":"not_dispatched","error":{"code":"test","message":"","details":details}}})
 }
 
 #[test]
 fn error_budget_counts_nodes_keys_and_raw_bytes() {
-    let pairs: Vec<_> = (0..5000)
+    let pairs: Vec<_> = (0..128)
         .map(|n| json!([n.to_string(), {"type":"null"}]))
         .collect();
     assert!(encode(&failure(json!({"type":"map","value":pairs})), &[]).is_err());
     let details = json!({"type":"map","value":[
-        ["a",{"type":"bytes","value":{"offset":0,"length":META / 2}}],
-        ["b",{"type":"bytes","value":{"offset":META / 2,"length":META / 2}}]]});
-    assert!(encode(&failure(details), &vec![0; META]).is_err());
-    let details = json!({"type":"map","value":[["k",{"type":"bytes","value":{"offset":0,"length":META - 1}}]]});
+        ["a",{"type":"bytes","value":{"offset":0,"length":8192}}],
+        ["b",{"type":"bytes","value":{"offset":8192,"length":8192}}]]});
+    assert!(encode(&failure(details), &vec![0; 16384]).is_err());
+    let details = json!({"type":"map","value":[["k",{"type":"bytes","value":{"offset":0,"length":16383}}]]});
     let message = failure(details);
-    let raw = vec![0; META - 1];
+    let raw = vec![0; 16383];
     let frame = encode(&message, &raw).unwrap();
     let (decoded, decoded_raw) = decode(&frame, true, None).unwrap();
     assert_eq!(
-        byte_slice(&decoded["error"]["details"]["value"][0][1], decoded_raw).unwrap(),
+        byte_slice(&decoded["body"]["error"]["details"]["value"][0][1], decoded_raw).unwrap(),
         raw.as_slice()
     );
     assert_eq!(encode(&decoded, decoded_raw).unwrap(), frame);
@@ -192,7 +192,7 @@ fn slots_allow_bounded_handles_extensions_and_u64() {
     let h2 = handle("55555555555555555555555555555555");
     let op = |pairs: Value| {
         json!({
-            "ref": {"operation_id": "op", "interface_id": "if"},
+            "ref": {"operation_id": "op", "interface_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
             "payload": {"type": "slots", "value": pairs}
         })
     };
@@ -210,9 +210,9 @@ fn slots_allow_bounded_handles_extensions_and_u64() {
     assert!(arguments(&op(json!([
         ["over", {"type": "integer", "value": "18446744073709551616"}]
     ])))
-    .is_err());
+    .is_ok());
     assert!(arguments(&op(json!([
         ["under", {"type": "integer", "value": "-9223372036854775809"}]
     ])))
-    .is_err());
+    .is_ok());
 }

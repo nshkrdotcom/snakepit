@@ -1,7 +1,6 @@
-"""Exclusive, monotonic client lease; Python execution is never cancelled here."""
-
-import threading
-from uuid import uuid4
+"""Pure monotonic grant decisions. Time and identity are supplied by the shell."""
+from . import require
+from .context import MAX_MS
 
 
 class LeaseError(ValueError):
@@ -10,112 +9,55 @@ class LeaseError(ValueError):
         super().__init__(code)
 
 
-class Lease:
-    def __init__(self, *, ttl_ms=30_000):
-        if type(ttl_ms) is not int or not 300 <= ttl_ms <= 300_000:
-            raise ValueError("session TTL must be between 300 and 300000 milliseconds")
-        self.ttl_ms = ttl_ms
-        self._lock = threading.Lock()
-        self._session = None
-        self._unsafe = False
+class Grant:
+    def __init__(self, request, *, process_origin, configured_hard_ms, now):
+        require(type(request) is dict and set(request) == {
+            "mode", "grant_ms", "ttl_ms", "hard_ms", "cleanup_reserve_ms"})
+        require(request["mode"] in ("linked", "managed_lease", "fixed"))
+        for key in ("grant_ms", "hard_ms", "cleanup_reserve_ms"):
+            require(type(request[key]) is int and 0 < request[key] <= MAX_MS)
+        require(request["cleanup_reserve_ms"] < request["grant_ms"])
+        ttl = request["ttl_ms"]
+        if request["mode"] == "managed_lease":
+            require(type(ttl) is int and 3000 <= ttl <= 300000
+                    and request["grant_ms"] == ttl and request["cleanup_reserve_ms"] < ttl)
+        else:
+            require(ttl is None)
+        self.selected = dict(request, hard_ms=min(configured_hard_ms, request["hard_ms"]))
+        self.process_origin = process_origin
+        self.hard_until = process_origin + self.selected["hard_ms"] / 1000
+        self.until = min(self.hard_until, now + request["grant_ms"] / 1000)
+        self.last_renewal = None
+        self.last_receipt = None
+        self.check(now)
 
-    def open(self, client_id, now):
-        with self._lock:
-            if self._unsafe:
-                raise LeaseError("incarnation_retired")
-            if self._session is not None:
-                if self._session["client_id"] != client_id:
-                    raise LeaseError("session_busy")
-                # Hello is idempotent only for the same random claim nonce.
-                # A duplicate cannot extend or revive a claim.
-                session = self._live(self._session["session_id"], now)
-                return {"session_id": session["session_id"], "lease_ms": self.ttl_ms}
-            self._session = dict(
-                session_id=uuid4().hex,
-                client_id=client_id,
-                sequence=0,
-                call=None,
-                deadline=now + self.ttl_ms / 1000,
-                active=False,
-                closing=False,
-                cleaning=False,
-                quarantined=False,
-            )
-            return {"session_id": self._session["session_id"], "lease_ms": self.ttl_ms}
+    def check(self, now, budget_ms=0):
+        reserve = self.selected["cleanup_reserve_ms"] / 1000
+        if now >= min(self.until, self.hard_until):
+            raise LeaseError("grant_expired")
+        if now + budget_ms / 1000 + reserve >= min(self.until, self.hard_until):
+            raise LeaseError("grant_too_short")
 
-    def _live(self, session_id, now):
-        session = self._session
-        if session is None or session["session_id"] != session_id:
-            raise LeaseError("session_lost")
-        if now >= session["deadline"]:
-            session["closing"] = True
-            self._unsafe = True
-        if session["closing"] or session["quarantined"]:
-            raise LeaseError("session_lost")
-        return session
+    def remaining(self, now):
+        self.check(now)
+        return dict(grant_remaining_ms=int((self.until - now) * 1000),
+                    hard_remaining_ms=int((self.hard_until - now) * 1000))
 
-    def renew(self, session_id, sequence, call_id, now):
-        with self._lock:
-            session = self._live(session_id, now)
-            if type(sequence) is not int or not 1 <= sequence < 2**64 or not call_id:
-                raise LeaseError("sequence")
-            if sequence == session["sequence"] and call_id == session["call"]:
-                return self.ttl_ms
-            if sequence != session["sequence"] + 1:
-                raise LeaseError("sequence")
-            session.update(
-                sequence=sequence, call=call_id, deadline=now + self.ttl_ms / 1000
-            )
-            return self.ttl_ms
-
-    def begin(self, session_id, now):
-        with self._lock:
-            session = self._live(session_id, now)
-            if session["active"]:
-                raise LeaseError("worker_busy")
-            session["active"] = True
-
-    def finish(self, session_id, now=None):
-        with self._lock:
-            if self._session and self._session["session_id"] == session_id:
-                self._session["active"] = False
-                if now is not None:
-                    self._live(session_id, now)
-
-    def close(self, session_id, *, unsafe=False, now=None):
-        with self._lock:
-            if self._session is None or self._session["session_id"] != session_id:
-                raise LeaseError("session_lost")
-            self._unsafe |= (
-                unsafe
-                or self._session["active"]
-                or (now is not None and now >= self._session["deadline"])
-            )
-            self._session["closing"] = True
-
-    def claim_cleanup(self, now):
-        with self._lock:
-            session = self._session
-            if session is None:
-                return None
-            if now >= session["deadline"]:
-                session["closing"] = True
-                self._unsafe = True
-            if session["closing"] and not any(
-                session[k] for k in ("active", "cleaning", "quarantined")
-            ):
-                session["cleaning"] = True
-                return session["session_id"]
-            return None
-
-    def cleanup_finished(self, session_id, success):
-        with self._lock:
-            session = self._session
-            if session and session["session_id"] == session_id:
-                if success:
-                    self._session = None
-                else:
-                    # A failed finalizer retains ownership obligations. A hung
-                    # finalizer never gets here; both cases prevent re-admission.
-                    self._unsafe = True
-                    session["quarantined"] = True
+    def renew(self, seq, call_id, now):
+        self.check(now)
+        if self.selected["mode"] != "managed_lease":
+            raise LeaseError("renewal_not_allowed")
+        if type(seq) is not int or not 1 <= seq < 2**64:
+            raise LeaseError("renewal_sequence_invalid")
+        if self.last_renewal is not None:
+            old_seq, _ = self.last_renewal
+            if (seq, call_id) == self.last_renewal:
+                return dict(self.last_receipt)
+            if seq != old_seq + 1:
+                raise LeaseError("renewal_sequence_invalid")
+        elif seq != 1:
+            raise LeaseError("renewal_sequence_invalid")
+        self.until = min(self.hard_until, now + self.selected["ttl_ms"] / 1000)
+        self.last_renewal = (seq, call_id)
+        self.last_receipt = self.remaining(now)
+        return dict(self.last_receipt)

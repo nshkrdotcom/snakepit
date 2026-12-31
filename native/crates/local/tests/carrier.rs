@@ -81,7 +81,7 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     let mut output = child.stdout.take().unwrap();
     match case {
         History::Oversize | History::PartialController => {
-            let prefix = ((LIMIT + 1) as u32).to_be_bytes();
+            let prefix = ((LIMIT + 9) as u32).to_be_bytes();
             if matches!(case, History::Oversize) {
                 // The controller stays open: reject before reading the body.
                 input.write_all(&prefix).await?;
@@ -104,7 +104,8 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     } else {
         pid
     };
-    let mut setup = expected.to_be_bytes().to_vec();
+    let mut setup = b"PREP".to_vec();
+    setup.extend_from_slice(&10000u32.to_be_bytes());
     setup.extend_from_slice(&boot);
     send(&mut input, &setup).await?;
     assert_eq!(packet(&mut output).await?, b"bound");
@@ -112,6 +113,8 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
         "snakepit-{:032x}",
         u128::from_be_bytes(boot[..16].try_into().unwrap())
     );
+    let mut binding=b"BIND".to_vec();binding.extend_from_slice(&expected.to_be_bytes());
+    send(&mut input,&binding).await?;
     let mut peer = connect(&name)?;
     if matches!(case, History::WrongPid | History::WrongProof) {
         if matches!(case, History::WrongProof) {
@@ -133,7 +136,8 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
         History::Roundtrip(size) => size,
         _ => 5,
     });
-    send(&mut input, &data).await?;
+    let mut command=b"SEND".to_vec();command.extend_from_slice(&5000u32.to_be_bytes());command.extend_from_slice(&data);
+    send(&mut input, &command).await?;
     let mut received = vec![0; data.len()];
     peer.read_exact(&mut received).await?;
     assert_eq!(received, data);

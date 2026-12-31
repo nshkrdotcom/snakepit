@@ -7,12 +7,12 @@ defmodule Snakepit.Core.Frame do
   @max_depth 112
   @max_typed_depth 32
   @magic <<"PG3", 0>>
-  @protocol 3
+  @protocol 4
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
   @u64_min 9_223_372_036_854_775_808
   @u64_max 18_446_744_073_709_551_615
-  @methods ~w(hello invoke renew close cancel settlement)
+  @methods ~w(hello invoke renew close)
   @handle ~w(authority_id authority_epoch domain_id domain_epoch scope_id scope_generation owner_id id kind)
   @slot_ident ~r/\A[A-Za-z_][A-Za-z0-9_]{0,63}\z/
   @decimal ~r/\A(?:0|-?[1-9][0-9]*)\z/
@@ -45,22 +45,42 @@ defmodule Snakepit.Core.Frame do
   @v_ext 0x1C
   @v_slots 0x1D
 
-  def protocol_version, do: @protocol
+  def codec_version, do: 3
 
-  def encode(message) do
+  defp bounds(opts) do
+    selected = Keyword.get(opts, :limits, %{}) || %{}
+    %{frame_bytes: min(@cap, Map.get(selected, "frame_bytes", @cap)),
+      wire_nodes: min(@max_nodes, Map.get(selected, "wire_nodes", @max_nodes)),
+      wire_depth: min(@max_depth, Map.get(selected, "wire_depth", @max_depth)),
+      field_bytes: min(@meta, Map.get(selected, "metadata_field_bytes", @meta)),
+      text_bytes: min(@max_text_bytes, Map.get(selected, "metadata_total_bytes", @max_text_bytes))}
+  end
+
+  def encode(message, opts \\ []) do
+    limits = bounds(opts)
     true = root?(message)
     :ok = context(message, linked: true)
-    {body, _budget} = enc_generic(message, 0, {0, 0})
+    {body, _budget} = enc_generic(message, 0, {0, 0, limits})
     total = 4 + IO.iodata_length(body)
-    true = total in 5..@cap
+    true = total in 5..limits.frame_bytes
     IO.iodata_to_binary([<<total::32>>, @magic, body])
   end
 
+  @doc "Canonical generic PG3 map payload for a locally validated identity record."
+  def canonical_map_payload(record) when is_map(record) and not is_struct(record) do
+    true = not Map.has_key?(record, "type")
+    {body, _} = enc_generic(record, 0, {0, 0, bounds([])})
+    payload = IO.iodata_to_binary([@magic, body])
+    true = byte_size(payload) in 1..4096
+    payload
+  end
+
   def decode(data, opts \\ []) do
-    true = is_binary(data) and byte_size(data) in 9..(@cap + 4)
+    limits = bounds(opts)
+    true = is_binary(data) and byte_size(data) in 9..(limits.frame_bytes + 4)
     <<size::32, @magic, payload::binary>> = data
-    true = size == byte_size(data) - 4 and size in 5..@cap
-    {result, <<>>, _budget} = dec_generic(payload, 0, {0, 0})
+    true = size == byte_size(data) - 4 and size in 5..limits.frame_bytes
+    {result, <<>>, _budget} = dec_generic(payload, 0, {0, 0, limits})
     true = root?(result)
     :ok = context(result, opts)
     {:ok, result}
@@ -74,38 +94,69 @@ defmodule Snakepit.Core.Frame do
 
   def feed(buffer, chunk, opts)
       when is_binary(buffer) and is_binary(chunk) and byte_size(buffer) <= @cap + 4 and
-             byte_size(chunk) <= @cap + 4,
-      do: split(buffer <> chunk, opts, [])
+             byte_size(chunk) <= @cap + 4 do
+    ingress(buffer, chunk, opts, [], 0)
+  end
 
   def feed(_, _, _), do: :error
 
-  defp split(<<size::32, _::binary>>, _, _) when size not in 5..@cap, do: :error
-
-  defp split(<<_size::32, magic::binary-size(4), _::binary>>, _, _) when magic != @magic,
-    do: :error
-
-  defp split(<<size::32, body::binary-size(size), rest::binary>>, opts, acc) do
-    with {:ok, message} <- decode(<<size::32, body::binary>>, opts),
-         do: split(rest, opts, [message | acc])
+  # Decode one bounded physical frame at a time. A legal final fragment followed
+  # by another frame must not be rejected merely because their sum exceeds one
+  # frame's limit. The per-turn 32-frame budget leaves bounded input for the next
+  # drain, rather than allocating an unbounded list of tiny decoded messages.
+  defp ingress(buffer, chunk, opts, acc, count) when count == 32 do
+    remaining = buffer <> chunk
+    if byte_size(remaining) <= bounds(opts).frame_bytes + 4,
+      do: {:ok, Enum.reverse(acc), remaining}, else: :error
   end
-
-  defp split(rest, _, acc), do: {:ok, Enum.reverse(acc), rest}
+  defp ingress(buffer, chunk, opts, acc, count) when byte_size(buffer) < 4 do
+    n = min(4 - byte_size(buffer), byte_size(chunk))
+    <<prefix::binary-size(n), rest::binary>> = chunk
+    combined = buffer <> prefix
+    if byte_size(combined) < 4,
+      do: {:ok, Enum.reverse(acc), combined}, else: ingress(combined, rest, opts, acc, count)
+  end
+  defp ingress(<<size::32, _::binary>> = buffer, chunk, opts, acc, count) do
+    need = size + 4 - byte_size(buffer)
+    cond do
+      size < 5 or size > bounds(opts).frame_bytes -> :error
+      need < 0 ->
+        <<frame::binary-size(size + 4), tail::binary>> = buffer
+        case decode(frame, opts) do
+          {:ok, message} -> ingress(tail, chunk, opts, [message | acc], count + 1)
+          _ -> :error
+        end
+      true ->
+        n = min(need, byte_size(chunk))
+        <<prefix::binary-size(n), rest::binary>> = chunk
+        frame = buffer <> prefix
+        cond do
+          byte_size(frame) >= 8 and binary_part(frame, 4, 4) != @magic -> :error
+          n < need -> {:ok, Enum.reverse(acc), frame}
+          true ->
+            case decode(frame, opts) do
+              {:ok, message} -> ingress("", rest, opts, [message | acc], count + 1)
+              _ -> :error
+            end
+        end
+    end
+  end
 
   # ---------------------------------------------------------------------------
   # Budget helpers (identical across Elixir, Rust, and Python)
   # ---------------------------------------------------------------------------
 
-  defp charge_nodes({nodes, text}, delta) do
+  defp charge_nodes({nodes, text, limits}, delta) do
     next = nodes + delta
-    if next > @max_nodes, do: throw(:frame_error)
-    {next, text}
+    if next > limits.wire_nodes, do: throw(:frame_error)
+    {next, text, limits}
   end
 
-  defp charge_text({nodes, text}, len, max_len) do
-    if len > max_len, do: throw(:frame_error)
+  defp charge_text({nodes, text, limits}, len, max_len) do
+    if len > min(max_len, limits.field_bytes), do: throw(:frame_error)
     next = text + len
-    if next > @max_text_bytes, do: throw(:frame_error)
-    {nodes, next}
+    if next > limits.text_bytes, do: throw(:frame_error)
+    {nodes, next, limits}
   end
 
   defp charge_str(budget, str, max_len \\ @meta, min_len \\ 0) do
@@ -119,7 +170,7 @@ defmodule Snakepit.Core.Frame do
   # Encoder
   # ---------------------------------------------------------------------------
 
-  defp enc_generic(_, depth, _) when depth > @max_depth, do: throw(:frame_error)
+  defp enc_generic(_, depth, {_, _, %{wire_depth: cap}}) when depth > cap, do: throw(:frame_error)
   defp enc_generic(nil, _, budget), do: {<<@t_null>>, charge_nodes(budget, 1)}
   defp enc_generic(false, _, budget), do: {<<@t_false>>, charge_nodes(budget, 1)}
   defp enc_generic(true, _, budget), do: {<<@t_true>>, charge_nodes(budget, 1)}
@@ -143,7 +194,7 @@ defmodule Snakepit.Core.Frame do
   defp enc_generic(list, depth, budget) when is_list(list) do
     len = length(list)
     budget = charge_nodes(budget, 1)
-    if elem(budget, 0) + len > @max_nodes, do: throw(:frame_error)
+    if elem(budget, 0) + len > elem(budget, 2).wire_nodes, do: throw(:frame_error)
 
     {parts, budget} =
       Enum.map_reduce(list, budget, fn item, acc ->
@@ -174,7 +225,7 @@ defmodule Snakepit.Core.Frame do
   defp enc_object(map, depth, budget) do
     count = map_size(map)
     budget = charge_nodes(budget, 1)
-    if elem(budget, 0) + count * 2 > @max_nodes, do: throw(:frame_error)
+    if elem(budget, 0) + count * 2 > elem(budget, 2).wire_nodes, do: throw(:frame_error)
 
     {parts, budget} =
       map
@@ -203,7 +254,7 @@ defmodule Snakepit.Core.Frame do
     {[<<@v_slots, count::32>> | parts], budget}
   end
 
-  defp enc_typed(_, depth, tdepth, _) when depth > @max_depth or tdepth > @max_typed_depth,
+  defp enc_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}}) when depth > cap or tdepth > @max_typed_depth,
     do: throw(:frame_error)
 
   defp enc_typed(%{"type" => "null"}, _, _, budget),
@@ -327,7 +378,7 @@ defmodule Snakepit.Core.Frame do
   # Decoder (strict pre-allocation checks on every container & string)
   # ---------------------------------------------------------------------------
 
-  defp dec_generic(_, depth, _) when depth > @max_depth, do: throw(:frame_error)
+  defp dec_generic(_, depth, {_, _, %{wire_depth: cap}}) when depth > cap, do: throw(:frame_error)
 
   defp dec_generic(<<@t_null, rest::binary>>, _, budget),
     do: {nil, rest, charge_nodes(budget, 1)}
@@ -359,7 +410,7 @@ defmodule Snakepit.Core.Frame do
   defp dec_generic(<<@t_list, count::32, rest::binary>>, depth, budget) do
     budget = charge_nodes(budget, 1)
 
-    if count > byte_size(rest) or elem(budget, 0) + count > @max_nodes,
+    if count > byte_size(rest) or elem(budget, 0) + count > elem(budget, 2).wire_nodes,
       do: throw(:frame_error)
 
     dec_generic_list(count, rest, depth + 1, budget, [])
@@ -368,7 +419,7 @@ defmodule Snakepit.Core.Frame do
   defp dec_generic(<<@t_obj, count::32, rest::binary>>, depth, budget) do
     budget = charge_nodes(budget, 1)
 
-    if count * 5 > byte_size(rest) or elem(budget, 0) + count * 2 > @max_nodes,
+    if count * 5 > byte_size(rest) or elem(budget, 0) + count * 2 > elem(budget, 2).wire_nodes,
       do: throw(:frame_error)
 
     {map, rest, budget} = dec_generic_obj(count, rest, depth + 1, budget, nil, %{})
@@ -384,7 +435,7 @@ defmodule Snakepit.Core.Frame do
   defp dec_generic(<<@v_slots, count::32, rest::binary>>, depth, budget) when count <= 64 do
     budget = charge_nodes(budget, 1)
 
-    if count * 6 > byte_size(rest) or elem(budget, 0) + count * 2 > @max_nodes,
+    if count * 6 > byte_size(rest) or elem(budget, 0) + count * 2 > elem(budget, 2).wire_nodes,
       do: throw(:frame_error)
 
     {pairs, rest, budget} = dec_slots(count, rest, depth + 1, budget, nil, [])
@@ -443,7 +494,7 @@ defmodule Snakepit.Core.Frame do
 
   defp dec_slots(_, _, _, _, _, _), do: throw(:frame_error)
 
-  defp dec_typed(_, depth, tdepth, _) when depth > @max_depth or tdepth > @max_typed_depth,
+  defp dec_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}}) when depth > cap or tdepth > @max_typed_depth,
     do: throw(:frame_error)
 
   defp dec_typed(<<@v_null, rest::binary>>, _, _, budget),
@@ -496,7 +547,7 @@ defmodule Snakepit.Core.Frame do
        when count <= 10_000 do
     budget = charge_nodes(budget, 1)
 
-    if count > byte_size(rest) or elem(budget, 0) + count > @max_nodes,
+    if count > byte_size(rest) or elem(budget, 0) + count > elem(budget, 2).wire_nodes,
       do: throw(:frame_error)
 
     {items, rest, budget} = dec_typed_list(count, rest, depth + 1, tdepth + 1, budget, [])
@@ -507,7 +558,7 @@ defmodule Snakepit.Core.Frame do
        when count <= 10_000 do
     budget = charge_nodes(budget, 1)
 
-    if count * 5 > byte_size(rest) or elem(budget, 0) + count * 2 > @max_nodes,
+    if count * 5 > byte_size(rest) or elem(budget, 0) + count * 2 > elem(budget, 2).wire_nodes,
       do: throw(:frame_error)
 
     {pairs, rest, budget} =
@@ -759,56 +810,64 @@ defmodule Snakepit.Core.Frame do
     _ -> false
   end
 
+  defp error_budget?(value) do
+    {nodes, bytes} = portable_budget(value, 0, {0, 0})
+    nodes <= 256 and bytes <= 16_384 and error_depth?(value, 0)
+  rescue _ -> false end
+  defp error_depth?(_, depth) when depth > 8, do: false
+  defp error_depth?(%{"type" => "extension", "value" => value}, depth), do: error_depth?(value, depth + 1)
+  defp error_depth?(%{"type" => "list", "value" => values}, depth), do: Enum.all?(values, &error_depth?(&1, depth + 1))
+  defp error_depth?(%{"type" => "map", "value" => pairs}, depth), do: Enum.all?(pairs, fn [_, value] -> depth + 1 <= 8 and error_depth?(value, depth + 1) end)
+  defp error_depth?(_, _), do: true
+
   defp error?(value) do
     fields?(value, ~w(code message details)) and text?(value["code"], 256, 1) and
       text?(value["message"], 4096, 0) and is_map(value["details"]) and
       value["details"]["type"] == "map" and typed?(value["details"], false, 0) and
-      portable?(value["details"])
+      portable?(value["details"]) and error_budget?(value["details"])
   end
 
   defp root?(%{"type" => _} = value), do: typed?(value, true, 0)
 
-  defp root?(%{"protocol" => @protocol, "method" => method, "call_id" => call} = value)
-       when method in @methods do
-    identity?(call) and
+  defp root?(%{"protocol" => @protocol, "method" => method, "call_id" => call,
+               "delivery_seq" => sequence} = value) when method in @methods do
+    identity?(call) and sequence?(sequence) and is_map(value["body"]) and
       case {value["kind"], value["status"]} do
-        {"request", nil} ->
-          fields?(value, ~w(protocol kind method call_id body)) and is_map(value["body"])
-
-        {"reply", "ok"} ->
-          fields?(value, ~w(protocol kind method call_id status body)) and is_map(value["body"])
-
-        {"reply", status} when status in ["rejected", "unknown"] ->
-          fields?(value, ~w(protocol kind method call_id status error)) and error?(value["error"])
-
-        _ ->
-          false
+        {"request", nil} -> fields?(value, ~w(protocol kind method call_id delivery_seq body))
+        {"reply", status} when status in ["ok", "error"] ->
+          fields?(value, ~w(protocol kind method call_id delivery_seq status body)) and
+            (status == "ok" or (fields?(value["body"], ~w(fence dispatch error)) and
+              value["body"]["dispatch"] in ~w(not_dispatched possibly_dispatched) and error?(value["body"]["error"])))
+        _ -> false
       end
   end
-
   defp root?(_), do: false
 
-  defp context(%{"method" => "hello", "body" => body} = message, opts) do
-    ttl =
-      Map.fetch!(body, if(message["kind"] == "request", do: "session_ttl_ms", else: "lease_ms"))
-
-    case body["session_lifetime"] do
-      "linked" -> true = opts[:linked] == true and is_nil(ttl)
-      "lease" -> true = ttl in 300..300_000
+  defp sequence?(sequence) when is_binary(sequence) and byte_size(sequence) in 1..20 do
+    case Integer.parse(sequence) do
+      {n, ""} when n >= 0 and n <= 18_446_744_073_709_551_615 -> Integer.to_string(n) == sequence
+      _ -> false
     end
+  end
+  defp sequence?(_), do: false
 
+  defp context(message, opts) do
+    if message["method"] == "hello" and message["kind"] == "request" do
+      true = Keyword.get(opts, :linked, false) or
+        get_in(message, ["body", "session_grant", "mode"]) != "linked"
+    end
     if request = opts[:request] do
-      keys =
-        ~w(worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime)
-
-      true =
-        request["call_id"] == message["call_id"] and
-          Enum.all?(keys, &(Map.has_key?(body, &1) and Map.has_key?(request["body"], &1))) and
-          Map.take(request["body"], keys) == Map.take(body, keys)
+      true = Enum.all?(~w(protocol method call_id delivery_seq), &(message[&1] == request[&1]))
+      if request["method"] == "hello" and message["status"] == "ok" do
+        sent = request["body"]
+        received = message["body"]
+        true = Enum.all?(~w(client_id release_id deployment_sha256 codec_version access_profile session_principal),
+          &(received[&1] == sent[&1]))
+        true = Enum.all?(~w(worker_id authority_id authority_epoch custody_ref),
+          &(get_in(received, ["fence", &1]) == sent[&1]))
+      end
     end
-
     :ok
   end
 
-  defp context(_, _), do: :ok
 end

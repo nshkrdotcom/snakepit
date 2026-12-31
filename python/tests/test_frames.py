@@ -7,24 +7,27 @@ from snakepit_guest import decode, encode
 class Frames(unittest.TestCase):
     def test_corpus_envelope_is_unicode_scalar_json(self):
         corpus = json.loads(
-            (Path(__file__).parents[2] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
+            (Path(__file__).parents[1] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
         )
         # Invalid wire JSON belongs in frame_hex, not the enclosing document.
         json.dumps(corpus, ensure_ascii=False).encode("utf-8")
 
     def test_contract(self):
-        from snakepit_guest.lease import Lease, LeaseError
+        from snakepit_guest.lease import Grant, LeaseError
 
-        lease = Lease(ttl_ms=500)
-        session = lease.open("client", 0)["session_id"]
-        self.assertEqual(lease.renew(session, 1, "one", 0.25), 500)
-        self.assertEqual(lease.renew(session, 1, "one", 0.6), 500)
+        grant = Grant(dict(mode="managed_lease", grant_ms=3000, ttl_ms=3000,
+            hard_ms=8000, cleanup_reserve_ms=500), process_origin=0,
+            configured_hard_ms=8000, now=0)
+        grant.renew(1, "one", 1)
+        deadline = grant.until
+        grant.renew(1, "one", 2)
+        self.assertEqual(grant.until, deadline)
         with self.assertRaises(LeaseError):
-            lease.renew(session, 1, "other", 0.6)
+            grant.renew(1, "other", 2)
         with self.assertRaises(LeaseError):
-            lease.renew(session, 2, "late", 0.75)
+            grant.renew(2, "late", 4)
         cases = json.loads(
-            (Path(__file__).parents[2] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
+            (Path(__file__).parents[1] / "contracts/frame-vectors.json").read_text(encoding="utf-8")
         )["vectors"]
         requests = {v["name"]: v.get("metadata") for v in cases}
         for v in cases:
@@ -60,6 +63,7 @@ if __name__ == "__main__":
                     result = {"accepted": False}
                 else:
                     result = {"accepted": True, "frame_hex": encode(value).hex()}
+                result["name"] = row["name"]
                 print(json.dumps(result, separators=(",", ":")))
     else:
         unittest.main()

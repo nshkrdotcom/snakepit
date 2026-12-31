@@ -6,22 +6,6 @@ defmodule Snakepit.Worker.Transport do
   """
   alias Snakepit.Core.{Contract, Error}
 
-  def session(id, _route, opts) do
-    binding = opts[:binding]
-
-    with true <- Contract.id?(id) and is_atom(binding) and not is_nil(binding),
-         true <- Code.ensure_loaded?(binding),
-         true <-
-           Enum.all?(
-             [connect: 3, enqueue: 2, disconnect: 2],
-             fn {name, arity} -> function_exported?(binding, name, arity) end
-           ) do
-      {:ok, Keyword.merge(opts, id: id, binding: binding, session_profile: :multiplex)}
-    else
-      _ -> Error.deferred("binding.session")
-    end
-  end
-
   def endpoint(id, route, opts) when is_atom(route) and not is_nil(route) do
     binding = opts[:binding]
 
@@ -30,7 +14,7 @@ defmodule Snakepit.Worker.Transport do
         {:error, Error.new(:invalid_worker)}
 
       not is_atom(binding) or is_nil(binding) or not Code.ensure_loaded?(binding) ->
-        Error.deferred("binding.#{route}")
+        {:error, Error.new(:invalid_binding)}
 
       not Enum.all?(
         [connect: 1, execute: 2, disconnect: 1],

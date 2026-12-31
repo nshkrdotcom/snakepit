@@ -1,14 +1,27 @@
 [package]
 name = "snakepit-guest"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-publish = false
+license = "MIT"
+repository = "https://github.com/nshkrdotcom/snakepit"
+rust-version = "1.98"
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "LICENSE"]
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(snakepit_qualification)'] }
+
+[features]
+default = []
+tls = ["dep:rustls"]
 
 [dependencies]
+rustls = { version = "=0.23.49", optional = true, default-features = false, features = ["std", "ring"] }
+hmac = "0.12"
+sha2 = "0.10"
 serde_json = "1"
-snakepit-wire = { path = "../wire" }
+snakepit-wire = { path = "../wire", version = "=2.0.0" }
 getrandom = "0.4"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Networking_WinSock"] }

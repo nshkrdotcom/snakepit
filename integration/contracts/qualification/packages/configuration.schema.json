@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snake.packages.configuration/1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cargo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "python": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cargo_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mix_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "python_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hex_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cargo",
+        "mix",
+        "python",
+        "cargo_version",
+        "mix_version",
+        "python_version",
+        "hex_version"
+      ]
+    },
+    "external": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cargo_registry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hex_home": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wheels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "runtime_wheels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "build_requirements": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime_requirements": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cargo_registry",
+        "hex_home",
+        "wheels",
+        "runtime_wheels",
+        "build_requirements",
+        "runtime_requirements"
+      ]
+    },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "enum": [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc"
+          ]
+        },
+        "variant": {
+          "enum": [
+            "full",
+            "lean"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "source",
+            "prebuilt"
+          ]
+        },
+        "bundle": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "directory": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "manifest_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "directory",
+                "manifest_sha256"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "target",
+        "variant",
+        "mode",
+        "bundle"
+      ]
+    },
+    "host_inputs": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_manifests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sub": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "path",
+            "sha256"
+          ]
+        },
+        "snakepit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "path",
+            "sha256"
+          ]
+        },
+        "snakebridge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "path",
+            "sha256"
+          ]
+        }
+      },
+      "required": [
+        "sub",
+        "snakepit",
+        "snakebridge"
+      ]
+    }
+  },
+  "required": [
+    "tools",
+    "external",
+    "native",
+    "host_inputs",
+    "source_manifests"
+  ]
+}

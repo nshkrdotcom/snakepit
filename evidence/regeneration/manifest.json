@@ -1,0 +1,14 @@
+[
+  {
+    "original_path": "native/Cargo.lock",
+    "evidence_path": "evidence/regeneration/native/Cargo.lock.original.txt",
+    "sha256": "b6cf1976b72d13204d8ca3387f7863edea55793cf551f1f7499a74e6ac5004b8",
+    "reason": "Incompatible original lock retained as historical bytes; actual approved tool resolver output required before executable/package use."
+  },
+  {
+    "original_path": "integration/contracts/mix.lock",
+    "evidence_path": "evidence/regeneration/integration/contracts/mix.lock.original.txt",
+    "sha256": "f17ad3dd9a0e6f9dcb5f702535ab42523186fffc08299b84110ee8c9ba2984c2",
+    "reason": "Incompatible original lock retained as historical bytes; actual approved tool resolver output required before executable/package use."
+  }
+]

@@ -1,354 +1,131 @@
 use super::*;
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-    io::{self, Cursor, Read, Write},
-    rc::Rc,
-};
+use std::{cell::{Cell,RefCell},collections::VecDeque,io::{self,Cursor,Read},rc::Rc};
 
 #[derive(Default)]
-struct Log {
-    events: Vec<&'static str>,
-    output: Vec<u8>,
-    fail: Option<&'static str>,
-    results: VecDeque<HandlerResult<(Value, Vec<u8>)>>,
-}
-struct TestHandler {
-    log: Rc<RefCell<Log>>,
-    clock: Rc<Cell<u64>>,
-}
+struct Log {events:Vec<&'static str>,output:Vec<u8>,fail:Option<&'static str>,results:VecDeque<HandlerResult<(Value,Vec<u8>)>>}
+struct TestHandler {log:Rc<RefCell<Log>>,clock:Rc<Cell<Instant>>}
 impl TestHandler {
-    fn action(&self, name: &'static str) {
-        let mut log = self.log.borrow_mut();
-        log.events.push(name);
-        assert_ne!(log.fail, Some(name), "injected {name}");
-    }
+    fn action(&self,name:&'static str){let mut log=self.log.borrow_mut();log.events.push(name);assert_ne!(log.fail,Some(name),"injected {name}");}
 }
 impl Handler for TestHandler {
-    fn invoke(&mut self, _: &Value, _: &[u8], _: u64) -> HandlerResult<(Value, Vec<u8>)> {
-        self.action("invoke");
-        if self.log.borrow().fail == Some("expire") {
-            self.clock.set(400);
-        }
-        self.log
-            .borrow_mut()
-            .results
-            .pop_front()
-            .unwrap_or_else(|| Ok((json!({"type":"null"}), vec![])))
+    fn invoke(&mut self,_:&Value,_:&[u8],_:u64)->HandlerResult<(Value,Vec<u8>)>{
+        self.action("invoke");if self.log.borrow().fail==Some("expire"){self.clock.set(self.clock.get()+Duration::from_secs(40));}
+        self.log.borrow_mut().results.pop_front().unwrap_or_else(||Ok((json!({"type":"null"}),vec![])))
     }
-    fn commit(&mut self) {
-        self.action("commit");
-    }
-    fn abort(&mut self) {
-        self.action("abort");
-    }
-    fn close(&mut self) {
-        self.action("close");
-    }
+    fn commit(&mut self){self.action("commit");}
+    fn abort(&mut self)->CleanupResult{self.action("abort");CleanupResult::Complete}
+    fn close(&mut self)->CleanupResult{self.action("close");CleanupResult::Complete}
 }
-struct Sink(Rc<RefCell<Log>>);
-impl Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut log = self.0.borrow_mut();
-        let (frame, _) = decode(bytes, true, None).map_err(|_| io::ErrorKind::InvalidData)?;
-        let method = frame["method"].as_str().unwrap();
-        if log.fail
-            == Some(if method == "hello" {
-                "hello_write"
-            } else {
-                "write"
-            })
-        {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        log.events.push(if method == "close" {
-            "close_reply"
-        } else {
-            "reply"
-        });
-        log.output.extend(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-fn request(method: &str, body: Value) -> Vec<u8> {
-    encode(&json!({"protocol":3,"kind":"request","method":method,"call_id":"11111111111111111111111111111111","body":body}), &[]).unwrap()
-}
-fn hello(worker: &str, leased: bool) -> Vec<u8> {
-    request(
-        "hello",
-        json!({
-            "client_id":"11111111111111111111111111111111", "worker_id":worker,
-            "authority_epoch":"22222222222222222222222222222222",
-            "domain_epoch":"33333333333333333333333333333333", "release_id":"r",
-            "deployment_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "session_lifetime":if leased { "lease" } else { "linked" },
-            "session_ttl_ms":if leased { json!(300) } else { Value::Null },
-            "max_frame_bytes":CAP, "required_capabilities":["copied","scoped_buffer","serial"]
-        }),
-    )
-}
-fn invocation() -> Value {
-    json!({"request_id":"44444444444444444444444444444444",
-        "attempt_id":"55555555555555555555555555555555", "budget_ms":1000,
-        "scope":null,"requirements":null,
-        "trace":{"trace_id":"66666666666666666666666666666666","span_id":"7777777777777777",
-        "parent_span_id":null,"trace_flags":"00","tracestate":null,"metadata":{"type":"map","value":[]}},
-        "operation":{"namespace":"test","name":"call","ref":null,"payload":{"type":"null"}}})
-}
-struct Source {
-    current: Cursor<Vec<u8>>,
-    next: VecDeque<&'static str>,
-    log: Rc<RefCell<Log>>,
-}
-impl Read for Source {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if self.current.position() as usize == self.current.get_ref().len() {
-            let Some(method) = self.next.pop_front() else {
-                return Ok(0);
-            };
-            let log = self.log.borrow();
-            let n = u32::from_be_bytes(log.output[..4].try_into().unwrap()) as usize;
-            let (hello, _) = decode(&log.output[..n + 4], true, None).unwrap();
-            let mut body = Map::new();
-            for key in [
-                "worker_id",
-                "authority_epoch",
-                "domain_epoch",
-                "session_id",
-                "incarnation_id",
-            ] {
-                body.insert(key.into(), hello["body"][key].clone());
-            }
-            let invoked = matches!(method, "invoke" | "bad_payload" | "oversize_payload");
+fn limits()->Value{let mut result=json!({});for(k,n)in context::LIMITS{result[k]=n.into();}result["live_handles"]=32.into();result["scopes"]=1.into();result}
+fn principal()->Value{json!({"kind":"local_host","subject":"application","tenant":null,"delegation_id":null})}
+fn descriptor()->GuestDescriptor{GuestDescriptor::new(json!({"release_id":"a".repeat(64),"deployment_sha256":"b".repeat(64),"codec_version":3,"guest_protocol":4,"allowed_access_profiles":["contract_bound"],"capabilities":{"copied":true,"serial":true,"scoped_buffer":true},"supported_limits":limits(),"configured_hard_ms":86400000,"session_principal_policy_ref":"controller"})).unwrap()}
+fn config()->TransportConfig{let mut c=TransportConfig::managed("controller".into(),principal()).unwrap();c.qualified_linked_custody=true;c}
+fn request(method:&str,body:Value,sequence:u64)->Vec<u8>{encode(&json!({"protocol":4,"kind":"request","method":method,"call_id":"1".repeat(32),"delivery_seq":sequence.to_string(),"body":body}),&[]).unwrap()}
+fn hello_packet(worker:&str)->Vec<u8>{request("hello",json!({"client_id":"1".repeat(32),"worker_id":worker,"authority_id":"a","authority_epoch":"2".repeat(32),"access_profile":"contract_bound","session_principal":principal(),"release_id":"a".repeat(64),"deployment_sha256":"b".repeat(64),"codec_version":3,"required_capabilities":["copied","scoped_buffer","serial"],"limits":limits(),"custody_ref":null,"session_grant":{"mode":"linked","grant_ms":30000,"ttl_ms":null,"hard_ms":86400000,"cleanup_reserve_ms":500},"launch_proof":null}),0)}
+fn invocation(attempt:u64)->Value{json!({"request_id":"request","attempt_id":format!("attempt-{attempt}"),"budget_ms":1000,"scope":null,"trace":{"trace_id":"6".repeat(32),"span_id":"7".repeat(16),"parent_span_id":null,"trace_flags":"00","tracestate":null,"metadata":{"type":"map","value":[]}},"operation":{"namespace":"test","name":"call","ref":null,"payload":{"type":"null"}}})}
+struct MemoryIo {input:Cursor<Vec<u8>>,next:VecDeque<&'static str>,sequence:u64,log:Rc<RefCell<Log>>,fragment:usize}
+impl DeadlineIo for MemoryIo {
+    fn read(&mut self,bytes:&mut[u8],_:Instant)->io::Result<usize>{
+        if self.input.position() as usize==self.input.get_ref().len(){
+            let Some(method)=self.next.pop_front() else{return Ok(0)};
+            let fence={let log=self.log.borrow();let n=u32::from_be_bytes(log.output[..4].try_into().unwrap())as usize;
+                decode(&log.output[..n+4],true,None).unwrap().0["body"]["fence"].clone()};
+            let mut sequence=self.sequence;self.sequence+=1;
+            let mut body=json!({"fence":fence});
+            let invoked=method!="close";
             if invoked {
-                let mut value = invocation();
-                if method == "bad_payload" {
-                    value["operation"]["payload"]["extra"] = true.into();
+                let mut value=invocation(sequence);
+                match method {
+                    "bad_payload"=>value["operation"]["payload"]["extra"]=true.into(),
+                    "oversize_payload"=>value["operation"]["payload"]=json!({"type":"list","value":vec![json!({"type":"null"});10000]}),
+                    "duplicate"=>sequence=1,
+                    "known_attempt"=>value["attempt_id"]="attempt-1".into(),
+                    "gap"=>sequence+=1,
+                    "wrong_scope"=>value["scope"]=json!({"id":"incomplete"}),
+                    _=>{},
                 }
-                if method == "oversize_payload" {
-                    value["operation"]["payload"] =
-                        json!({"type":"list","value":vec![json!({"type":"null"});10000]});
-                }
-                body.insert("request".into(), value);
+                body["request"]=value;
             }
-            self.current = Cursor::new(request(
-                if invoked { "invoke" } else { method },
-                body.into(),
-            ));
+            self.input=Cursor::new(request(if invoked{"invoke"}else{"close"},body,sequence));
         }
-        self.current.read(bytes)
+        let n=bytes.len().min(self.fragment);self.input.read(&mut bytes[..n])
+    }
+    fn write(&mut self,bytes:&[u8],_:Instant)->io::Result<usize>{
+        let mut log=self.log.borrow_mut();
+        // Failure cuts are at the handoff of a complete production encoded frame.
+        if bytes.len()>=9 {if let Ok((frame,_))=decode(bytes,true,None){
+            let method=frame["method"].as_str().unwrap();
+            if log.fail==Some(if method=="hello"{"hello_write"}else{"write"}){return Err(io::ErrorKind::BrokenPipe.into());}
+            log.events.push(if method=="close"{"close_reply"}else{"reply"});
+        }}
+        let n=bytes.len().min(self.fragment);log.output.extend(&bytes[..n]);Ok(n)
+    }
+    fn retire(&mut self,_:Instant)->io::Result<()>{self.log.borrow_mut().events.push("transport_retired");Ok(())}
+}
+fn execute(initial:Vec<u8>,next:&[&'static str],log:Rc<RefCell<Log>>)->(Result<Instant>,CleanupResult){
+    let origin=Instant::now();let clock=Rc::new(Cell::new(origin));let mut owner=Owned::new();
+    let f_log=log.clone();let f_clock=clock.clone();
+    let mut factory=Some(move|_:SessionContext|{f_log.borrow_mut().events.push("factory");Ok(TestHandler{log:f_log,clock:f_clock})});
+    let mut io=MemoryIo{input:Cursor::new(initial),next:next.iter().copied().collect(),sequence:1,log,fragment:usize::MAX};
+    let result=run(&descriptor(),&config(),&mut io,None,None,origin,&"5".repeat(32),origin+Duration::from_secs(10),&mut factory,&mut owner,||{},||clock.get());
+    let cleanup=owner.close();assert_eq!(owner.close(),cleanup);io.retire(origin+Duration::from_secs(1)).unwrap();(result,cleanup)
+}
+fn count(log:&Rc<RefCell<Log>>,event:&'static str)->usize{log.borrow().events.iter().filter(|name|**name==event).count()}
+fn frames(log:&Rc<RefCell<Log>>)->Vec<Value>{let log=log.borrow();let mut bytes=log.output.as_slice();let mut result=vec![];while !bytes.is_empty(){let n=u32::from_be_bytes(bytes[..4].try_into().unwrap())as usize;result.push(decode(&bytes[..n+4],true,None).unwrap().0);bytes=&bytes[n+4..];}result}
+
+#[test]
+fn worker_identity_is_measured_in_utf8_bytes(){
+    for worker in ["w".into(),"a".repeat(128),"a".repeat(129),"a".repeat(256),"é".repeat(128)]{
+        let log=Rc::new(RefCell::new(Log::default()));assert!(execute(hello_packet(&worker),&["close"],log.clone()).0.is_ok());assert_eq!(count(&log,"close"),1);
+    }
+    for worker in [String::new(),"a".repeat(257),"é".repeat(129)]{
+        let log=Rc::new(RefCell::new(Log::default()));let (result,cleanup)=execute(hello_packet(&worker),&[],log.clone());assert!(result.is_err());assert_eq!(cleanup,CleanupResult::Complete);assert_eq!(count(&log,"factory"),0);
     }
 }
-use serde_json::Map;
-fn execute(initial: Vec<u8>, next: &[&'static str], log: Rc<RefCell<Log>>) -> Result<()> {
-    let clock = Rc::new(Cell::new(0));
-    let mut handler = Owned::new(TestHandler {
-        log: log.clone(),
-        clock: clock.clone(),
-    });
-    let mut source = Source {
-        current: Cursor::new(initial),
-        next: next.iter().copied().collect(),
-        log: log.clone(),
-    };
-    let mut sink = Sink(log);
-    let result = run(
-        "r",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        &mut source,
-        &mut sink,
-        &mut handler,
-        || clock.get(),
-    );
-    handler.finish(result)
-}
-fn count(log: &Rc<RefCell<Log>>, event: &'static str) -> usize {
-    log.borrow()
-        .events
-        .iter()
-        .filter(|name| **name == event)
-        .count()
-}
-
 #[test]
-fn worker_identity_is_measured_in_utf8_bytes() {
-    for worker in [
-        "w".into(),
-        "a".repeat(128),
-        "a".repeat(129),
-        "a".repeat(256),
-        "é".repeat(128),
-    ] {
-        let log = Rc::new(RefCell::new(Log::default()));
-        assert_eq!(
-            execute(hello(&worker, false), &["close"], log.clone()),
-            Ok(())
-        );
-        assert_eq!(count(&log, "close"), 1);
-    }
-    for worker in [String::new(), "a".repeat(257), "é".repeat(129)] {
-        let log = Rc::new(RefCell::new(Log::default()));
-        assert!(execute(hello(&worker, false), &[], log.clone()).is_err());
-        assert_eq!(count(&log, "close"), 1);
-        assert!(log.borrow().output.is_empty());
+fn bad_hello_eof_and_hello_write_close_once(){
+    for(initial,fail,constructed)in[(vec![],None,false),(hello_packet("w"),None,true),(hello_packet("w"),Some("hello_write"),true)]{
+        let log=Rc::new(RefCell::new(Log{fail,..Log::default()}));assert!(execute(initial,&[],log.clone()).0.is_err());assert_eq!(count(&log,"close"),usize::from(constructed));
     }
 }
-
 #[test]
-fn bad_hello_eof_and_hello_write_close_once() {
-    for (initial, fail) in [
-        (vec![], None),
-        (hello("w", false), None),
-        (hello("w", false), Some("hello_write")),
-    ] {
-        let log = Rc::new(RefCell::new(Log {
-            fail,
-            ..Log::default()
-        }));
-        assert!(execute(initial, &[], log.clone()).is_err());
-        assert_eq!(count(&log, "close"), 1);
+fn close_precedes_reply_panic_is_cached_and_never_awaits_trailing_eof(){
+    let log=Rc::new(RefCell::new(Log::default()));assert!(execute(hello_packet("w"),&["close","invoke"],log.clone()).0.is_ok());
+    assert_eq!(log.borrow().events,["factory","reply","close","close_reply","transport_retired"]);
+    let log=Rc::new(RefCell::new(Log{fail:Some("close"),..Log::default()}));let(result,cleanup)=execute(hello_packet("w"),&["close"],log.clone());assert!(result.is_ok());assert_eq!(cleanup,CleanupResult::Unresolved(CleanupReason::FinalizerFailed));assert_eq!(count(&log,"close"),1);assert_eq!(frames(&log)[1]["body"]["cleanup"]["state"],"unresolved");
+}
+#[test]
+fn provisional_cleanup_covers_panic_commit_encode_and_expiry(){
+    for(fail,result)in[(Some("invoke"),None),(Some("commit"),None),(Some("expire"),None),(None,Some(Ok((json!({"type":"bytes","value":{"offset":0,"length":1}}),vec![])))),(None,Some(Err(HandlerError::Protocol("integrity"))))]{
+        let log=Rc::new(RefCell::new(Log{fail,results:result.into_iter().collect(),..Log::default()}));assert!(execute(hello_packet("w"),&["invoke"],log.clone()).0.is_err());assert_eq!(count(&log,"abort"),1);assert_eq!(count(&log,"close"),1);assert_eq!(count(&log,"reply"),1);
     }
 }
-
 #[test]
-fn close_precedes_reply_and_close_panic_is_not_retried() {
-    let log = Rc::new(RefCell::new(Log::default()));
-    execute(hello("w", false), &["close"], log.clone()).unwrap();
-    assert_eq!(log.borrow().events, ["reply", "close", "close_reply"]);
-    assert_eq!(await_local_close(&mut Cursor::new([])), Ok(()));
-    assert_eq!(
-        await_local_close(&mut Cursor::new([1])),
-        Err("trailing data after local close")
-    );
-    let log = Rc::new(RefCell::new(Log {
-        fail: Some("close"),
-        ..Log::default()
-    }));
-    assert_eq!(
-        execute(hello("w", false), &["close"], log.clone()),
-        Err("close panic")
-    );
-    assert_eq!(count(&log, "close"), 1);
-    assert_eq!(count(&log, "close_reply"), 0);
+fn abort_panic_preserves_integrity_failure_and_closes_once(){
+    let log=Rc::new(RefCell::new(Log{fail:Some("abort"),results:[Err(HandlerError::Protocol("original"))].into(),..Log::default()}));let(result,cleanup)=execute(hello_packet("w"),&["invoke"],log.clone());assert_eq!(result,Err("original"));assert_eq!(cleanup,CleanupResult::Unresolved(CleanupReason::AbortFailed));assert_eq!(count(&log,"abort"),1);assert_eq!(count(&log,"close"),1);
 }
-
 #[test]
-fn provisional_cleanup_covers_panic_commit_encode_and_expiry() {
-    for (fail, result, expected) in [
-        (Some("invoke"), None, "handler panic"),
-        (Some("commit"), None, "commit panic"),
-        (Some("expire"), None, "expired"),
-        (
-            None,
-            Some(Ok((
-                json!({"type":"bytes","value":{"offset":0,"length":1}}),
-                vec![],
-            ))),
-            "tail",
-        ),
-        (
-            None,
-            Some(Err(HandlerError::Protocol("integrity"))),
-            "integrity",
-        ),
-    ] {
-        let log = Rc::new(RefCell::new(Log {
-            fail,
-            results: result.into_iter().collect(),
-            ..Log::default()
-        }));
-        assert_eq!(
-            execute(hello("w", fail == Some("expire")), &["invoke"], log.clone()),
-            Err(expected)
-        );
-        assert_eq!(count(&log, "abort"), 1);
-        assert_eq!(count(&log, "close"), 1);
-        assert_eq!(count(&log, "reply"), 1);
+fn write_failure_after_commit_does_not_abort_a_committed_result(){
+    let log=Rc::new(RefCell::new(Log{fail:Some("write"),..Log::default()}));assert_eq!(execute(hello_packet("w"),&["invoke"],log.clone()).0,Err("transport write"));assert_eq!(count(&log,"commit"),1);assert_eq!(count(&log,"abort"),0);assert_eq!(count(&log,"close"),1);
+}
+#[test]
+fn typed_errors_keep_messages_and_allow_the_next_request(){
+    for(first,code)in[(Err(HandlerError::Foreign("expected foreign message".into())),"foreign_error"),(Err(HandlerError::InvalidResult("bad result".into())),"invalid_foreign_result")]{
+        let log=Rc::new(RefCell::new(Log{results:[first].into(),..Log::default()}));assert!(execute(hello_packet("w"),&["invoke","invoke","close"],log.clone()).0.is_ok());let frames=frames(&log);assert_eq!(frames[1]["body"]["outcome"]["error"]["code"],code);assert_eq!(frames[1]["body"]["outcome"]["status"],"completed");assert!(frames[2]["body"]["outcome"]["error"].is_null());assert_eq!(count(&log,"abort"),1);assert_eq!(count(&log,"commit"),1);
     }
 }
-
 #[test]
-fn abort_panic_preserves_integrity_failure_and_closes_once() {
-    let log = Rc::new(RefCell::new(Log {
-        fail: Some("abort"),
-        results: [Err(HandlerError::Protocol("original"))].into(),
-        ..Log::default()
-    }));
-    assert_eq!(
-        execute(hello("w", false), &["invoke"], log.clone()),
-        Err("original")
-    );
-    assert_eq!(count(&log, "abort"), 1);
-    assert_eq!(count(&log, "close"), 1);
+fn invalid_payload_and_scope_cannot_reach_foreign_invocation(){
+    for method in ["bad_payload","oversize_payload","wrong_scope"]{let log=Rc::new(RefCell::new(Log::default()));assert!(execute(hello_packet("w"),&[method],log.clone()).0.is_err());assert_eq!(count(&log,"invoke"),0);assert_eq!(count(&log,"close"),1);}
 }
-
 #[test]
-fn write_failure_after_commit_does_not_abort_a_committed_result() {
-    let log = Rc::new(RefCell::new(Log {
-        fail: Some("write"),
-        ..Log::default()
-    }));
-    assert_eq!(
-        execute(hello("w", false), &["invoke"], log.clone()),
-        Err("write")
-    );
-    assert_eq!(count(&log, "commit"), 1);
-    assert_eq!(count(&log, "abort"), 0);
-    assert_eq!(count(&log, "close"), 1);
+fn duplicate_gap_and_known_attempt_are_distinct_refusals(){
+    for method in ["duplicate","gap"]{let log=Rc::new(RefCell::new(Log::default()));assert!(execute(hello_packet("w"),&["invoke",method],log.clone()).0.is_err());assert_eq!(count(&log,"invoke"),1);}
+    let log=Rc::new(RefCell::new(Log::default()));assert!(execute(hello_packet("w"),&["invoke","known_attempt","close"],log.clone()).0.is_ok());assert_eq!(count(&log,"invoke"),1);assert_eq!(frames(&log)[2]["body"]["dispatch"],"not_dispatched");
 }
-
 #[test]
-fn typed_errors_keep_messages_and_allow_the_next_request() {
-    for (first, expected) in [
-        (
-            Err(HandlerError::Foreign("expected foreign message".into())),
-            "foreign_error",
-        ),
-        (
-            Err(HandlerError::InvalidResult("bad result".into())),
-            "invalid_foreign_result",
-        ),
-    ] {
-        let log = Rc::new(RefCell::new(Log {
-            results: [first].into(),
-            ..Log::default()
-        }));
-        execute(
-            hello("w", false),
-            &["invoke", "invoke", "close"],
-            log.clone(),
-        )
-        .unwrap();
-        let data = &log.borrow().output;
-        let mut offset = 0;
-        let mut outcomes = vec![];
-        while offset < data.len() {
-            let size = u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
-            let (frame, _) = decode(&data[offset..offset + size + 4], true, None).unwrap();
-            if frame["method"] == "invoke" {
-                outcomes.push(frame["body"]["outcome"].clone());
-            }
-            offset += size + 4;
-        }
-        assert_eq!(outcomes[0]["error"]["code"], expected);
-        assert_eq!(outcomes[0]["status"], "completed");
-        assert!(!outcomes[0]["error"]["message"].as_str().unwrap().is_empty());
-        assert!(outcomes[1]["error"].is_null());
-        assert_eq!(count(&log, "abort"), 1);
-        assert_eq!(count(&log, "commit"), 1);
-        assert_eq!(count(&log, "close"), 1);
-    }
-}
-
-#[test]
-fn invalid_payload_cannot_reach_foreign_invocation() {
-    for method in ["bad_payload", "oversize_payload"] {
-        let log = Rc::new(RefCell::new(Log::default()));
-        assert!(execute(hello("w", false), &[method], log.clone()).is_err());
-        assert_eq!(count(&log, "invoke"), 0);
-        assert_eq!(count(&log, "close"), 1);
-    }
+fn grant_origin_duplicate_renewal_and_expiry_are_causal(){
+    let origin=Instant::now();let request=json!({"mode":"managed_lease","grant_ms":3000,"ttl_ms":3000,"hard_ms":8000,"cleanup_reserve_ms":500});
+    let mut grant=Grant::new(&request,origin,8000,origin+Duration::from_secs(1)).unwrap();let receipt=grant.renew(1,"one",origin+Duration::from_secs(2)).unwrap();let end=grant.until;
+    assert_eq!(grant.renew(1,"one",origin+Duration::from_secs(3)).unwrap(),receipt);assert_eq!(grant.until,end);assert_eq!(grant.hard,origin+Duration::from_secs(8));assert!(grant.renew(1,"different",origin+Duration::from_secs(3)).is_err());assert!(grant.check(end,0).is_err());assert!(grant.check(end-Duration::from_millis(500),0).is_err());
 }

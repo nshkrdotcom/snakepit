@@ -80,7 +80,7 @@ defmodule Snakepit.FixedPoolTest do
   defp member(id, hold \\ false) do
     pid = start_supervised!({Member, observer: self(), hold: hold}, id: id)
     target = %Target{authority_id: "authority", selector: {:worker, id}}
-    ref = OperationRef.new("operation", "interface")
+    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
 
     %{
       pid: pid,

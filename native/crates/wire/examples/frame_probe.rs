@@ -17,7 +17,7 @@ fn bytes(value: &Value) -> Option<Vec<u8>> {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn probe(row: Value) -> Value {
+fn probe(row: &Value) -> Value {
     let Some(frame) = bytes(&row["frame_hex"]) else {
         return json!({"accepted":false});
     };
@@ -35,7 +35,9 @@ fn main() -> io::Result<()> {
     let input = std::env::args_os().nth(1).expect("frame corpus path");
     for line in BufReader::new(File::open(input)?).lines() {
         let row: Value = serde_json::from_str(&line?).expect("probe input JSON");
-        println!("{}", probe(row));
+        let mut result = probe(&row);
+        result["name"] = row["name"].clone();
+        println!("{result}");
     }
     Ok(())
 }

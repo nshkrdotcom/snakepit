@@ -102,12 +102,25 @@ defmodule Contract.Client do
 
     case profile do
       :direct ->
-        client = connect.([admission_mode: :trusted_dynamic] ++ opts)
+        policy = fn request, authority, access ->
+          alias Snakepit.Core.{Admission, Principal}
+          if access.principal == Principal.local() and
+              access.dispatch.namespace == "reference" and
+              access.dispatch.name in ~w(echo fail deny park drop wrong wrong_request wrong_trace crash) do
+            {:ok, %Admission.Evidence{authority: authority, deployment_id: id,
+                bindings: %{}, isolation: :external},
+              %Admission.Grant{authority: authority, deployment_id: id,
+                request: request, access: access}}
+          else
+            {:error, Snakepit.Core.Error.new(:admission_denied)}
+          end
+        end
+        client = connect.([admission_mode: :trusted_dynamic, admission_policy: policy] ++ opts)
         fn request -> client.(request) end
 
       :typed ->
         alias Snakepit.Core.{Admission, Catalog, Definition, Invocation, OperationRef}
-        ref = OperationRef.new("echo", "integer")
+        ref = OperationRef.new("echo", "2dba2454d80024acf67141fe5efe7a6772a3f0c92273ea2f26f0ae742bcafc25")
 
         {:ok, catalog} =
           Catalog.new("typed", id, [

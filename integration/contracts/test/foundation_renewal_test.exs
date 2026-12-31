@@ -1,0 +1,56 @@
+defmodule Foundation.RenewalTest do
+  use ExUnit.Case, async: true
+  alias Snakepit.Core.GuestSession
+  alias Snakepit.Worker.Guest.State
+  alias Foundation.Support, as: F
+  defp grant do
+    %{mode: "managed_lease", until: 30_000, hard: 60_000, reserve: 500, ttl: 30_000,
+      sequence: 1, renewal_origin: 5000, timer: make_ref(), renew_timer: make_ref(), pending: false, due: false}
+  end
+  @tag foundation_witness: "Q19.renewal.original"
+  test "managed renewal is anchored to original send and decreases the hard horizon" do
+    fence = F.fence()
+    request = %{"fence" => fence, "renewal_seq" => "1"}
+    receipt = %{"fence" => fence, "renewal_seq" => "1", "lease_ms" => 30_000,
+      "grant_remaining_ms" => 30_000, "hard_remaining_ms" => 55_000}
+    assert {:ok, renewed} = GuestSession.renew(grant(), receipt, request, 7000)
+    assert renewed.until == 35_000
+    assert renewed.hard == 60_000
+    assert {:error, _} = GuestSession.renew(renewed, receipt, request, 8000)
+    assert {:error, _} = GuestSession.renew(grant(), %{receipt | "lease_ms" => 30_001}, request, 7000)
+    assert {:error, _} = GuestSession.renew(grant(), %{receipt | "renewal_seq" => "2"}, request, 7000)
+  end
+  defp ready do
+    sid = <<1::128>>
+    profile = %{id: "fixture", ttl: nil, guest_ttl: 30_000, containment: :group, hard_ms: 60_000, reserve_ms: 500}
+    facts = %{identity: %{id: sid, incarnation: <<2::128>>, host: "fixture", namespace: nil, attachment_epoch: 1},
+      freshness: :authoritative, containment_actual: :group, custody_ref: %{"provider" => "fixture", "identity_sha256" => String.duplicate("a", 64)}, final: nil}
+    base = State.new(profile, %{target: nil, sid: sid, hello: %{}}, 0)
+    %{base | phase: :ready, acquired: true, facts: facts, session: F.fence(), guest_grant: grant()}
+  end
+  defp step(state, event, now) do
+    State.step(state, {:input, event, Enum.map(1..64, fn _ -> make_ref() end),
+      %{packet: F.id(), write: <<3::128>>, scope: F.id()}}, now)
+  end
+  @tag foundation_witness: "Q19.renewal.serial"
+  test "current application work delays guest renewal while custody proof can progress" do
+    state = %{ready() | active: %{request: F.request(), deadline: 15_000}}
+    {waiting, effects} = step(state, {:timer, state.guest_grant.renew_timer}, 5000)
+    assert [{:custody, token, :status, 30_000, _}] = effects
+    {proved, effects} = step(waiting, {:custody, {:result, token, :status, state.facts}}, 6000)
+    assert proved.guest_grant.due
+    refute proved.guest_grant.pending
+    refute Enum.any?(effects, &match?({:encode, _, %{"method" => "renew"}}, &1))
+    assert proved.lease == nil
+  end
+  @tag foundation_witness: "Q19.renewal.separate_native"
+  test "Remote Direct native proof is status of the original owner, never a fabricated lease" do
+    state = ready()
+    {waiting, [{:custody, token, :status, 30_000, _}]} = step(state, {:timer, state.guest_grant.renew_timer}, 5000)
+    assert waiting.lease == nil
+    {proved, effects} = step(waiting, {:custody, {:result, token, :status, state.facts}}, 6000)
+    assert proved.lease == nil
+    assert Enum.any?(effects, &match?({:encode, _, %{"method" => "renew", "body" => %{"renewal_seq" => "2"}}}, &1))
+    assert proved.guest_grant.renewal_origin == 6000
+  end
+end

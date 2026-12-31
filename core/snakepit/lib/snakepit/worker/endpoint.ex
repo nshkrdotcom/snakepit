@@ -97,13 +97,44 @@ defmodule Snakepit.Worker.Endpoint do
   @impl Snakepit.Core.Service
   def describe(server), do: GenServer.call(server, :describe)
   @impl Snakepit.Core.Service
-  def subscribe(server, subscriber), do: GenServer.call(server, {:subscribe, subscriber})
+  def subscribe(server, subscriber) when is_pid(subscriber) and node(subscriber) == node() do
+    case Inbox.call(server, {__MODULE__, :observers}, {:subscribe, subscriber}, now() + 5000) do
+      {:reply, answer} -> answer
+      _ -> {:error, Error.new(:observer_inlet_unavailable)}
+    end
+  end
+  def subscribe(_, _), do: {:error, Error.new(:invalid_subscriber)}
   @impl Snakepit.Core.Service
   def unsubscribe(server, token), do: GenServer.call(server, {:unsubscribe, token})
   def drain(server, opts \\ []), do: GenServer.call(server, {:drain, opts})
 
   def status(server), do: GenServer.call(server, :status)
-  def reconnect(server), do: GenServer.call(server, :reconnect, :infinity)
+  def reconnect(server), do: GenServer.call(server, :reconnect, 10_500)
+
+  @doc """
+  Submit bounded sufficient reclamation evidence for the one retained original
+  domain. The installed host verifier authenticates the caller and original
+  release predicate; there is no default verifier or debt-transfer mechanism.
+  Caller timeout leaves the single control task and its inlet charged until
+  actual completion. A late sufficient receipt may release that exact debt,
+  without changing any invocation result or asserting rollback of its effects.
+  """
+  def reconcile_cleanup(server, original_fence, evidence) do
+    with true <- cleanup_input?(original_fence, evidence),
+         pid when is_pid(pid) and node(pid) == node() <- GenServer.whereis(server),
+         {_, budget} when is_integer(budget) <- :erlang.process_info(pid, {:dictionary, {__MODULE__, :cleanup_budget}}) do
+      end_at = now() + budget
+      case Inbox.call(server, {__MODULE__, :cleanup}, {original_fence, evidence, end_at}, end_at) do
+        {:reply, result} -> result
+        :full -> {:error, Error.new(:cleanup_pending)}
+        _ -> {:error, Error.new(:cleanup_unconfirmed)}
+      end
+    else _ -> {:error, Error.new(:invalid_cleanup_evidence)} end
+  end
+  defp cleanup_input?(fence, evidence), do:
+    is_map(fence) and not is_struct(fence) and is_map(evidence) and not is_struct(evidence) and
+      Value.validate(fence, max_depth: 4, max_items: 32, max_bytes: 2048) == :ok and
+      Value.validate(evidence, max_depth: 4, max_items: 64, max_bytes: 4096) == :ok
 
   defp call(server, action, request, opts) do
     submitted = now()
@@ -164,7 +195,9 @@ defmodule Snakepit.Worker.Endpoint do
       :profile,
       :resource_facts,
       :telemetry_sink,
-      :task_supervisor
+      :task_supervisor,
+      :cleanup_verifier,
+      :cleanup_verification_ms
     ]
 
     if endpoint_options?(opts, keys) and
@@ -172,6 +205,8 @@ defmodule Snakepit.Worker.Endpoint do
          limits?(opts) and
          admission_options?(opts) and
          metadata?(opts) and
+         (is_nil(opts[:cleanup_verifier]) or is_function(opts[:cleanup_verifier], 3)) and
+         valid_limit?(Keyword.get(opts, :cleanup_verification_ms, 8000), 1, 8000) and
          validate_ownership(Keyword.get(opts, :ownership, :attached)) == :ok do
       :ok
     else
@@ -193,7 +228,7 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp limits?(opts) do
-    valid_limit?(Keyword.get(opts, :max_scopes, 1_024), 1, 1_048_576) and
+    valid_limit?(Keyword.get(opts, :max_scopes, 1_024), 1, 4_096) and
       valid_limit?(
         Keyword.get(opts, :max_budget_ms, Request.maximum_budget_ms()),
         1,
@@ -222,11 +257,11 @@ defmodule Snakepit.Worker.Endpoint do
       :contract_bound ->
         installed?(opts[:catalog]) and local_or_explicit?(policy, resolver)
 
-      :named_service ->
+      :constrained_service ->
         is_nil(opts[:catalog]) and is_function(policy, 3)
 
       :trusted_dynamic ->
-        is_nil(opts[:catalog]) and (policy in [nil, :local_catalog] or is_function(policy, 3))
+        is_nil(opts[:catalog]) and is_function(policy, 3)
 
       _ ->
         false
@@ -240,6 +275,61 @@ defmodule Snakepit.Worker.Endpoint do
     Code.ensure_loaded?(binding) and
       (not function_exported?(binding, :validate_options, 1) or
          match?({:ok, _}, binding.validate_options(options)))
+  end
+
+  defp application_fence(hello, identity) do
+    if hello[:fence] do
+      true = hello.fence["authority_id"] == identity.authority_id and hello.fence["authority_epoch"] == identity.authority_epoch
+    end
+    Map.get(hello, :fence) || %{"worker_id" => identity.worker_id, "authority_id" => identity.authority_id,
+      "authority_epoch" => identity.authority_epoch, "domain_epoch" => identity.incarnation_id,
+      "incarnation_id" => identity.incarnation_id, "session_id" => Map.get(hello, :session_id), "custody_ref" => nil}
+  end
+
+  defp cleanup_admit(state, slot, wake) do
+    case Inbox.take(state.cleanup_inbox, slot, wake) do
+      {owner, {ref, {fence, evidence, end_at}}} ->
+        from = {owner, [:alias | ref]}
+        selected = with true <- cleanup_input?(fence, evidence) and now() < end_at and Process.alive?(owner),
+          true <- state.cleanup_reconciliation == nil and is_function(state.cleanup_verifier, 3),
+          domain when is_map(domain) <- state.prior_domain_debt,
+          true <- fence === domain.fence do
+            {:ok, domain}
+          else _ -> {:error, Error.new(:cleanup_unconfirmed)} end
+        case selected do
+          {:ok, domain} ->
+            verifier = state.cleanup_verifier
+            resolver = state.principal_resolver
+            task = Task.Supervisor.async_nolink(state.tasks, fn ->
+              try do
+                with true <- now() < end_at,
+                     {:ok, subject} <- principal(%{principal_resolver: resolver}, %{sender: owner, owner: owner}),
+                     true <- now() < end_at do
+                  case verifier.(domain, evidence, subject) do
+                    :complete -> :complete
+                    _ -> :insufficient
+                  end
+                else _ -> :insufficient end
+              rescue _ -> :insufficient
+              catch _, _ -> :insufficient end
+            end)
+            timer = Process.send_after(self(), {:cleanup_verification_deadline, task.ref}, max(0, end_at - now()))
+            entry = %{task: task, timer: timer, monitor: Process.monitor(owner), from: from,
+              domain: domain, slot: slot, deadline: end_at, expired: false, verdict: :pending}
+            {:noreply, %{state | cleanup_reconciliation: entry}}
+          error ->
+            {table, _} = state.cleanup_inbox
+            Inbox.release(table, slot)
+            GenServer.reply(from, error)
+            {:noreply, state}
+        end
+      {owner, {ref, _}} ->
+        {table, _} = state.cleanup_inbox
+        Inbox.release(table, slot)
+        GenServer.reply({owner, [:alias | ref]}, {:error, Error.new(:invalid_cleanup_evidence)})
+        {:noreply, state}
+      nil -> {:noreply, state}
+    end
   end
 
   defp valid_limit?(value, low, high), do: is_integer(value) and value >= low and value <= high
@@ -259,9 +349,12 @@ defmodule Snakepit.Worker.Endpoint do
     authority = Keyword.fetch!(opts, :authority_id)
     worker_id = Keyword.fetch!(opts, :id)
     epoch = Keyword.get_lazy(opts, :authority_epoch, &id/0)
+    binding_options = if binding == Snakepit.Binding.Guest,
+      do: Map.merge(binding_options, %{authority_id: authority, authority_epoch: epoch}), else: binding_options
     ownership = Keyword.get(opts, :ownership, :attached)
     max_scopes = Keyword.get(opts, :max_scopes, 1_024)
     max_budget = Keyword.get(opts, :max_budget_ms, Request.maximum_budget_ms())
+    Process.put({__MODULE__, :cleanup_budget}, Keyword.get(opts, :cleanup_verification_ms, 8000))
 
     with true <- Contract.id?(authority) and Contract.id?(worker_id) and Contract.id?(epoch),
          true <-
@@ -272,7 +365,7 @@ defmodule Snakepit.Worker.Endpoint do
          {:ok, tasks, owns_tasks} <- tasks(opts) do
       identity = %{
         authority_id: authority,
-        authority_epoch: epoch,
+        authority_epoch: Map.get(hello, :authority_epoch, epoch),
         worker_id: worker_id,
         incarnation_id: hello.incarnation_id
       }
@@ -292,6 +385,12 @@ defmodule Snakepit.Worker.Endpoint do
        %{
          identity: identity,
          inbox: Inbox.install(__MODULE__, 1),
+         observer_inbox: Inbox.install({__MODULE__, :observers}, 64),
+         cleanup_inbox: Inbox.install({__MODULE__, :cleanup}, 1),
+         cleanup_verifier: opts[:cleanup_verifier],
+         cleanup_reconciliation: nil,
+         application_fence: application_fence(hello, identity),
+         original_provider_evidence: Map.get(hello, :original_identity),
          binding: binding,
          binding_options: binding_options,
          connection: connection,
@@ -316,9 +415,13 @@ defmodule Snakepit.Worker.Endpoint do
          subscribers: %{},
          observed_seq: 0,
          unresolved_cleanup_count: 0,
+         prior_domain_debt: nil,
+         recent_attempt: nil,
+         control_close: nil,
          warmup: Keyword.get(opts, :warmup),
          drain: nil,
          active: nil,
+         preparation: nil,
          publication: nil,
          scopes: %{},
          cleanup: [],
@@ -365,13 +468,32 @@ defmodule Snakepit.Worker.Endpoint do
         profile: state.profile,
         resource_facts: state.resource_facts,
         environment_claims: Map.get(state.capabilities, "claims", %{}),
-        cleanup_status: if(state.unresolved_cleanup_count > 0, do: :unresolved, else: :clean),
-        unresolved_cleanup_count: state.unresolved_cleanup_count
+        cleanup_status: if(debt_count(state) > 0, do: :unresolved, else: :clean),
+        unresolved_cleanup_count: debt_count(state)
       })
     )
   end
 
-  defp busy?(state), do: state.active != nil or state.publication != nil or state.cleanup != []
+  defp debt_count(state), do: state.unresolved_cleanup_count +
+    if(state.prior_domain_debt, do: state.prior_domain_debt.count, else: 0)
+
+  defp register_observer({:subscribe, pid}, _from, state) when is_pid(pid) and node(pid) == node() do
+    existing = Enum.find(state.subscribers, fn {_token, {owner, _}} -> owner == pid end)
+    cond do
+      not Process.alive?(pid) -> {:reply, {:error, Error.new(:invalid_subscriber)}, state}
+      existing != nil ->
+        {token, _} = existing
+        {:reply, {:ok, token, self(), description(state, true)}, state}
+      map_size(state.subscribers) >= 64 -> {:reply, {:error, Error.new(:observer_limit)}, state}
+      true ->
+        token = make_ref()
+        {:reply, {:ok, token, self(), description(state, true)},
+          %{state | subscribers: Map.put(state.subscribers, token, {pid, Process.monitor(pid)})}}
+    end
+  end
+  defp register_observer(_, _, state), do: {:reply, {:error, Error.new(:invalid_subscriber)}, state}
+
+  defp busy?(state), do: state.preparation != nil or state.active != nil or state.publication != nil or state.cleanup != []
 
   defp admission_status(state, structural) do
     case state.eligibility do
@@ -430,9 +552,8 @@ defmodule Snakepit.Worker.Endpoint do
     with :ok <- Request.ingress(request),
          true <- request.budget_ms <= state.max_budget_ms,
          false <- match?(%Operation{namespace: "snakepit.resource"}, request.operation),
-         :ok <- Requirements.satisfied?(request.requirements, description(state)),
-         {:ok, decision} <- decide(request, :warmup, :warmup, self(), deadline, state) do
-      {:noreply, dispatch(decision, nil, nil, state)}
+         :ok <- Requirements.satisfied?(request.requirements, description(state)) do
+      {:noreply, begin_preparation(request, :warmup, :warmup, self(), nil, deadline, state)}
     else
       _ -> {:noreply, publish(%{state | eligibility: :warmup_failed})}
     end
@@ -454,10 +575,14 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp validate_hello(
-         %{worker_id: worker_id, incarnation_id: incarnation, capabilities: capabilities},
+         %{worker_id: worker_id, incarnation_id: incarnation, capabilities: capabilities} = hello,
          worker_id
        ) do
-    if Contract.id?(incarnation) and is_map(capabilities),
+    fence_valid = is_nil(hello[:fence]) or (Snakepit.Core.GuestMessage.fence?(hello[:fence]) and
+      hello.fence["worker_id"] == worker_id and hello.fence["incarnation_id"] == incarnation and hello.fence["session_id"] == hello[:session_id])
+    original_valid = is_nil(hello[:original_identity]) or (is_map(hello.original_identity) and
+      Value.validate(hello.original_identity, max_depth: 8, max_items: 128, max_bytes: 4096) == :ok)
+    if Contract.id?(incarnation) and is_map(capabilities) and fence_valid and original_valid,
       do: Value.validate(capabilities),
       else: {:error, Error.new(:invalid_peer, "Peer identity or capabilities are invalid")}
   end
@@ -534,12 +659,8 @@ defmodule Snakepit.Worker.Endpoint do
 
   def handle_call(:describe, _from, state), do: {:reply, {:ok, description(state)}, state}
 
-  def handle_call({:subscribe, pid}, _from, state) when is_pid(pid) do
-    token = make_ref()
-
-    {:reply, {:ok, token, self(), description(state, true)},
-     %{state | subscribers: Map.put(state.subscribers, token, {pid, Process.monitor(pid)})}}
-  end
+  def handle_call({:subscribe, _}, _from, state),
+    do: {:reply, {:error, Error.new(:bounded_observer_inlet_required)}, state}
 
   def handle_call({:unsubscribe, token}, _from, state) do
     {entry, remaining} = Map.pop(state.subscribers, token)
@@ -560,7 +681,7 @@ defmodule Snakepit.Worker.Endpoint do
         publish(%{
           state
           | eligibility: :draining,
-            drain: %{policy: policy, timer: timer, token: token}
+            drain: %{policy: policy, timer: timer, token: token, deadline: now() + timeout}
         })
 
       {:reply, :ok, advance_drain(state)}
@@ -590,7 +711,7 @@ defmodule Snakepit.Worker.Endpoint do
        ownership: ownership_kind(state.ownership),
        description: description(state),
        cleanup_status: description(state).cleanup_status,
-       unresolved_cleanup_count: state.unresolved_cleanup_count
+       unresolved_cleanup_count: debt_count(state)
      }, state}
   end
 
@@ -603,11 +724,21 @@ defmodule Snakepit.Worker.Endpoint do
           "Restart the owned supervision pair so its lifecycle claim is renewed"
         )}, state}
 
+  def handle_call(:reconnect, _from, %{prior_domain_debt: debt} = state) when not is_nil(debt),
+    do: {:reply, {:error, Error.new(:prior_domain_unresolved,
+      "The current domain and one prior unresolved domain exhaust this Endpoint's physical budget")}, state}
+
+  def handle_call(:reconnect, _from, %{control_close: close} = state) when not is_nil(close),
+    do: {:reply, {:error, Error.new(:cleanup_pending)}, state}
+
   def handle_call(:reconnect, _from, %{publication: publication} = state)
       when not is_nil(publication),
       do: {:reply, {:error, Error.new(:busy)}, state}
 
   def handle_call(:reconnect, _from, %{active: active} = state) when not is_nil(active),
+    do: {:reply, {:error, Error.new(:busy)}, state}
+
+  def handle_call(:reconnect, _from, %{preparation: preparation} = state) when not is_nil(preparation),
     do: {:reply, {:error, Error.new(:busy)}, state}
 
   def handle_call(:reconnect, _from, %{transport_state: :connected} = state),
@@ -617,9 +748,11 @@ defmodule Snakepit.Worker.Endpoint do
     if map_size(state.scopes) > 0 do
       {:reply, {:error, Error.new(:live_scopes, "Close scopes before reconnecting")}, state}
     else
-      case state.binding.connect(state.binding_options) do
+      options = if state.binding == Snakepit.Binding.Guest,
+        do: Map.put(state.binding_options, :authority_epoch, id()), else: state.binding_options
+      case state.binding.connect(options) do
         {:ok, connection, hello} ->
-          reconnect_peer(state, connection, hello)
+          reconnect_peer(%{state | binding_options: options}, connection, hello)
 
         {:error, error} ->
           {:reply, {:error, error}, state}
@@ -655,11 +788,19 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   defp install_connection(state, connection, hello) do
+    debt = if hello.incarnation_id != state.identity.incarnation_id and
+      (state.unresolved_cleanup_count > 0 or state.eligibility in [:quarantined, :unavailable]) do
+      %{identity: state.identity, fence: state.application_fence, session_id: state.session_id,
+        binding_ref: state.binding_ref, connection: state.connection, binding: state.binding,
+        original_provider_evidence: state.original_provider_evidence, ownership: state.ownership,
+        release_predicate: if(state.ownership == :attached, do: :authenticated_external_reclamation, else: :original_native_cessation),
+        count: max(1, state.unresolved_cleanup_count), reason: state.eligibility}
+    else state.prior_domain_debt end
     disconnect_async(state, state.connection)
 
     identity = %{
       state.identity
-      | authority_epoch: id(),
+      | authority_epoch: Map.get(hello, :authority_epoch, id()),
         incarnation_id: hello.incarnation_id
     }
 
@@ -668,8 +809,11 @@ defmodule Snakepit.Worker.Endpoint do
     next = %{
       state
       | connection: connection,
+        prior_domain_debt: debt,
         capabilities: hello.capabilities,
         identity: identity,
+        application_fence: application_fence(hello, identity),
+        original_provider_evidence: Map.get(hello, :original_identity),
         eligibility: if(state.warmup, do: :warming, else: :ready),
         session_id: Map.get(hello, :session_id),
         binding_ref: Map.get(hello, :binding_ref),
@@ -757,20 +901,91 @@ defmodule Snakepit.Worker.Endpoint do
 
     requirements = if action in [:close_scope, :release], do: nil, else: request.requirements
 
-    result =
-      with :ok <- available(state, request, action),
-           :ok <- caller_budget(owner, request, state),
-           :ok <- Requirements.satisfied?(requirements, description(state)),
-           do: decide(request, action, owner, elem(from, 0), deadline, state)
+    result = with :ok <- available(state, request, action),
+      :ok <- caller_budget(owner, request, state),
+      :ok <- Requirements.satisfied?(requirements, description(state)), do: :ok
 
     case result do
-      {:ok, %Admitted{} = decision} ->
-        {:noreply, dispatch(decision, owner, from, state)}
+      :ok ->
+        {:noreply, begin_preparation(request, action, owner, elem(from, 0), from, deadline, state)}
 
       {:error, error} ->
         outcome = Outcome.rejected(request, error)
         {:reply, public_result(action, outcome), state}
     end
+  end
+
+  defp begin_preparation(request, action, owner, sender, from, deadline, state) do
+    snapshot = state
+    task = Task.Supervisor.async_nolink(state.tasks, fn ->
+      # Principal resolution, lowering and trusted policy execute outside the
+      # control owner. Arbitrary callback return terms stay inside this task.
+      case decide(request, action, owner, sender, deadline, snapshot) do
+        {:ok, %Admitted{} = decision} -> {:ok, decision}
+        {:error, %Error{} = error} ->
+          if Outcome.valid_for?(Outcome.rejected(request, error), request),
+            do: {:error, error}, else: {:error, Error.new(:admission_denied)}
+        _ -> {:error, Error.new(:admission_denied)}
+      end
+    end)
+    timer = Process.send_after(self(), {:preparation_deadline, task.ref}, max(0, deadline - now()))
+    monitor = if is_pid(owner), do: Process.monitor(owner)
+    %{state | preparation: %{task: task, timer: timer, owner_monitor: monitor,
+      request: request, action: action, owner: owner, from: from, deadline: deadline,
+      fence: Requirements.fence(description(state)), catalog: state.catalog,
+      policy: state.admission_policy, resolver: state.principal_resolver,
+      result: nil, expired: false}}
+  end
+
+  defp finish_preparation(state, entry, reason) do
+    Process.cancel_timer(entry.timer)
+    if entry.owner_monitor, do: Process.demonitor(entry.owner_monitor, [:flush])
+    next = %{state | preparation: nil}
+    decision = case entry.result do
+      {:ok, %Admitted{} = admitted} when reason == :normal -> admitted
+      _ -> nil
+    end
+    allowed = not entry.expired and decision != nil and
+      entry.catalog === state.catalog and entry.policy === state.admission_policy and
+      entry.resolver === state.principal_resolver and entry.fence === Requirements.fence(description(state))
+    if allowed and recheck_preparation(decision, entry.owner, next) == :ok do
+      dispatch(decision, if(entry.owner == :warmup, do: nil, else: entry.owner), entry.from, next)
+    else
+      if entry.from do
+        error = case entry.result do
+          {:error, %Error{} = error} when reason == :normal -> error
+          _ -> Error.new(:admission_denied)
+        end
+        GenServer.reply(entry.from, public_result(entry.action, Outcome.rejected(entry.request, error)))
+      end
+      next = if entry.action == :warmup, do: %{next | eligibility: :warmup_failed}, else: next
+      next |> publish() |> maybe_cleanup() |> advance_drain()
+    end
+  end
+
+  defp recheck_preparation(decision, owner, state) do
+    request = decision.request
+    prepared = decision.prepared
+    available = if decision.action == :warmup do
+      if state.eligibility == :warming and state.transport_state == :connected,
+        do: :ok, else: {:error, Error.new(:unavailable)}
+    else available(state, request, decision.action) end
+    with :ok <- available,
+         true <- decision.fence === Requirements.fence(description(state)),
+         :ok <- authorize_scope(request.scope, owner, state),
+         :ok <- same_principal(request.scope, decision.principal, state),
+         true <- not match?({:open_scope, _}, decision.action) or map_size(state.scopes) < state.max_scopes,
+         :ok <- capability_allowed?(prepared.operation, state) do
+      selection = %{authority: decision.fence, access: Admission.access(decision.principal, prepared),
+        deadline: decision.deadline, caller_alive: owner == :warmup or (is_pid(owner) and Process.alive?(owner)),
+        lane_reserved: true, resources_authorized: true, session_live: state.transport_state == :connected,
+        profile: state.admission_mode}
+      evidence = %Admission.Evidence{authority: decision.fence,
+        deployment_id: prepared.deployment_id || state.identity.authority_id,
+        bindings: if(state.catalog, do: Catalog.bindings(state.catalog), else: %{}), isolation: :external,
+        capabilities: state.capabilities, labels: state.labels, profile: state.profile}
+      Admission.final(request, selection, evidence, :ok, now())
+    else _ -> {:error, Error.new(:admission_denied)} end
   end
 
   # Installation, identity lookup and policy are trusted host inputs. Never
@@ -799,7 +1014,15 @@ defmodule Snakepit.Worker.Endpoint do
          {:ok, prepared} <- Authority.prepare(state.catalog, request, :attached),
          :ok <- capability_allowed?(prepared.operation, state),
          :ok <- deployment_check(request, action, subject, prepared, state),
-         true <- now() < deadline do
+         selection = %{authority: Requirements.fence(description(state)), access: Admission.access(subject, prepared),
+           deadline: deadline, caller_alive: owner == :warmup or is_nil(owner) or (is_pid(owner) and Process.alive?(owner)), lane_reserved: true,
+           resources_authorized: true, session_live: state.transport_state == :connected,
+           profile: state.admission_mode},
+         evidence = %Admission.Evidence{authority: selection.authority,
+           deployment_id: prepared.deployment_id || state.identity.authority_id,
+           bindings: if(state.catalog, do: Catalog.bindings(state.catalog), else: %{}), isolation: :external,
+           capabilities: state.capabilities, labels: state.labels, profile: state.profile},
+         :ok <- Admission.final(request, selection, evidence, :ok, now()) do
       {:ok, admitted(request, action, deadline, state, prepared, subject)}
     else
       {:error, %Error{}} = failure -> failure
@@ -845,11 +1068,8 @@ defmodule Snakepit.Worker.Endpoint do
           state.catalog
         )
 
-      state.admission_mode == :named_service and not ordinary ->
+      state.admission_mode == :constrained_service and not ordinary ->
         {:error, Error.new(:admission_denied)}
-
-      trusted_local?(state, subject, request) ->
-        :ok
 
       true ->
         authorize_deployment(request, subject, prepared, state)
@@ -868,12 +1088,12 @@ defmodule Snakepit.Worker.Endpoint do
     end
   end
 
-  defp trusted_local?(state, subject, request) do
-    state.admission_mode == :trusted_dynamic and is_nil(state.admission_policy) and
-      subject == Principal.local() and is_nil(state.principal_resolver) and
-      (is_nil(request.requirements) or is_nil(request.requirements.isolation))
-  end
 
+  defp capability_allowed?(%Operation{ref: ref}, %{catalog: %Catalog{} = catalog,
+      capabilities: %{"capability_schema" => "snakepit.capabilities/1", "catalog_id" => pin}})
+      when not is_nil(ref) and pin == catalog.id do
+    if Map.has_key?(catalog.entries, ref), do: :ok, else: {:error, Error.new(:capability_unsupported)}
+  end
   defp capability_allowed?(operation, state) do
     case state.capabilities do
       %{"capability_schema" => "snakepit.capabilities/1", "operations" => ops} when is_map(ops) ->
@@ -934,7 +1154,7 @@ defmodule Snakepit.Worker.Endpoint do
        ) do
     ^fence = Requirements.fence(description(state))
     attempt = Authority.dispatch(request)
-    monitor = if owner, do: Process.monitor(owner), else: nil
+    monitor = if is_pid(owner), do: Process.monitor(owner), else: nil
     binding = state.binding
     connection = state.connection
 
@@ -950,13 +1170,16 @@ defmodule Snakepit.Worker.Endpoint do
       | active: %{
           attempt: attempt,
           principal: principal,
+          definition: prepared.definition,
           task: task,
           timer: timer,
           deadline: deadline,
           owner: owner,
           owner_monitor: monitor,
           from: from,
-          action: action
+          action: action,
+          correlation: nil,
+          terminal_digest: nil
         }
     }
   end
@@ -983,8 +1206,57 @@ defmodule Snakepit.Worker.Endpoint do
   end
 
   @impl true
-  def handle_info({:inbox, 0, wake}, state),
-    do: Inbox.accept(state.inbox, 0, wake, state, &admit/3)
+  def handle_info({:inbox, slot, wake}, state) do
+    cond do
+      Inbox.owns?(state.cleanup_inbox, slot, wake) -> cleanup_admit(state, slot, wake)
+      Inbox.owns?(state.observer_inbox, slot, wake) -> Inbox.accept(state.observer_inbox, slot, wake, state, &register_observer/3)
+      slot == 0 -> Inbox.accept(state.inbox, 0, wake, state, &admit/3)
+      true -> {:noreply, state}
+    end
+  end
+
+  def handle_info({ref, result}, %{preparation: %{task: %{ref: ref}} = entry} = state),
+    do: {:noreply, %{state | preparation: %{entry | result: result}}}
+
+  def handle_info({:preparation_deadline, ref}, %{preparation: %{task: %{ref: ref}} = entry} = state) do
+    if entry.from, do: GenServer.reply(entry.from,
+      public_result(entry.action, Outcome.rejected(entry.request, :deadline_exceeded)))
+    next = %{state | preparation: %{entry | from: nil, expired: true}}
+    next = if entry.action == :warmup, do: publish(%{next | eligibility: :warmup_failed}), else: next
+    {:noreply, next}
+  end
+  def handle_info({:preparation_deadline, _}, state), do: {:noreply, state}
+  def handle_info({:DOWN, ref, :process, _, _}, %{preparation: %{owner_monitor: ref} = entry} = state),
+    do: {:noreply, %{state | preparation: %{entry | from: nil, expired: true}}}
+  def handle_info({:DOWN, ref, :process, _, reason}, %{preparation: %{task: %{ref: ref}} = entry} = state),
+    do: {:noreply, finish_preparation(state, entry, reason)}
+
+  def handle_info({ref, result}, %{cleanup_reconciliation: %{task: %{ref: ref}} = entry} = state) do
+    # Keep the finite observed result until this exact task's DOWN. A callback
+    # receipt is not a permission to kill or replace a still-owned worker.
+    verdict = if result == :complete and entry.verdict in [:pending, :complete], do: :complete, else: :insufficient
+    {:noreply, %{state | cleanup_reconciliation: %{entry | verdict: verdict}}}
+  end
+  def handle_info({:cleanup_verification_deadline, ref}, %{cleanup_reconciliation: %{task: %{ref: ref}} = entry} = state) do
+    if entry.from, do: GenServer.reply(entry.from, {:error, Error.new(:cleanup_unconfirmed)})
+    # The task, native calls, files and evidence remain owned. No next verifier
+    # can occupy this inlet until this exact task returns or actually terminates.
+    {:noreply, %{state | cleanup_reconciliation: %{entry | from: nil, expired: true}}}
+  end
+  def handle_info({:cleanup_verification_deadline, _}, state), do: {:noreply, state}
+  def handle_info({:DOWN, ref, :process, _, _}, %{cleanup_reconciliation: %{monitor: ref} = entry} = state),
+    do: {:noreply, %{state | cleanup_reconciliation: %{entry | from: nil}}}
+  def handle_info({:DOWN, ref, :process, _, reason}, %{cleanup_reconciliation: %{task: %{ref: ref}} = entry} = state) do
+    Process.cancel_timer(entry.timer)
+    Process.demonitor(entry.monitor, [:flush])
+    sufficient = reason == :normal and entry.verdict == :complete and state.prior_domain_debt === entry.domain
+    next = if sufficient, do: %{state | prior_domain_debt: nil}, else: state
+    answer = if sufficient, do: :ok, else: {:error, Error.new(:cleanup_unconfirmed)}
+    if entry.from, do: GenServer.reply(entry.from, answer)
+    {table, _} = state.cleanup_inbox
+    Inbox.release(table, entry.slot)
+    {:noreply, publish(%{next | cleanup_reconciliation: nil})}
+  end
 
   def handle_info({ref, result}, %{active: %{task: %{ref: ref}}} = state) do
     Process.demonitor(ref, [:flush])
@@ -1009,6 +1281,77 @@ defmodule Snakepit.Worker.Endpoint do
       end
 
     {:noreply, settle(state, event)}
+  end
+
+  def handle_info({ref, result}, %{control_close: %{task: %{ref: ref}} = close} = state) do
+    Process.demonitor(ref, [:flush])
+    Process.cancel_timer(close.timer)
+    if result == :ok and close.identity == state.identity and close.connection == state.connection and
+        state.eligibility == :draining and not state.custody_lost do
+      if match?({:owned, _}, state.ownership) do
+        {:owned, custodian} = state.ownership
+        retire_owned(custodian, %{reason: :drained})
+      end
+      {:noreply, publish(%{state | control_close: nil, drain: nil, eligibility: :drained,
+        transport_state: :session_lost})}
+    else
+      {:noreply, close_unresolved(state, :cleanup_unconfirmed)}
+    end
+  end
+
+  def handle_info({:close_deadline, ref}, %{control_close: %{task: %{ref: ref} = task}} = state) do
+    Task.shutdown(task, :brutal_kill)
+    {:noreply, close_unresolved(state, :cleanup_unconfirmed)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{control_close: %{task: %{ref: ref}}} = state),
+    do: {:noreply, close_unresolved(state, :cleanup_unconfirmed)}
+
+  def handle_info({:snakepit_binding_delivery, ref, request_id, attempt_id, correlation}, state) do
+    active = state.active
+    recent = state.recent_attempt
+    cond do
+      ref != nil and ref == state.binding_ref and active != nil and
+          active.attempt.request.request_id == request_id and active.attempt.request.attempt_id == attempt_id and
+          valid_delivery?(correlation, state.identity, state.session_id) and active.correlation == nil ->
+        {:noreply, put_in(state.active.correlation, correlation)}
+      recent != nil and ref == recent.binding_ref and recent.request.request_id == request_id and
+          recent.request.attempt_id == attempt_id and recent.correlation == nil and
+          valid_delivery?(correlation, recent.identity, recent.session_id) ->
+        {:noreply, put_in(state.recent_attempt.correlation, correlation)}
+      true -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:snakepit_binding_terminal, ref, correlation, %Outcome{} = terminal, digest}, state)
+      when is_binary(digest) and byte_size(digest) == 32 do
+    state = if state.active != nil and ref == state.binding_ref and state.active.correlation === correlation do
+      active = state.active
+      if terminal.worker == Map.take(state.identity, [:worker_id, :incarnation_id]) and
+           Outcome.valid_for?(terminal, active.attempt.request) and valid_result_for_attempt?(terminal, active) do
+        assessed = Authority.assess(active.attempt.request, active.definition, terminal)
+        # The authenticated Session terminal is independent of its blocking
+        # caller task's mailbox/lifetime. This exact receipt can establish
+        # execution knowledge even when the original caller end has passed.
+        # Cancelling the completed local waiter grants no external kill right.
+        Task.shutdown(active.task, :brutal_kill)
+        settle(put_in(state.active.terminal_digest, digest), {:reply, assessed})
+      else
+        Task.shutdown(active.task, :brutal_kill)
+        settle(state, {:fail, :invalid_reply})
+      end
+    else state end
+    recent = state.recent_attempt
+    if recent != nil and ref == recent.binding_ref do
+      case Snakepit.Core.Attempt.refine(recent, correlation, terminal, digest) do
+        {:refined, updated, metadata} ->
+          Observation.emit(state.telemetry_sink, [:snakepit, :attempt, :evidence], %{}, metadata)
+          {:noreply, %{state | recent_attempt: updated}}
+        {:known, updated} -> {:noreply, %{state | recent_attempt: updated}}
+        {:fault, reason, _} -> {:noreply, quarantine(state, Outcome.unknown(recent.request, reason), reason)}
+        _ -> {:noreply, state}
+      end
+    else {:noreply, state} end
   end
 
   def handle_info(
@@ -1064,7 +1407,7 @@ defmodule Snakepit.Worker.Endpoint do
          | eligibility: :quarantined,
            transport_state: :session_lost,
            unresolved_cleanup_count:
-             state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup),
+             max(1, state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup)),
            scopes: %{},
            cleanup: []
        })}
@@ -1100,7 +1443,7 @@ defmodule Snakepit.Worker.Endpoint do
 
     state = %{state | subscribers: subscribers}
     {expired, live} = Enum.split_with(state.scopes, fn {_id, entry} -> entry.monitor == ref end)
-    cleanup = Enum.map(expired, fn {_id, entry} -> {entry.scope, entry.trace} end)
+    cleanup = Enum.map(expired, fn {_id, entry} -> {entry.scope, entry.trace, entry.principal} end)
     state = %{state | scopes: Map.new(live), cleanup: state.cleanup ++ cleanup}
     {:noreply, state |> maybe_cleanup() |> advance_drain()}
   end
@@ -1109,6 +1452,16 @@ defmodule Snakepit.Worker.Endpoint do
     do: {:stop, {:task_supervisor_down, reason}, state}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp valid_delivery?(%{call_id: call, delivery_seq: seq, fence: fence} = correlation, identity, session)
+      when map_size(correlation) == 3 do
+    Snakepit.Core.GuestMessage.nonce?(call) and is_binary(seq) and byte_size(seq) in 1..20 and
+      Regex.match?(~r/\A[1-9][0-9]*\z/, seq) and String.to_integer(seq) <= 18_446_744_073_709_551_615 and
+      Snakepit.Core.GuestMessage.fence?(fence) and fence["session_id"] == session and
+      fence["worker_id"] == identity.worker_id and fence["incarnation_id"] == identity.incarnation_id and
+      fence["authority_id"] == identity.authority_id and fence["authority_epoch"] == identity.authority_epoch
+  end
+  defp valid_delivery?(_, _, _), do: false
 
   defp publication_failure(active, outcome) do
     if match?({:open_scope, _}, active.action),
@@ -1181,7 +1534,10 @@ defmodule Snakepit.Worker.Endpoint do
     outcome = Authority.resolve(active.attempt, event, state.identity, now(), active.deadline)
     Process.cancel_timer(active.timer)
     if active.owner_monitor, do: Process.demonitor(active.owner_monitor, [:flush])
-    state = %{state | active: nil}
+    recent = Snakepit.Core.Attempt.evidence(active.attempt.request, active.definition,
+      active.correlation, outcome, if(outcome.status == :completed, do: active.terminal_digest))
+      |> Map.merge(%{binding_ref: state.binding_ref, identity: state.identity, session_id: state.session_id})
+    state = %{state | active: nil, recent_attempt: recent}
 
     state =
       if state.eligibility == :quarantined and match?({:open_scope, _}, active.action),
@@ -1351,11 +1707,16 @@ defmodule Snakepit.Worker.Endpoint do
       | eligibility: :quarantined,
         transport_state: :session_lost,
         unresolved_cleanup_count:
-          state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup),
+          max(1, state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup)),
         scopes: %{},
         cleanup: []
     })
   end
+
+  # The close task owns the original typed cleanup result. A connection monitor
+  # may observe its normal exit before that result crosses the task mailbox.
+  # Keep the bounded wait; only its receipt or original deadline resolves it.
+  defp lose_binding(%{control_close: close} = state) when not is_nil(close), do: state
 
   defp lose_binding(
          %{eligibility: eligibility, active: nil, transport_state: :session_lost} = state
@@ -1385,11 +1746,14 @@ defmodule Snakepit.Worker.Endpoint do
       | eligibility: :unavailable,
         transport_state: :session_lost,
         unresolved_cleanup_count:
-          state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup),
+          max(1, state.unresolved_cleanup_count + map_size(state.scopes) + length(state.cleanup)),
         scopes: %{},
         cleanup: []
     })
   end
+
+  defp advance_drain(%{preparation: preparation} = state) when not is_nil(preparation), do: state
+  defp advance_drain(%{control_close: close} = state) when not is_nil(close), do: state
 
   defp advance_drain(
          %{eligibility: :draining, active: nil, publication: nil, drain: drain} = state
@@ -1405,7 +1769,7 @@ defmodule Snakepit.Worker.Endpoint do
         maybe_cleanup(%{
           state
           | scopes: %{},
-            cleanup: state.cleanup ++ Enum.map(entries, &{&1.scope, &1.trace})
+            cleanup: state.cleanup ++ Enum.map(entries, &{&1.scope, &1.trace, &1.principal})
         })
 
       map_size(state.scopes) == 0 and state.cleanup == [] ->
@@ -1423,26 +1787,37 @@ defmodule Snakepit.Worker.Endpoint do
 
     if state.drain.policy != :invalidate and state.scopes == %{} and state.cleanup == [] and
          state.transport_state == :connected do
-      disconnect_async(state, state.connection, :clean)
-
-      if match?({:owned, _}, state.ownership) do
-        {:owned, custodian} = state.ownership
-        retire_owned(custodian, %{reason: :drained})
-      end
-
-      publish(%{state | drain: nil, eligibility: :drained, transport_state: :session_lost})
+      binding = state.binding
+      connection = state.connection
+      end_at = min(state.drain.deadline, now() + 8000)
+      task = Task.Supervisor.async_nolink(state.tasks, fn -> binding.disconnect(connection) end)
+      timer = Process.send_after(self(), {:close_deadline, task.ref}, max(0, end_at - now()))
+      publish(%{state | control_close: %{task: task, timer: timer, deadline: end_at,
+        identity: state.identity, connection: connection}, transport_state: :closing})
     else
       lose_binding(%{state | drain: nil})
     end
   end
 
+  defp close_unresolved(state, reason) do
+    if state.control_close, do: Process.cancel_timer(state.control_close.timer)
+    if state.drain, do: Process.cancel_timer(state.drain.timer)
+    publish(%{state | control_close: nil, drain: nil, eligibility: :quarantined,
+      transport_state: :session_lost, unresolved_cleanup_count: max(1, state.unresolved_cleanup_count)})
+    |> then(fn next ->
+      Observation.emit(next.telemetry_sink, [:snakepit, :endpoint, :cleanup], %{}, %{reason: reason})
+      next
+    end)
+  end
+
   defp maybe_cleanup(
          %{
            active: nil,
+           preparation: nil,
            publication: nil,
            eligibility: eligibility,
            transport_state: :connected,
-           cleanup: [{scope, trace} | remaining]
+           cleanup: [{scope, trace, principal} | remaining]
          } = state
        )
        when eligibility in [:ready, :draining] do
@@ -1454,18 +1829,23 @@ defmodule Snakepit.Worker.Endpoint do
         trace: trace
       )
 
-    # Only the endpoint's owner-loss queue may authorize this close.
-    close =
-      admitted(
-        request,
-        :cleanup,
-        now() + request.budget_ms,
-        state,
-        %Catalog.Prepared{operation: request.operation},
-        nil
-      )
-
-    dispatch(close, nil, nil, %{state | cleanup: remaining})
+    # Only this original owner-loss queue can authorize ownerless cleanup. Its
+    # original principal is retained; revocation never invents a new caller or
+    # releases the obligation. The same pure final law precedes the effect.
+    deadline = now() + request.budget_ms
+    prepared = %Catalog.Prepared{operation: request.operation}
+    authority = Requirements.fence(description(state))
+    evidence = %Admission.Evidence{authority: authority, deployment_id: state.identity.authority_id,
+      bindings: %{}, isolation: :external, capabilities: state.capabilities,
+      labels: state.labels, profile: state.profile}
+    selection = %{authority: authority, access: Admission.access(principal, prepared), deadline: deadline,
+      caller_alive: true, lane_reserved: true, resources_authorized: Scope.valid_for?(scope, ResourceDomain.identity(state.identity)),
+      session_live: state.transport_state == :connected, profile: state.admission_mode}
+    case Admission.final(request, selection, evidence, :ok, now()) do
+      :ok -> dispatch(admitted(request, :cleanup, deadline, state, prepared, principal), nil, nil,
+        %{state | cleanup: remaining})
+      {:error, error} -> quarantine(state, Outcome.unknown(request, error))
+    end
   end
 
   defp maybe_cleanup(state), do: state

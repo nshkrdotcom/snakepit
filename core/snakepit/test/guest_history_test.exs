@@ -15,23 +15,13 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   }
 
   alias Snakepit.Worker.Guest.State
+  alias Snakepit.Test.GuestFixture, as: Fixture
 
   # Independent model labels map here to real reducer events:
   # death -> down; native_renew -> custody result; guest_renew -> framed read;
   # publish -> confirm; ack/ack_fail -> correlated custody result/failure.
   defp base(ttl \\ nil) do
-    hello = %{
-      "client_id" => id("1"),
-      "worker_id" => "worker",
-      "release_id" => String.duplicate("a", 64),
-      "deployment_sha256" => String.duplicate("b", 64),
-      "authority_epoch" => id("2"),
-      "domain_epoch" => id("3"),
-      "session_ttl_ms" => ttl,
-      "max_frame_bytes" => 8_388_608,
-      "required_capabilities" => ~w(copied scoped_buffer serial),
-      "session_lifetime" => if(ttl, do: "lease", else: "linked")
-    }
+    hello = Fixture.hello(ttl)
 
     State.new(
       %{id: "worker", containment: :group, ttl: ttl, hard_ms: 20_000, reserve_ms: 10},
@@ -41,7 +31,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         hello: hello
       },
       0
-    )
+    ) |> Map.merge(%{guest_grant: Fixture.grant(ttl), selected_limits: GuestMessage.limits()})
   end
 
   defp id(char), do: String.duplicate(char, 32)
@@ -99,7 +89,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   end
 
   defp terminal_read(value) do
-    ref = OperationRef.new("operation", "interface")
+    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
     request = %{request() | operation: %Invocation{ref: ref, input: %{"value" => value}}}
     operation = %Operation{namespace: "example", name: "echo", ref: ref, payload: value}
 
@@ -119,16 +109,10 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         dispatched: true
     }
 
-    session = %{
-      "worker_id" => "worker",
-      "authority_epoch" => id("2"),
-      "domain_epoch" => id("3"),
-      "session_id" => id("5"),
-      "incarnation_id" => id("6")
-    }
+    session = Fixture.fence()
 
     sent = GuestMessage.invocation(request, operation, 1000)
-    packet = GuestMessage.request("invoke", id("4"), Map.put(session, "request", sent))
+    packet = GuestMessage.request("invoke", id("4"), %{"fence" => session, "request" => sent}, 1)
 
     outcome =
       Map.take(sent, ~w(request_id attempt_id trace))
@@ -146,10 +130,11 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         Map.merge(packet, %{
           "kind" => "reply",
           "status" => "ok",
-          "body" => Map.put(session, "outcome", outcome)
+          "body" => %{"fence" => session, "outcome" => outcome}
         })
       )
 
+    active = Map.put(active, :packet, packet)
     token = make_ref()
 
     state = %{
@@ -183,7 +168,10 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     for value <- ["copied", nil] do
       {state, receipt, active} = terminal_read(value)
       {known, effects} = step(state, receipt, 999)
-      outcome = known.last_outcome
+      evidence = known.last_outcome
+      assert %{delivery_status: :completed, execution_status: :completed, knowledge_revision: 0} = evidence
+      refute Map.has_key?(evidence, :value)
+      [{:deliver, _, outcome}] = Enum.filter(effects, &match?({:deliver, _, _}, &1))
       assert %Outcome{status: :completed} = outcome
 
       assert [{:deliver, active.token, outcome}] ==
@@ -214,7 +202,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
           known,
           fn event, current ->
             {next, effects} = step(current, event, 1001)
-            assert next.last_outcome == outcome
+            assert next.last_outcome == evidence
             refute Enum.any?(effects, &match?({:deliver, _, _}, &1))
             next
           end
@@ -228,8 +216,8 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     {state, receipt, active} = terminal_read("copied")
     {next, effects} = step(state, receipt, active.deadline)
 
-    assert %Outcome{status: :completed, value: "copied", result_validity: :valid} =
-             next.last_outcome
+    assert %{delivery_status: :unknown, execution_status: :completed, result_validity: :valid, knowledge_revision: 1} = next.last_outcome
+    refute Map.has_key?(next.last_outcome, :value)
 
     assert [{:deliver, token, %Outcome{status: :unknown}}] =
              Enum.filter(effects, &match?({:deliver, _, _}, &1))
@@ -287,7 +275,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       | phase: :closing,
         acquired: true,
         cleanup_timer: {make_ref(), 8000},
-        packet: GuestMessage.request("close", id("4"), %{}),
+        packet: GuestMessage.request("close", id("4"), %{}, 1),
         pending: %{token => %{command: :encode, accepted: false}}
     }
 
@@ -298,21 +286,15 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   end
 
   test "validated local close releases the carrier before awaiting native exit" do
-    session = %{
-      "worker_id" => "worker",
-      "authority_epoch" => id("2"),
-      "domain_epoch" => id("3"),
-      "session_id" => id("5"),
-      "incarnation_id" => id("6")
-    }
+    session = Fixture.fence()
 
-    packet = GuestMessage.request("close", id("4"), session)
+    packet = GuestMessage.request("close", id("4"), %{"fence" => session}, 1)
 
     reply =
       Map.merge(packet, %{
         "kind" => "reply",
         "status" => "ok",
-        "body" => Map.put(session, "closing", true)
+        "body" => %{"fence" => session, "cleanup" => %{"state" => "complete"}}
       })
 
     s = %{
@@ -331,14 +313,9 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   end
 
   test "ordinary observations cannot move the original native lease start" do
-    {s, _} = step(base(3000), :start, 0)
+    {s, _} = Fixture.start(base(3000), &step/3)
 
-    facts = %{
-      identity: %{id: s.sid},
-      freshness: :authoritative,
-      containment_actual: :group,
-      lease: %{started_at: 0}
-    }
+    facts = Fixture.facts(s.sid, %{lease: %{started_at: 0}})
 
     {s, _} = step(s, {:custody, {:acquired, s.acquire, facts}}, 1)
     status = make_ref()
@@ -351,21 +328,9 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         2500
       )
 
-    packet = GuestMessage.request("hello", id("4"), s.hello)
+    packet = GuestMessage.request("hello", id("4"), s.hello, 0)
 
-    body =
-      Map.take(
-        s.hello,
-        ~w(worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime)
-      )
-      |> Map.merge(%{
-        "session_id" => id("5"),
-        "incarnation_id" => id("6"),
-        "lease_ms" => 3000,
-        "max_frame_bytes" => 8_388_608,
-        "capabilities" =>
-          GuestMessage.value(%{"copied" => true, "scoped_buffer" => true, "serial" => true})
-      })
+    body = Fixture.ready(s.hello)
 
     reply = Map.merge(packet, %{"kind" => "reply", "status" => "ok", "body" => body})
     bytes = Frame.encode(reply)
@@ -374,6 +339,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     s = %{
       s
       | packet: packet,
+        hello_origin: 0,
         reading: MapSet.new([:stdout]),
         pending:
           Map.put(s.pending, token, %{command: {:read, :stdout, 0, 131_072}, accepted: true})
@@ -404,13 +370,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     caller = caller(:publication)
     ticket = make_ref()
 
-    session = %{
-      "worker_id" => "worker",
-      "authority_epoch" => id("2"),
-      "domain_epoch" => id("3"),
-      "session_id" => id("5"),
-      "incarnation_id" => id("6")
-    }
+    session = Fixture.fence()
 
     s = %{
       base(3000)
@@ -441,7 +401,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       Map.merge(s.packet, %{
         "kind" => "reply",
         "status" => "ok",
-        "body" => Map.put(s.packet["body"], "lease_ms", 3000)
+        "body" => Map.merge(s.packet["body"], %{"lease_ms" => 3000, "grant_remaining_ms" => 3000, "hard_remaining_ms" => 19_998})
       })
 
     bytes = Frame.encode(reply)
@@ -556,23 +516,13 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   end
 
   test "ordinary observation cannot substitute a different original custody fence" do
-    identity = %{
-      id: <<1::128>>,
-      incarnation: <<2::128>>,
-      attachment_epoch: 1,
-      namespace: <<3::128>>,
-      host: <<4::128>>
-    }
-
-    s = %{base() | phase: :ready, acquired: true, facts: %{identity: identity}}
+    original = Fixture.facts(<<1::128>>)
+    identity = original.identity
+    s = %{base() | phase: :ready, acquired: true, facts: original}
 
     for facts <- [
           nil,
-          %{
-            identity: %{identity | incarnation: <<9::128>>},
-            freshness: :authoritative,
-            containment_actual: :group
-          }
+          %{original | identity: %{identity | generation: 9}}
         ] do
       {next, effects} = step(s, {:custody, {:observation, 1, 1, facts}})
       assert next.phase == :closing

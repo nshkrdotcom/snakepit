@@ -13,6 +13,7 @@ use tokio::{
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 // packet:4 carries the entire inner frame, including its four-byte prefix.
 const LIMIT: usize = FRAME_LIMIT + 4;
+#[cfg(test)]
 const PROGRESS: std::time::Duration = std::time::Duration::from_secs(60);
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -22,7 +23,7 @@ fn packet(input: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut len = [0; 4];
     input.read_exact(&mut len)?;
     let n = u32::from_be_bytes(len) as usize;
-    if n == 0 || n > LIMIT {
+    if n == 0 || n > LIMIT + 8 {
         return Err(invalid());
     }
     let mut body = vec![0; n];
@@ -72,14 +73,15 @@ impl OutputOwner {
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
+    #[cfg(test)]
     async fn write(&self, data: Vec<u8>) -> io::Result<()> {
         self.until(data, tokio::time::Instant::now() + PROGRESS)
             .await
     }
-    async fn peer(&self, peer: &mut (impl AsyncRead + Unpin), data: Vec<u8>) -> io::Result<()> {
+    async fn peer(&self, peer: &mut (impl AsyncRead + Unpin), data: Vec<u8>, end:tokio::time::Instant) -> io::Result<()> {
         // A serial guest has no unsolicited bytes while the previous reply is
         // being delivered. EOF or extra traffic ends this binding immediately.
-        match select(pin!(self.write(data)), pin!(peer.read_u8())).await {
+        match select(pin!(self.until(data,end)), pin!(peer.read_u8())).await {
             Either::Left((result, _)) => result,
             Either::Right((Err(error), _)) => Err(error),
             Either::Right((Ok(_), _)) => Err(invalid()),
@@ -98,23 +100,18 @@ fn physical(frame: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-async fn accept(name: &str, pid: u32, output: &OutputOwner) -> io::Result<tokio::net::UnixStream> {
-    use std::os::{
-        linux::net::SocketAddrExt,
-        unix::net::{SocketAddr, UnixListener},
-    };
-    let server = UnixListener::bind_addr(&SocketAddr::from_abstract_name(name)?)?;
+fn prepare(name: &str) -> io::Result<tokio::net::UnixListener> {
+    use std::os::{linux::net::SocketAddrExt,unix::net::{SocketAddr,UnixListener}};
+    let server=UnixListener::bind_addr(&SocketAddr::from_abstract_name(name)?)?;
     server.set_nonblocking(true)?;
-    let server = tokio::net::UnixListener::from_std(server)?;
-    output.write(b"bound".to_vec()).await?;
-    let (peer, _) = tokio::time::timeout(PROGRESS, server.accept())
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-    let cred = peer.peer_cred()?;
+    tokio::net::UnixListener::from_std(server)
+}
+#[cfg(target_os = "linux")]
+async fn accept(server:tokio::net::UnixListener,pid:u32,end:tokio::time::Instant)->io::Result<tokio::net::UnixStream>{
+    let(peer,_)=tokio::time::timeout_at(end,server.accept()).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;
+    let cred=peer.peer_cred()?;
     // SAFETY: geteuid has no arguments or preconditions.
-    if cred.pid() != Some(pid as i32) || cred.uid() != unsafe { libc::geteuid() } {
-        return Err(invalid());
-    }
+    if cred.pid()!=Some(pid as i32)||cred.uid()!=unsafe{libc::geteuid()}{return Err(invalid());}
     Ok(peer)
 }
 
@@ -145,7 +142,7 @@ mod pipe {
             let _ = self.0.disconnect();
         }
     }
-    pub async fn accept(name: &str, pid: u32, output: &OutputOwner) -> io::Result<Server> {
+    pub fn prepare(name: &str) -> io::Result<Server> {
         let acl: Vec<_> = "D:P(A;;GA;;;OW)\0".encode_utf16().collect();
         // SAFETY: the owned descriptor lives across creation only. The kernel
         // copies it synchronously. The resulting pipe is never inheritable.
@@ -176,8 +173,10 @@ mod pipe {
             LocalFree(sd);
             Server(result?)
         };
-        output.write(b"bound".to_vec()).await?;
-        tokio::time::timeout(PROGRESS, server.0.connect())
+        Ok(server)
+    }
+    pub async fn accept(server:Server,pid:u32,end:tokio::time::Instant)->io::Result<Server>{
+        tokio::time::timeout_at(end, server.0.connect())
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         let mut actual = 0;
@@ -191,29 +190,25 @@ mod pipe {
     }
 }
 
-async fn serve(mut rx: mpsc::Receiver<Vec<u8>>, output: OutputOwner) -> io::Result<()> {
-    let setup = tokio::time::timeout(PROGRESS, rx.recv())
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-        .ok_or_else(invalid)?;
-    if setup.len() != 84 {
-        return Err(invalid());
-    }
-    let pid = u32::from_be_bytes(setup[..4].try_into().map_err(|_| invalid())?);
-    if pid == 0 || setup[4..20].iter().all(|byte| *byte == 0) {
-        return Err(invalid());
-    }
-    let name = format!(
-        "snakepit-{:032x}",
-        u128::from_be_bytes(setup[4..20].try_into().map_err(|_| invalid())?)
-    );
-    #[cfg(windows)]
-    let mut server = pipe::accept(&name, pid, &output).await?;
-    #[cfg(windows)]
-    let peer = &mut server.0;
-    #[cfg(target_os = "linux")]
-    let peer = &mut accept(&name, pid, &output).await?;
-    relay(peer, &setup[20..], rx, &output).await
+async fn serve(mut rx:mpsc::Receiver<Vec<u8>>,output:OutputOwner)->io::Result<()> {
+    let origin=tokio::time::Instant::now();
+    let setup=tokio::time::timeout_at(origin+std::time::Duration::from_secs(10),rx.recv()).await
+        .map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?.ok_or_else(invalid)?;
+    if setup.len()!=88||&setup[..4]!=b"PREP"||setup[8..24].iter().all(|b|*b==0){return Err(invalid());}
+    let budget=u32::from_be_bytes(setup[4..8].try_into().map_err(|_|invalid())?);
+    if budget==0||budget>10000{return Err(invalid());}
+    let end=origin+std::time::Duration::from_millis(budget.into());
+    let name=format!("snakepit-{:032x}",u128::from_be_bytes(setup[8..24].try_into().map_err(|_|invalid())?));
+    #[cfg(windows)]let server=pipe::prepare(&name)?;
+    #[cfg(target_os="linux")]let server=prepare(&name)?;
+    output.until(b"bound".to_vec(),end).await?;
+    let binding=tokio::time::timeout_at(end,rx.recv()).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?.ok_or_else(invalid)?;
+    if binding.len()!=8||&binding[..4]!=b"BIND"{return Err(invalid());}
+    let pid=u32::from_be_bytes(binding[4..].try_into().map_err(|_|invalid())?);if pid==0{return Err(invalid());}
+    #[cfg(windows)]let mut server=pipe::accept(server,pid,end).await?;
+    #[cfg(windows)]let peer=&mut server.0;
+    #[cfg(target_os="linux")]let peer=&mut accept(server,pid,end).await?;
+    relay(peer,&setup[24..],rx,&output,end).await
 }
 
 async fn relay(
@@ -221,11 +216,12 @@ async fn relay(
     secrets: &[u8],
     mut rx: mpsc::Receiver<Vec<u8>>,
     output: &OutputOwner,
+    setup_end: tokio::time::Instant,
 ) -> io::Result<()> {
     if secrets.len() != 64 {
         return Err(invalid());
     }
-    tokio::time::timeout(PROGRESS, async {
+    tokio::time::timeout_at(setup_end, async {
         let mut proof = [0; 32];
         peer.read_exact(&mut proof).await?;
         if proof != secrets[..32] {
@@ -235,30 +231,34 @@ async fn relay(
     })
     .await
     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-    output.peer(peer, b"connected".to_vec()).await?;
+    output.peer(peer, b"connected".to_vec(),setup_end).await?;
     loop {
         let command = match select(pin!(rx.recv()), pin!(peer.read_u8())).await {
             Either::Left((Some(command), _)) => command,
             Either::Right((Err(e), _)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             _ => return Err(invalid()),
         };
-        physical(&command)?;
-        tokio::time::timeout(PROGRESS, peer.write_all(&command))
+        if command.len()<17||&command[..4]!=b"SEND"{return Err(invalid());}
+        let budget=u32::from_be_bytes(command[4..8].try_into().map_err(|_|invalid())?);
+        if budget==0||budget>86400000{return Err(invalid());}
+        let end=tokio::time::Instant::now()+std::time::Duration::from_millis(budget.into());
+        let command=&command[8..];physical(command)?;
+        tokio::time::timeout_at(end, peer.write_all(command))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         // The controller retains the original invocation deadline. A foreign
         // call may legitimately outlast the output progress budget. Controller
         // EOF is selected outside this entire future, including a partial read.
         let mut prefix = [0; 4];
-        peer.read_exact(&mut prefix).await?;
+        tokio::time::timeout_at(end,peer.read_exact(&mut prefix)).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;
         let n = u32::from_be_bytes(prefix) as usize;
         if !(5..=FRAME_LIMIT).contains(&n) {
             return Err(invalid());
         }
         let mut result = vec![0; n + 4];
         result[..4].copy_from_slice(&prefix);
-        peer.read_exact(&mut result[4..]).await?;
-        output.peer(peer, result).await?;
+        tokio::time::timeout_at(end,peer.read_exact(&mut result[4..])).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;
+        output.until(result,end).await?;
     }
 }
 

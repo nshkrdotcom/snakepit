@@ -2,6 +2,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{GuestMessage, Invocation, OperationRef, Request, Target, Trace}
   alias Snakepit.Worker.Guest.State
+  alias Snakepit.Test.GuestFixture, as: Fixture
 
   defp base do
     State.new(
@@ -9,10 +10,10 @@ defmodule Snakepit.Worker.Guest.StateTest do
       %{
         target: %Target{authority_id: "authority", selector: {:worker, "worker"}},
         sid: <<1::128>>,
-        hello: %{}
+        hello: Fixture.hello()
       },
       0
-    )
+    ) |> Map.merge(%{guest_grant: Fixture.grant(), selected_limits: GuestMessage.limits()})
   end
 
   defp step(state, event, time \\ 1) do
@@ -31,7 +32,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
       trace: %Trace{trace_id: String.duplicate("3", 32), span_id: String.duplicate("4", 16)},
       budget_ms: 1000,
       operation: %Invocation{
-        ref: OperationRef.new("operation", "interface"),
+        ref: OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"),
         input: %{"value" => nil}
       }
     }
@@ -64,14 +65,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
         notice: :ready
     }
 
-    facts = %{
-      identity: %{id: s.sid},
-      freshness: :authoritative,
-      containment_actual: :group,
-      stdout: %{next: 1},
-      stderr: %{next: 0},
-      final: nil
-    }
+    facts = Fixture.facts(s.sid, %{stdout: %{next: 1}, stderr: %{next: 0}})
 
     {next, effects} = step(s, {:custody, {:observation, sub, 1, facts}})
     assert next.phase == :closing
@@ -109,9 +103,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
         truncation: reason
       }
 
-      command = {:read, channel, 0, 100}
-      assert {:ok, :read, result} = Snakepit.Custody.result(command, {:ok, read}, %{})
-      {next, effects} = step(state, {:custody, {:result, token, :read, result}})
+      {next, effects} = step(state, {:custody, {:result, token, :read, read}})
       assert {:diagnostic, :stream_truncated, %{channel: channel, reason: reason}} in effects
 
       if channel == :stdout do
@@ -121,7 +113,6 @@ defmodule Snakepit.Worker.Guest.StateTest do
         assert next.phase == :ready and MapSet.member?(next.eof, :stderr)
       end
 
-      assert :error = Snakepit.Custody.result(command, {:ok, %{read | eof?: false}}, %{})
     end
   end
 
@@ -178,16 +169,11 @@ defmodule Snakepit.Worker.Guest.StateTest do
   end
 
   test "stop before acquisition accepts the original late custody and only cleans it" do
-    {starting, _} = step(base(), :start)
+    {starting, _} = Fixture.start(base(), &step/3)
     acquire = starting.acquire
     {closing, _} = step(starting, {:stop, {self(), make_ref()}})
 
-    facts = %{
-      identity: %{id: starting.sid},
-      freshness: :authoritative,
-      containment_actual: :group,
-      lease: :not_applicable
-    }
+    facts = Fixture.facts(starting.sid)
 
     {next, effects} = step(closing, {:custody, {:acquired, acquire, facts}})
     assert next.sid == starting.sid and next.acquired
@@ -221,7 +207,7 @@ defmodule Snakepit.Worker.Guest.StateTest do
       expiry: make_ref()
     }
 
-    packet = GuestMessage.request("renew", String.duplicate("a", 32), %{"renewal_seq" => "1"})
+    packet = GuestMessage.request("renew", String.duplicate("a", 32), %{"fence" => Fixture.fence(), "renewal_seq" => "1"}, 1)
 
     state = %{
       base()

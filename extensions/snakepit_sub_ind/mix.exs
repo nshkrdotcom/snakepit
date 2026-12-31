@@ -13,15 +13,15 @@ defmodule Snakepit.SubInd.MixProject do
           "Source" =>
             "https://github.com/nshkrdotcom/snakepit/tree/main/extensions/snakepit_sub_ind"
         },
-        files: ~w(lib mix.exs)
+        files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "0.1.0",
+      version: "2.0.0",
       elixir: ">= 1.18.0",
       deps: [
-        dep(:snakepit, "~> 1.0.0", "../../core/snakepit"),
-        dep(:snakepit_core, "~> 1.0.0", "../../core/snakepit_core"),
-        dep(:sub_core, "~> 0.1.0", "../../../sub_pinned/core/sub_core"),
-        dep(:sub_ind_core, "~> 0.1.0", "../../../sub_pinned/core/sub_ind_core")
+        dep(:snakepit, "2.0.0", "../../core/snakepit"),
+        dep(:snakepit_core, "2.0.0", "../../core/snakepit_core"),
+        dep(:sub_core, "0.2.0", "../../../sub/core/sub_core"),
+        dep(:sub_ind_core, "0.2.0", "../../../sub/core/sub_ind_core")
       ]
     ]
   end

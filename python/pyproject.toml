@@ -4,8 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snakepit-guest"
-version = "1.0.0"
+version = "2.0.0"
 requires-python = ">=3.13"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "NSHkr"}]
+
+[tool.setuptools]
+license-files = ["LICENSE"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.uv]
 cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

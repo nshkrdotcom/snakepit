@@ -10,15 +10,15 @@ defmodule Snakepit.MixProject do
       package: [
         licenses: ["MIT"],
         links: %{"Source" => "https://github.com/nshkrdotcom/snakepit/tree/main/core/snakepit"},
-        files: ~w(lib mix.exs)
+        files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "1.0.0",
+      version: "2.0.0",
       elixir: "~> 1.18",
-      deps: [dep(:snakepit_core, "~> 1.0.0", "../snakepit_core")]
+      deps: [dep(:snakepit_core, "2.0.0", "../snakepit_core")]
     ]
   end
 
-  def application, do: [extra_applications: [:logger, :crypto]]
+  def application, do: [extra_applications: [:logger, :crypto, :ssl, :public_key]]
 
   defp dep(app, requirement, path) do
     if Mix.env() == :package, do: {app, requirement}, else: {app, path: path}

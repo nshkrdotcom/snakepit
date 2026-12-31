@@ -252,7 +252,7 @@ defmodule Snakepit.Core.ContractTest do
     h1 = mk.("44444444444444444444444444444444")
     h2 = mk.("55555555555555555555555555555555")
     stale = mk.("66666666666666666666666666666666")
-    ref = %{"operation_id" => "op", "interface_id" => "if"}
+    ref = %{"operation_id" => "op", "interface_hash" => "935f68319d4f227e02bfd54a0ddf85b8a242e42a4277aa5ef5eaab691710924e"}
 
     defn = %Definition{
       ref: ref,

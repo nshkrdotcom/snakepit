@@ -1,368 +1,292 @@
 #![deny(unsafe_code)]
-#[allow(unsafe_code)]
-mod streams;
-use serde_json::Value;
-use snakepit_wire::{decode, Result, CAP};
-use std::io::Read;
-fn fields(v: &Value, names: &str) -> bool {
-    v.as_object().is_some_and(|m| {
-        m.len() == names.split_whitespace().count()
-            && names.split_whitespace().all(|k| m.contains_key(k))
-    })
-}
-fn valid_id(v: &Value, n: usize) -> bool {
-    v.as_str().is_some_and(|s| {
-        s.len() == n
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            && s.bytes().any(|b| b != b'0')
-    })
-}
-fn labels(map: &Value) -> bool {
-    let Some(rows) = map["value"].as_array() else {
-        return false;
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut size = 0;
-    fields(map, "type value")
-        && map["type"] == "map"
-        && rows.len() <= 64
-        && rows.iter().all(|row| {
-            let Some([key, label]) = row.as_array().map(Vec::as_slice) else {
-                return false;
-            };
-            let Some(key) = key.as_str() else {
-                return false;
-            };
-            size += key.len();
-            if !seen.insert(key) || !fields(label, "type value") {
-                return false;
-            }
-            let v = &label["value"];
-            let valid = match label["type"].as_str() {
-                Some("boolean") => {
-                    size += 1;
-                    v.is_boolean()
-                }
-                Some("string") => v.as_str().is_some_and(|s| {
-                    size += s.len();
-                    true
-                }),
-                Some("integer") => v.as_str().is_some_and(|s| {
-                    size += 8;
-                    s.parse::<i64>().is_ok_and(|i| i.to_string() == s)
-                }),
-                _ => false,
-            };
-            valid && size <= 4096
-        })
-}
-fn valid_request(r: &Value) -> bool {
-    let t = &r["trace"];
-    fields(
-        r,
-        "request_id attempt_id budget_ms scope requirements trace operation",
-    ) && r["requirements"].is_null()
-        && valid_id(&r["attempt_id"], 32)
-        && valid_id(&r["request_id"], 32)
-        && fields(
-            t,
-            "trace_id span_id parent_span_id trace_flags tracestate metadata",
-        )
-        && valid_id(&t["trace_id"], 32)
-        && valid_id(&t["span_id"], 16)
-        && (t["parent_span_id"].is_null() || valid_id(&t["parent_span_id"], 16))
-        && t["trace_flags"] == "00"
-        && t["tracestate"].is_null()
-        && labels(&t["metadata"])
-        && fields(&r["operation"], "name namespace ref payload")
-}
-pub fn read_frame(input: &mut impl Read) -> Result<(Value, Vec<u8>)> {
-    let mut prefix = [0u8; 4];
-    input.read_exact(&mut prefix).map_err(|_| "EOF")?;
-    let n = u32::from_be_bytes(prefix) as usize;
-    if !(5..=CAP).contains(&n) {
-        return Err("frame limit");
-    }
-    let mut buf = vec![0; n + 4];
-    buf[..4].copy_from_slice(&prefix);
-    input.read_exact(&mut buf[4..]).map_err(|_| "truncated")?;
-    let (v, raw) = decode(&buf, true, None)?;
-    if !fields(&v, "kind protocol method call_id body") || !valid_id(&v["call_id"], 32) {
-        return Err("envelope");
-    }
-    let owned_raw = if raw.is_empty() { Vec::new() } else { buf };
-    Ok((v, owned_raw))
-}
+#[allow(unsafe_code)] mod streams;
+#[allow(unsafe_code)] mod deadline_io;
+#[cfg(feature="tls")]
+#[allow(unsafe_code)] mod tls;
+#[cfg(all(feature="tls",snakepit_qualification))]
+#[allow(unsafe_code)] mod qualification;
+use serde_json::{json,Value};
+use snakepit_wire::{encode,Handler,Result,context};
+pub use snakepit_wire::{HandlerError,HandlerResult,GuestDescriptor,SessionContext,CleanupResult,CleanupReason,ServeTermination,TerminationReason};
+use std::{collections::BTreeMap,sync::{Mutex,atomic::{AtomicBool,AtomicU32,Ordering}},time::{Duration,Instant}};
+use deadline_io::{DeadlineIo,read_exact,write_all};
+use hmac::{Hmac,Mac};use sha2::Sha256;
 
-use serde_json::json;
-use snakepit_wire::{encode, Handler, Lease};
-pub use snakepit_wire::{HandlerError, HandlerResult};
-use std::io::Write;
-fn id() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|_| "random")?;
-    if bytes == [0; 16] {
-        return Err("random identity");
-    }
-    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum TlsRole { Dial,Accept }
+#[derive(Clone)]
+pub struct TlsConfig {
+    pub role:TlsRole,pub address:String,pub port:u16,pub peer_name:String,
+    pub certificates_der:Vec<Vec<u8>>,pub private_key_der:Vec<u8>,pub trust_roots_der:Vec<Vec<u8>>,
+    /// Trusted identity profile's exact controller certificate for accept, in
+    /// addition to WebPKI client-chain authentication. The profile binds its name.
+    pub expected_peer_leaf_sha256:Option<[u8;32]>,
 }
-fn response(packet: &Value, body: Value) -> Value {
-    let mut frame = json!({"protocol":3,"kind":"reply","method":packet["method"],"status":"ok","call_id":packet["call_id"]});
-    frame["body"] = body;
-    frame
+#[derive(Clone)]
+pub enum Route { Managed,Local,#[cfg(feature="tls")] Tls(TlsConfig) }
+#[derive(Clone)]
+pub struct TransportConfig {
+    pub route:Route,pub principal_policies:BTreeMap<String,Value>,pub readiness_ms:u64,pub cleanup_ms:u64,
+    pub qualified_linked_custody:bool, pub bootstrap:bool,pub expected_client_id:Option<String>,pub launch_secret:Option<[u8;32]>,
+    pub local_bootstrap:Option<[u8;80]>,
 }
-fn reply(packet: &Value, body: Value, raw: &[u8]) -> Result<Vec<u8>> {
-    encode(&response(packet, body), raw)
-}
-struct Owned<H: Handler> {
-    handler: H,
-    provisional: bool,
-    closed: bool,
-}
-impl<H: Handler> Owned<H> {
-    fn new(handler: H) -> Self {
-        Self {
-            handler,
-            provisional: false,
-            closed: false,
-        }
+impl TransportConfig {
+    pub fn managed(policy_ref:String,principal:Value)->Result<Self> {
+        if policy_ref.is_empty() || policy_ref.len()>256 || !context::principal(&principal){return Err("principal policy");}
+        Ok(Self{route:Route::Managed,principal_policies:BTreeMap::from([(policy_ref,principal)]),readiness_ms:10000,
+            cleanup_ms:8000,qualified_linked_custody:false,bootstrap:false,expected_client_id:None,launch_secret:None,local_bootstrap:None})
     }
-    fn invoke(
-        &mut self,
-        request: &Value,
-        raw: &[u8],
-        budget: u64,
-    ) -> Result<HandlerResult<(Value, Vec<u8>)>> {
-        self.provisional = true;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.handler.invoke(request, raw, budget)
-        }))
-        .map_err(|_| "handler panic")
-    }
-    fn commit(&mut self) -> Result<()> {
-        if self.provisional {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.commit()))
-                .map_err(|_| "commit panic")?;
-            self.provisional = false;
-        }
-        Ok(())
-    }
-    fn abort(&mut self) -> Result<()> {
-        if self.provisional {
-            self.provisional = false;
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.abort()))
-                .map_err(|_| "abort panic")?;
-        }
-        Ok(())
-    }
-    fn close(&mut self) -> Result<()> {
-        if self.closed {
-            return Ok(());
-        }
-        self.closed = true;
-        let abort = self.abort();
-        let close = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handler.close()))
-            .map_err(|_| "close panic");
-        abort.and(close)
-    }
-    fn finish(&mut self, result: Result<()>) -> Result<()> {
-        let cleanup = self.close();
-        result.and(cleanup)
-    }
-}
-impl<H: Handler> Drop for Owned<H> {
-    fn drop(&mut self) {
-        let _ = self.close();
-    }
-}
-fn failure(code: &str, mut message: String) -> (Value, Vec<u8>, Value) {
-    let mut end = message.len().min(4096);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message.truncate(end);
-    (
-        json!({"type":"null"}),
-        vec![],
-        json!({"code":code,"message":message,"details":{"type":"map","value":[]}}),
-    )
-}
-/// Serve one serial guest; terminal cleanup owns the entire constructed handler.
-pub fn serve(release: &str, deployment: &str, handler: impl Handler) -> Result<()> {
-    let mut handler = Owned::new(handler);
-    let result = match streams::open() {
-        Ok((mut input, mut sink, prefix)) => {
-            let clock = std::time::Instant::now();
-            let local = prefix.is_empty();
-            run(
-                release,
-                deployment,
-                &mut prefix.as_slice().chain(&mut input),
-                &mut sink,
-                &mut handler,
-                || clock.elapsed().as_millis() as u64,
-            )
-            .and_then(|()| {
-                if local {
-                    await_local_close(&mut input)
-                } else {
-                    Ok(())
-                }
-            })
-        }
-        Err(_) => Err("guest channel"),
-    };
-    handler.finish(result)
-}
-
-fn await_local_close(input: &mut impl Read) -> Result<()> {
-    // The close reply has been sent and handler cleanup is complete. The
-    // controller closes the carrier after receiving it. A disconnected named
-    // pipe can report an error instead of EOF; neither permits another request.
-    if input.read_exact(&mut [0; 1]).is_ok() {
-        Err("trailing data after local close")
-    } else {
+    fn validate(&self)->Result<()> {
+        if self.readiness_ms==0 || self.readiness_ms>10000 || self.cleanup_ms==0 || self.cleanup_ms>8000
+            || (self.qualified_linked_custody && !matches!(&self.route,Route::Managed))
+            || self.principal_policies.is_empty() || self.principal_policies.len()>64
+            || self.expected_client_id.is_some()!=self.launch_secret.is_some()
+            || self.principal_policies.iter().any(|(k,v)|k.is_empty()||k.len()>256||!context::principal(v)) {return Err("transport");}
         Ok(())
     }
 }
-
-fn run(
-    release: &str,
-    deployment: &str,
-    input: &mut impl Read,
-    sink: &mut impl Write,
-    handler: &mut Owned<impl Handler>,
-    now: impl Fn() -> u64,
-) -> Result<()> {
-    let (p, raw) = read_frame(input)?;
-    if !raw.is_empty() {
-        return Err("hello tail");
+static PROCESS_PID:AtomicU32=AtomicU32::new(0);
+static CONSUMED:AtomicBool=AtomicBool::new(false);
+static CLEANUP:Mutex<Option<CleanupResult>>=Mutex::new(None);
+fn fields(v:&Value,names:&str)->bool {
+    v.as_object().is_some_and(|m|m.len()==names.split_whitespace().count() && names.split_whitespace().all(|k|m.contains_key(k)))
+}
+fn nonce(v:&Value)->bool {
+    v.as_str().is_some_and(|s|s.len()==32 && s.bytes().any(|b|b!=b'0') && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+}
+fn bounded_id(v:&Value)->bool {v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=256)}
+fn id()->Result<String>{let mut bytes=[0;16];getrandom::fill(&mut bytes).map_err(|_|"random")?;if bytes==[0;16]{return Err("random");}Ok(format!("{:032x}",u128::from_be_bytes(bytes)))}
+fn response(packet:&Value,body:Value,status:&str)->Value {
+    json!({"protocol":4,"kind":"reply","method":packet["method"],"call_id":packet["call_id"],"delivery_seq":packet["delivery_seq"],"status":status,"body":body})
+}
+fn read_frame(io:&mut dyn DeadlineIo,end:Instant,cap:usize,selected:Option<&Value>,linked:bool)->Result<(Value,Vec<u8>)>{
+    let mut prefix=[0;4];read_exact(io,&mut prefix,end).map_err(|_|"transport read")?;
+    let n=u32::from_be_bytes(prefix) as usize;if !(5..=cap).contains(&n){return Err("frame limit");}
+    let mut buffer=vec![0;n+4];buffer[..4].copy_from_slice(&prefix);read_exact(io,&mut buffer[4..],end).map_err(|_|"transport read")?;
+    let(value,raw)=snakepit_wire::decode_limited(&buffer,linked,None,selected)?;if value["kind"]!="request"{return Err("request");}
+    let has_raw=!raw.is_empty();Ok((value,if has_raw{buffer}else{Vec::new()}))
+}
+fn send(io:&mut dyn DeadlineIo,p:&Value,body:Value,status:&str,raw:&[u8],end:Instant)->Result<()> {
+    let bytes=encode(&response(p,body,status),raw)?;
+    write_all(io,&bytes,end).map_err(|_|"transport write")
+}
+fn proof(secret:&[u8;32],domain:&[u8],parts:&[&[u8]])->Result<String>{
+    let mut mac=Hmac::<Sha256>::new_from_slice(secret).map_err(|_|"secret")?;mac.update(domain);mac.update(&[0]);
+    for part in parts{mac.update(&(part.len()as u32).to_be_bytes());mac.update(part);}
+    Ok(mac.finalize().into_bytes().iter().map(|b|format!("{b:02x}")).collect())
+}
+fn proof_valid(secret:&[u8;32],domain:&[u8],parts:&[&[u8]],supplied:&Value)->bool {
+    let Some(s)=supplied.as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))) else{return false;};
+    let mut expected=Hmac::<Sha256>::new_from_slice(secret).expect("fixed key");expected.update(domain);expected.update(&[0]);
+    for part in parts{expected.update(&(part.len()as u32).to_be_bytes());expected.update(part);}
+    let mut bytes=[0;32];for(i,pair)in s.as_bytes().chunks_exact(2).enumerate(){let Ok(v)=u8::from_str_radix(std::str::from_utf8(pair).unwrap_or(""),16)else{return false;};bytes[i]=v;}
+    expected.verify_slice(&bytes).is_ok()
+}
+struct Grant {selected:Value,until:Instant,hard:Instant,last:Option<(u64,String,Value)>}
+impl Grant {
+    fn new(request:&Value,origin:Instant,configured:u64,now:Instant)->Result<Self>{
+        if !fields(request,"mode grant_ms ttl_ms hard_ms cleanup_reserve_ms")
+            || !matches!(request["mode"].as_str(),Some("linked"|"fixed"|"managed_lease"))
+            || ["grant_ms","hard_ms","cleanup_reserve_ms"].iter().any(|k|!request[*k].as_u64().is_some_and(|n|(1..=context::MAX_MS).contains(&n))){return Err("grant");}
+        let grant=request["grant_ms"].as_u64().ok_or("grant")?;let reserve=request["cleanup_reserve_ms"].as_u64().ok_or("grant")?;
+        if reserve>=grant{return Err("grant");}
+        if request["mode"]=="managed_lease" {
+            if !request["ttl_ms"].as_u64().is_some_and(|n|(3000..=300000).contains(&n)&&n==grant){return Err("ttl");}
+        }else if !request["ttl_ms"].is_null(){return Err("ttl");}
+        let mut selected=request.clone();let hard_ms=configured.min(request["hard_ms"].as_u64().ok_or("grant")?);selected["hard_ms"]=hard_ms.into();
+        let hard=origin+Duration::from_millis(hard_ms);let until=hard.min(now+Duration::from_millis(grant));
+        let state=Self{selected,until,hard,last:None};state.check(now,0)?;Ok(state)
     }
-    let h = &p["body"];
-    if !fields(h,"client_id worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime session_ttl_ms max_frame_bytes required_capabilities")
-        || !["authority_epoch","domain_epoch","client_id"].iter().all(|k|valid_id(&h[*k],32))
-        || !h["worker_id"].as_str().is_some_and(|s| (1..=256).contains(&s.len()))
-        || p["method"] != "hello"
-        || p["kind"] != "request"
-        || !matches!(h["session_lifetime"].as_str(), Some("linked" | "lease"))
-        || h["max_frame_bytes"].as_u64() != Some(CAP as u64)
-        || h["release_id"] != release
-        || h["deployment_sha256"] != deployment
-        || h["required_capabilities"] != json!(["copied", "scoped_buffer", "serial"])
-    {
-        return Err("hello");
+    fn check(&self,now:Instant,budget:u64)->Result<()>{
+        if now>=self.until.min(self.hard){return Err("grant_expired");}
+        let reserve=self.selected["cleanup_reserve_ms"].as_u64().ok_or("grant")?;
+        if now+Duration::from_millis(budget.saturating_add(reserve))>=self.until.min(self.hard){return Err("grant_too_short");}Ok(())
     }
-    let session = json!({"worker_id":h["worker_id"],"authority_epoch":h["authority_epoch"],"domain_epoch":h["domain_epoch"],
- "session_id":id()?,"incarnation_id":id()?});
-    let mut body = session.clone();
-    for k in [
-        "release_id",
-        "deployment_sha256",
-        "max_frame_bytes",
-        "session_lifetime",
-    ] {
-        body[k] = h[k].clone()
+    fn remaining(&self,now:Instant)->Result<Value>{self.check(now,0)?;Ok(json!({"grant_remaining_ms":self.until.duration_since(now).as_millis()as u64,"hard_remaining_ms":self.hard.duration_since(now).as_millis()as u64}))}
+    fn renew(&mut self,seq:u64,call:&str,now:Instant)->Result<Value>{
+        self.check(now,0)?;if self.selected["mode"]!="managed_lease"{return Err("renewal_not_allowed");}
+        if let Some((old,previous,receipt))=&self.last {
+            if seq==*old && previous==call{return Ok(receipt.clone());}
+            if old.checked_add(1)!=Some(seq){return Err("renewal_sequence_invalid");}
+        }else if seq!=1{return Err("renewal_sequence_invalid");}
+        self.until=self.hard.min(now+Duration::from_millis(self.selected["ttl_ms"].as_u64().ok_or("ttl")?));
+        let receipt=self.remaining(now)?;self.last=Some((seq,call.into(),receipt.clone()));Ok(receipt)
     }
-    let mut lease = h["session_ttl_ms"].as_u64().map(|ttl| Lease {
-        session: u128::from_str_radix(session["session_id"].as_str().unwrap(), 16)
-            .unwrap()
-            .to_be_bytes(),
-        ttl_ms: ttl as u32,
-        until_ms: now().saturating_add(ttl),
-        last: None,
-    });
-    body["lease_ms"] = h["session_ttl_ms"].clone();
-    let capabilities =
-        ["copied", "scoped_buffer", "serial"].map(|k| json!([k,{"type":"boolean","value":true}]));
-    body["capabilities"] = json!({"type":"map","value":capabilities});
-    let mut send = |data: &[u8]| {
-        sink.write_all(data)
-            .and_then(|_| sink.flush())
-            .map_err(|_| "write")
-    };
-    send(&reply(&p, body, &[])?)?;
+}
+struct Owned<H:Handler>{handler:Option<H>,factory_entered:bool,provisional:bool,cleanup:Option<CleanupResult>,abort_failure:Option<CleanupResult>}
+impl<H:Handler> Owned<H>{
+    fn new()->Self{Self{handler:None,factory_entered:false,provisional:false,cleanup:None,abort_failure:None}}
+    fn abort(&mut self)->CleanupResult {
+        if !self.provisional{return CleanupResult::Complete;}self.provisional=false;
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.handler.as_mut().expect("constructed").abort()))
+            .unwrap_or(CleanupResult::Unresolved(CleanupReason::AbortFailed));
+        if matches!(result,CleanupResult::Unresolved(_)){self.abort_failure=Some(result);}result
+    }
+    fn close(&mut self)->CleanupResult{
+        if let Some(result)=self.cleanup{return result;}self.abort();
+        let result=if let Some(handler)=self.handler.as_mut(){std::panic::catch_unwind(std::panic::AssertUnwindSafe(||handler.close()))
+            .unwrap_or(CleanupResult::Unresolved(CleanupReason::FinalizerFailed))}
+            else if self.factory_entered{CleanupResult::Unresolved(CleanupReason::CleanupUnknown)}else{CleanupResult::Complete};
+        let result=self.abort_failure.unwrap_or(result);self.cleanup=Some(result);result
+    }
+}
+fn error(code:&str)->Value {json!({"code":code,"message":code,"details":{"type":"map","value":[]}})}
+fn foreign_error(code:&str,mut message:String)->Value {
+    let mut end=message.len().min(4096);while !message.is_char_boundary(end){end-=1;}message.truncate(end);
+    json!({"code":code,"message":message,"details":{"type":"map","value":[]}})
+}
+fn valid_request(r:&Value)->Result<()> {
+    if !fields(r,"request_id attempt_id budget_ms scope trace operation")||!bounded_id(&r["request_id"])||!bounded_id(&r["attempt_id"])
+        ||!context::scope(&r["scope"])||!r["budget_ms"].as_u64().is_some_and(|n|(1..=context::MAX_MS).contains(&n))
+        ||!fields(&r["operation"],"namespace name ref payload")||!bounded_id(&r["operation"]["namespace"])||!bounded_id(&r["operation"]["name"]){return Err("request");}
+    let reference=&r["operation"]["ref"];
+    if !reference.is_null() && (!fields(reference,"operation_id interface_hash")||!bounded_id(&reference["operation_id"])||!context::digest(&reference["interface_hash"])){return Err("operation ref");}
+    let t=&r["trace"];if !fields(t,"trace_id span_id parent_span_id trace_flags tracestate metadata")||!nonce(&t["trace_id"])
+        ||t["trace_flags"]!="00"||!t["tracestate"].is_null(){return Err("trace");}
+    for key in ["span_id","parent_span_id"]{if key=="parent_span_id"&&t[key].is_null(){continue;}
+        if !t[key].as_str().is_some_and(|s|s.len()==16&&s.bytes().any(|b|b!=b'0')&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){return Err("trace");}}
+    if t["metadata"]["type"]!="map"||!t["metadata"]["value"].as_array().is_some_and(|v|v.len()<=64){return Err("trace");}
+    let mut bytes=0usize;let mut seen=std::collections::BTreeSet::new();
+    for pair in t["metadata"]["value"].as_array().ok_or("trace")? {
+        let pair=pair.as_array().filter(|p|p.len()==2).ok_or("trace")?;
+        let key=pair[0].as_str().ok_or("trace")?;let value=&pair[1];
+        if !seen.insert(key)||!fields(value,"type value"){return Err("trace");}
+        let size=match value["type"].as_str(){
+            Some("string")=>value["value"].as_str().ok_or("trace")?.len(),
+            Some("boolean") if value["value"].is_boolean()=>1,
+            Some("integer")=>{let decimal=value["value"].as_str().ok_or("trace")?;let n=decimal.parse::<i64>().map_err(|_|"trace")?;if n.to_string()!=decimal{return Err("trace");}8},
+            _=>return Err("trace"),
+        };
+        bytes=bytes.checked_add(key.len()+size).ok_or("trace")?;if bytes>4096{return Err("trace");}
+    }
+    snakepit_wire::arguments(&r["operation"])
+}
+struct Hello {context:SessionContext,grant:Grant,transcript:Vec<u8>,proof:bool}
+fn hello(p:&Value,d:&GuestDescriptor,c:&TransportConfig,client:Option<&str>,secret:Option<&[u8;32]>,origin:Instant,incarnation:&str,now:Instant)->Result<Hello>{
+    let h=&p["body"];let descriptor=d.as_value();
+    if p["method"]!="hello"||p["delivery_seq"]!="0"||!fields(h,"client_id worker_id authority_id authority_epoch access_profile session_principal release_id deployment_sha256 codec_version required_capabilities limits custody_ref session_grant launch_proof")
+        ||!nonce(&h["client_id"])||!nonce(&h["authority_epoch"])||!bounded_id(&h["worker_id"])||!bounded_id(&h["authority_id"])
+        ||h["release_id"]!=descriptor["release_id"]||h["deployment_sha256"]!=descriptor["deployment_sha256"]||h["codec_version"].as_u64()!=Some(3)
+        ||!descriptor["allowed_access_profiles"].as_array().ok_or("profiles")?.contains(&h["access_profile"])
+        ||!context::principal(&h["session_principal"])||!context::custody(&h["custody_ref"]){return Err("hello");}
+    if h["session_grant"]["mode"]=="linked"&&!c.qualified_linked_custody {return Err("linked custody");}
+    if !matches!(&c.route,Route::Managed)&&h["session_grant"]["mode"]!="fixed"{return Err("grant route");}
+    let policy=descriptor["session_principal_policy_ref"].as_str().ok_or("policy")?;
+    if c.principal_policies.get(policy)!=Some(&h["session_principal"]){return Err("principal");}
+    let required=h["required_capabilities"].as_array().ok_or("capabilities")?;
+    if required.len()>3||!required.contains(&json!("copied"))||!required.contains(&json!("serial"))
+        ||!required.windows(2).all(|w|w[0].as_str()<w[1].as_str())
+        ||required.iter().any(|v|!matches!(v.as_str(),Some("copied"|"serial"|"scoped_buffer"))||d.capabilities()[v.as_str().unwrap_or("")]!=true){return Err("capabilities");}
+    let resources=required.contains(&json!("scoped_buffer"));if !context::limits(&h["limits"],resources){return Err("limits");}
+    let mut selected=d.supported_limits().clone();for(k,_)in context::LIMITS {selected[k]=selected[k].as_u64().ok_or("limits")?.min(h["limits"][k].as_u64().ok_or("limits")?).into();}
+    if !resources {for k in ["payload_handles","live_handles","scopes"]{selected[k]=0.into();}}
+    if client.is_some_and(|id|h["client_id"]!=id||h["custody_ref"].is_null()){return Err("client");}
+    #[cfg(feature="tls")]let tls=matches!(&c.route,Route::Tls(_));
+    #[cfg(not(feature="tls"))]let tls=false;
+    if tls&&secret.is_none()&&(!h["custody_ref"].is_null()||h["session_grant"]["mode"]!="fixed"){return Err("external");}
+    let mut unsigned=p.clone();unsigned["body"]["launch_proof"]=Value::Null;let transcript=encode(&unsigned,&[])?[4..].to_vec();
+    let use_proof=tls&&secret.is_some();
+    if use_proof {if !proof_valid(secret.ok_or("proof")?,b"snakepit-guest/4 hello",&[&transcript],&h["launch_proof"]){return Err("launch proof");}}
+    else if !h["launch_proof"].is_null(){return Err("launch proof");}
+    let grant=Grant::new(&h["session_grant"],origin,d.configured_hard_ms(),now)?;
+    let fence=json!({"worker_id":h["worker_id"],"authority_id":h["authority_id"],"authority_epoch":h["authority_epoch"],"domain_epoch":incarnation,"session_id":id()?,"incarnation_id":incarnation,"custody_ref":h["custody_ref"]});
+    let context=SessionContext::new(json!({"fence":fence,"release_id":h["release_id"],"deployment_sha256":h["deployment_sha256"],"codec_version":3,"guest_protocol":4,"access_profile":h["access_profile"],"session_principal":h["session_principal"],"capabilities":{"copied":true,"serial":true,"scoped_buffer":resources},"limits":selected}))?;
+    Ok(Hello{context,grant,transcript,proof:use_proof})
+}
+fn ready(io:&mut dyn DeadlineIo,p:&Value,h:&Hello,secret:Option<&[u8;32]>,end:Instant,now:Instant)->Result<()> {
+    let c=h.context.as_value();let mut body=json!({"client_id":p["body"]["client_id"],"fence":c["fence"],"release_id":c["release_id"],"deployment_sha256":c["deployment_sha256"],"codec_version":3,"access_profile":c["access_profile"],"session_principal":c["session_principal"],"capabilities":c["capabilities"],"limits":c["limits"],"session_grant":h.grant.selected,"launch_proof":null});
+    for(k,v)in h.grant.remaining(now)?.as_object().ok_or("remaining")? {body[k]=v.clone();}
+    if h.proof {let reply=encode(&response(p,body.clone(),"ok"),&[])?;body["launch_proof"]=proof(secret.ok_or("proof")?,b"snakepit-guest/4 ready",&[&h.transcript,&reply[4..]])?.into();}
+    send(io,p,body,"ok",&[],end.min(h.grant.until).min(h.grant.hard))
+}
+fn run<H:Handler,F:FnOnce(SessionContext)->HandlerResult<H>>(d:&GuestDescriptor,c:&TransportConfig,io:&mut dyn DeadlineIo,client:Option<&str>,secret:Option<&[u8;32]>,origin:Instant,incarnation:&str,end:Instant,factory:&mut Option<F>,owner:&mut Owned<H>,mut select:impl FnMut(),now:impl Fn()->Instant)->Result<Instant>{
+    let(p,raw)=read_frame(io,end,32768,None,c.qualified_linked_custody)?;if !raw.is_empty(){return Err("hello bytes");}
+    let mut h=hello(&p,d,c,client,secret,origin,incarnation,now())?;select();h.grant.check(now(),0)?;
+    owner.factory_entered=true;let f=factory.take().ok_or("factory reused")?;
+    owner.handler=Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||f(h.context.clone()))).map_err(|_|"factory panic")?.map_err(|_|"factory failed")?);
+    ready(io,&p,&h,secret,end,now())?;let mut expected=1u64;let mut last_attempt:Option<String>=None;
     loop {
-        let (p, raw) = read_frame(input)?;
-        let mut body = p["body"].clone();
-        let r = body.as_object_mut().ok_or("body")?.remove("request");
-        if p["method"] == "renew" && p["kind"] == "request" && r.is_none() {
-            if !raw.is_empty() {
-                return Err("renew tail");
-            }
-            let seq = body
-                .as_object_mut()
-                .unwrap()
-                .remove("renewal_seq")
-                .ok_or("sequence")?;
-            let digits = seq.as_str().ok_or("sequence")?;
-            let n: u64 = digits.parse().map_err(|_| "sequence")?;
-            if digits.starts_with('+')
-                || (digits.len() > 1 && digits.starts_with('0'))
-                || body != session
-            {
-                return Err("renew");
-            }
-            let call = u128::from_str_radix(p["call_id"].as_str().ok_or("call")?, 16)
-                .map_err(|_| "call")?;
-            let l = lease.as_mut().ok_or("linked")?;
-            body["lease_ms"] = l.renew(l.session, n, call.to_be_bytes(), now())?.into();
-            body["renewal_seq"] = seq;
-            send(&reply(&p, body, &[])?)?;
-            continue;
+        let(packet,raw)=read_frame(io,h.grant.until.min(h.grant.hard),h.context.limits()["frame_bytes"].as_u64().ok_or("limits")? as usize,Some(h.context.limits()),c.qualified_linked_custody)?;
+        if packet==p&&expected==1 {ready(io,&p,&h,secret,end,now())?;continue;}
+        if packet["method"]=="hello"||packet["delivery_seq"]!=expected.to_string()||packet["body"]["fence"]!=*h.context.fence(){return Err("delivery fence");}
+        let exhausted=expected==u64::MAX;expected=expected.saturating_add(1);let body=&packet["body"];
+        if packet["method"]=="close" {
+            if !fields(body,"fence"){return Err("close");}let close_end=now()+Duration::from_millis(c.cleanup_ms);
+            let result=owner.close();send(io,&packet,json!({"fence":h.context.fence(),"cleanup":result.to_wire()}),"ok",&[],close_end)?;return Ok(close_end);
         }
-        if body != session || p["kind"] != "request" {
-            return Err("session");
-        }
-        match p["method"].as_str() {
-            Some("close") if r.is_none() => {
-                if !raw.is_empty() {
-                    return Err("close tail");
-                }
-                handler.close()?;
-                body["closing"] = true.into();
-                return send(&reply(&p, body, &[])?);
+        h.grant.check(now(),0)?;
+        if packet["method"]=="renew" {
+            if !fields(body,"fence renewal_seq"){return Err("renew");}
+            let seq=body["renewal_seq"].as_str().ok_or("renew seq")?;let n=seq.parse::<u64>().map_err(|_|"renew seq")?;if n==0||n.to_string()!=seq{return Err("renew seq");}
+            match h.grant.renew(n,packet["call_id"].as_str().ok_or("call")?,now()) {
+                Ok(mut receipt)=>{receipt["fence"]=h.context.fence().clone();receipt["renewal_seq"]=seq.into();receipt["lease_ms"]=h.grant.selected["ttl_ms"].clone();send(io,&packet,receipt,"ok",&[],h.grant.until)?;},
+                Err(code)=>send(io,&packet,json!({"fence":h.context.fence(),"dispatch":"not_dispatched","error":error(code)}),"error",&[],h.grant.until)?,
             }
-            Some("invoke") => {
-                if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
-                    return Err("expired");
-                }
-                let req = r.ok_or("request")?;
-                if !valid_request(&req) {
-                    return Err("invalid request");
-                }
-                snakepit_wire::arguments(&req["operation"])?;
-                let budget = req["budget_ms"]
-                    .as_u64()
-                    .filter(|v| (1..=86400000).contains(v))
-                    .ok_or("budget")?;
-                let (value, tail, error) = match handler.invoke(&req, &raw, budget)? {
-                    Ok((v, b)) => {
-                        snakepit_wire::value(&v, true)?;
-                        (v, b, Value::Null)
-                    }
-                    Err(HandlerError::Foreign(message)) => {
-                        handler.abort()?;
-                        failure("foreign_error", message)
-                    }
-                    Err(HandlerError::InvalidResult(message)) => {
-                        handler.abort()?;
-                        failure("invalid_foreign_result", message)
-                    }
-                    Err(HandlerError::Protocol(reason)) => return Err(reason),
-                };
-                body["outcome"] = json!({"request_id":req["request_id"],"attempt_id":req["attempt_id"],"trace":req["trace"],"status":"completed","error":error,"worker":null,"value":value,"result_validity":"unchecked","resource_safety":"unassessed"});
-                let data = encode(&response(&p, body), &tail)?;
-                if lease.as_ref().is_some_and(|l| now() >= l.until_ms) {
-                    return Err("expired");
-                }
-                handler.commit()?;
-                send(&data)?;
+        }else {
+            if packet["method"]!="invoke"||!fields(body,"fence request"){return Err("invoke");}let request=&body["request"];valid_request(request)?;snakepit_wire::arguments_limited(&request["operation"],h.context.limits())?;
+            let attempt=request["attempt_id"].as_str().ok_or("attempt")?;
+            if last_attempt.as_deref()==Some(attempt) {send(io,&packet,json!({"fence":h.context.fence(),"dispatch":"not_dispatched","error":error("attempt_identity_reused")}),"error",&[],h.grant.until)?;if exhausted{return Err("sequence exhausted");}continue;}
+            last_attempt=Some(attempt.to_owned());
+            if h.context.access_profile()=="constrained_service" && (!request["scope"].is_null() || !request["operation"]["namespace"].as_str().is_some_and(|n|n.starts_with("app."))) {
+                send(io,&packet,json!({"fence":h.context.fence(),"dispatch":"not_dispatched","error":error("admission_denied")}),"error",&[],h.grant.until)?;
+                if exhausted{return Err("sequence exhausted");}continue;
             }
-            _ => return Err("method"),
+            let budget=request["budget_ms"].as_u64().ok_or("budget")?;let admitted_at=now();h.grant.check(admitted_at,budget)?;
+            let attempt_end=(admitted_at+Duration::from_millis(budget)).min(h.grant.until).min(h.grant.hard);owner.provisional=true;
+            let invoked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||owner.handler.as_mut().expect("constructed").invoke(request,&raw,budget))).map_err(|_|"handler panic")?;
+            let(value,tail,failure)=match invoked {
+                Ok((v,b))=>{snakepit_wire::semantic_limited(&v,h.context.capabilities()["scoped_buffer"]==true,h.context.limits())?;(v,b,Value::Null)},
+                Err(HandlerError::Foreign(message))=>{owner.abort();(json!({"type":"null"}),vec![],foreign_error("foreign_error",message))},
+                Err(HandlerError::InvalidResult(message))=>{owner.abort();(json!({"type":"null"}),vec![],foreign_error("invalid_foreign_result",message))},
+                Err(HandlerError::Protocol(code))=>return Err(code),
+                Err(HandlerError::Refused(value))=>{owner.provisional=false;snakepit_wire::error(&value)?;send(io,&packet,json!({"fence":h.context.fence(),"dispatch":"not_dispatched","error":value}),"error",&[],attempt_end)?;if exhausted{return Err("sequence exhausted");}continue;},
+            };
+            let outcome=json!({"request_id":request["request_id"],"attempt_id":request["attempt_id"],"trace":request["trace"],"status":"completed","value":value,"error":failure,"worker":null,"result_validity":"unchecked","resource_safety":"unassessed"});
+            let bytes=snakepit_wire::encode_limited(&response(&packet,json!({"fence":h.context.fence(),"outcome":outcome}),"ok"),&tail,Some(h.context.limits()))?;
+            h.grant.check(now(),0)?;deadline_io::remaining(attempt_end).map_err(|_|"deadline")?;
+            if owner.provisional {std::panic::catch_unwind(std::panic::AssertUnwindSafe(||owner.handler.as_mut().expect("constructed").commit())).map_err(|_|"commit panic")?;owner.provisional=false;}
+            write_all(io,&bytes,attempt_end).map_err(|_|"transport write")?;
+            if owner.abort_failure.is_some(){return Err("cleanup unresolved");}
         }
+        if exhausted{return Err("sequence exhausted");}
     }
 }
+
+/// Consume this trusted process's one serving permit before any I/O or factory.
+pub fn serve<H:Handler,F:FnOnce(SessionContext)->HandlerResult<H>>(descriptor:GuestDescriptor,transport:TransportConfig,factory:F)->ServeTermination {
+    let pid=std::process::id();let recorded=PROCESS_PID.load(Ordering::Acquire);
+    if recorded!=0&&recorded!=pid{return ServeTermination{reason:TerminationReason::InitializationFailed,cleanup:CleanupResult::Unresolved(CleanupReason::CleanupUnknown)};}
+    if recorded==0 {let _=PROCESS_PID.compare_exchange(0,pid,Ordering::AcqRel,Ordering::Acquire);}
+    if PROCESS_PID.load(Ordering::Acquire)!=pid{return ServeTermination{reason:TerminationReason::InitializationFailed,cleanup:CleanupResult::Unresolved(CleanupReason::CleanupUnknown)};}
+    if CONSUMED.swap(true,Ordering::AcqRel) {return ServeTermination{reason:TerminationReason::InitializationFailed,cleanup:CLEANUP.lock().ok().and_then(|c|*c).unwrap_or(CleanupResult::Unresolved(CleanupReason::CleanupUnknown))};}
+    let origin=Instant::now();let mut owner=Owned::new();let mut factory=Some(factory);let mut io=None;
+    let result=(||->Result<Instant>{
+        transport.validate()?;let incarnation=id()?;let end=origin+Duration::from_millis(transport.readiness_ms.min(descriptor.configured_hard_ms()));
+        #[cfg(feature="tls")]
+        if let Route::Tls(tls)=&transport.route {if tls.role==TlsRole::Accept {
+            let mut listener=tls::Listener::new(tls,end).map_err(|_|"listener")?;
+            for _ in 0..4 {
+                let mut candidate=match listener.candidate(end){Ok(candidate)=>Box::new(candidate) as Box<dyn DeadlineIo>,Err(_)=>continue};
+                let result=run(&descriptor,&transport,candidate.as_mut(),None,None,origin,&incarnation,end,&mut factory,&mut owner,||listener.selected(),Instant::now);
+                if owner.factory_entered || result.is_ok(){io=Some(candidate);return result;}
+                let _=candidate.retire(end);
+            }
+            return Err("candidate limit");
+        }}
+        let mut opened=streams::open(&transport,end).map_err(|_|"transport setup")?;
+        let result=run(&descriptor,&transport,opened.io.as_mut(),opened.client.as_deref(),opened.secret.as_ref(),origin,&incarnation,end,&mut factory,&mut owner,||{},Instant::now);
+        io=Some(opened.io);result
+    })();
+    let reason=match result {Ok(_)=>TerminationReason::Closed,Err("grant_expired"|"grant_too_short"|"deadline")=>TerminationReason::GrantExpired,
+        Err(_)if !owner.factory_entered=>TerminationReason::InitializationFailed,Err("transport read"|"transport write")=>TerminationReason::TransportLost,Err(_)=>TerminationReason::ProtocolFailed};
+    let cleanup_end=result.unwrap_or_else(|_|Instant::now()+Duration::from_millis(transport.cleanup_ms.min(8000)));
+    let cleanup=owner.close();if let Some(mut io)=io{let _=io.retire(cleanup_end);}
+    if let Ok(mut cached)=CLEANUP.lock(){*cached=Some(cleanup);}
+    ServeTermination{reason,cleanup}
+}
+
+#[cfg(test)] mod tests;
 
 #[cfg(test)]
-mod tests;
+#[allow(unsafe_code)]
+mod guard_tests;

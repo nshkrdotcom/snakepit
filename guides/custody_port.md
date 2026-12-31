@@ -1,7 +1,7 @@
 # Serial guest custody port
 
 `Snakepit.Custody` is the asynchronous effect boundary used by
-`Snakepit.Worker.Guest`. Each adapter checks the requested scope against actual execution evidence.
+`Snakepit.Worker.Guest`. Each adapter checks the requested scope against actual execution evidence. Native record conversion belongs only to the provider extensions; the neutral Custody module retains opaque identity, canonical bytes and provider/digest commitments.
 Sub does not depend on Snakepit. The linked adapter depends on Sub Direct;
 the Independent adapter depends on SubInd and its private intent store.
 
@@ -57,10 +57,9 @@ Command failure is `{:failed, token, failure}`. Binding-wide loss is
 An unsent later command cannot erase an earlier accepted Independent prepare.
 Neither native acceptance nor caller timeout proves execution or cleanup.
 
-Facts retain original identity and attachment generation, freshness, containment,
+Facts retain original identity, full canonical provider record and its commitment, attachment generation, freshness, containment,
 phase, OS PID, cleanup, stdin offsets and state, output boundaries, lease, root
-and final evidence, event sequence and retained bytes. Output channel maps have
-integer `next` and `ack` boundaries plus original validated stream evidence.
+and final evidence, event sequence and retained bytes. For Managed/Hybrid interaction, output channel maps have integer `next` and `ack` boundaries plus original validated stream evidence. CustodyOnly has absent managed streams, represented as nil; absence must not be fabricated into captured output.
 Notifications are `{:observation, subscription, sequence, facts}`. Reads retain
 `channel`, `cursor`, `next_cursor`, `data`, `eof?` and optional gap. Writes retain
 operation ID, input offset, accepted/written byte counts and receipt state.
@@ -93,7 +92,7 @@ retirement syncs matching local proof, forgets the local SubInd handle and
 registration, and only then removes the local intent. Forgetting that handle
 closes its local binding; the native terminal catalog record remains available
 until explicit native namespace retirement. Reclaim requires a matching portable anchor and lease from authorized
-inspection. Use matching Sub controller and agent builds at the [source pin](../README.md#start-here).
+inspection. Use matching Sub controller and agent builds at the [coordinated source candidate](../README.md).
 Fence the previous controller before recovery. A locked live attachment
 requires takeover at the observed epoch and cleanup of the original session.
 
@@ -104,7 +103,7 @@ For `never_started`, only discard the exact unconfirmed intent. The result has
 operator reclaim. Missing or inconsistent evidence keeps the obligation open.
 
 A failed forget or local intent deletion retains evidence. The Pool receives a
-retired disposition only after provider retirement completes. On uncertain
+retired disposition only after provider retirement and any accepted preparation worker have actually terminated. On uncertain
 closure it retains the exact granted debt when the endpoint goes down.
 
 ## Local carrier

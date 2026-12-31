@@ -14,7 +14,7 @@ defmodule Snakepit.DirectProfileTest do
     release = String.duplicate("a", 64)
 
     definition = %Definition{
-      ref: OperationRef.new("operation", "interface"),
+      ref: OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"),
       binding_id: "binding",
       adapter: __MODULE__,
       spec: %{},
@@ -30,7 +30,12 @@ defmodule Snakepit.DirectProfileTest do
       env: %{},
       catalog: catalog,
       digest: String.duplicate("b", 64),
-      release: release
+      release: release,
+      principal: %{"kind" => "local_host", "subject" => "application", "tenant" => nil, "delegation_id" => nil},
+      handler: %{"allowed_access_profiles" => ["contract_bound"],
+        "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => true},
+        "supported_limits" => Snakepit.Core.GuestMessage.limits(), "configured_hard_ms" => 86_400_000,
+        "session_principal_policy_ref" => "approved-fixture"}
     }
   end
 

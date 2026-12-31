@@ -50,6 +50,4 @@ defmodule Snakepit.Core.Placement do
 
   # Destination ingress authenticates the session and reattests any delegation.
   # Membership or a forwarding reference alone can never supply the principal.
-  def attest(%__MODULE__{}, _authenticated_session), do: Error.deferred("remote_principal")
-  def dispatch(%__MODULE__{}), do: Error.deferred("distributed_authority")
 end

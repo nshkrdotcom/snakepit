@@ -16,9 +16,9 @@ defmodule Snakepit.Direct do
   }
 
   alias Snakepit.Direct.Profiles
-  alias Snakepit.Worker.{ClientRoute, Guest, Instance}
+  alias Snakepit.Worker.{Guest, Instance}
 
-  @keys ~w(session_profile continuity needs id authority transport custody owner backend catalog principal_resolver admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment)a
+  @keys ~w(session_profile continuity needs id authority transport custody owner backend catalog principal_resolver admission_policy admission_mode binding binding_options bootstrap executable argv spawn_options containment codec max_output_bytes remote)a
   @enforce_keys [:target, :executor, :executor_options]
   defstruct @enforce_keys ++ [:supervisor, :instance]
   @type t :: %__MODULE__{}
@@ -66,9 +66,9 @@ defmodule Snakepit.Direct do
     env = Map.get(profile, :env, %{})
 
     valid =
-      Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel] == [] and
+      Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel, :handler, :principal, :access_profile, :interaction, :transport_config, :limits, :grant_ms, :reserve_ms, :hard_ms, :admission_policy, :telemetry_sink] == [] and
         Contract.id?(id) and (is_nil(exe) or text?(exe)) and
-        launch_inputs?(argv, env) and
+        launch_inputs?(argv, env) and Snakepit.Core.GuestSession.profile?(profile) and
         catalog?(digest, release, catalog)
 
     if valid, do: :ok, else: {:error, Error.new(:invalid_profile)}
@@ -150,21 +150,13 @@ defmodule Snakepit.Direct do
          :ok <- validate_profile(profile, plan, opts),
          :ok <- validate_admission(plan.shape, opts),
          :ok <- validate_owner(plan, opts) do
-      if profile == :multiplex,
-        do: ClientRoute.connect(supervisor, plan, opts),
-        else: acquire(plan, supervisor, opts)
+      acquire(plan, supervisor, opts)
     end
   end
 
   defp validate_profile(profile, plan, opts) do
     cond do
-      profile not in [:serial, :multiplex] or Keyword.get(opts, :continuity, :pinned) != :pinned ->
-        {:error, Error.new(:invalid_deployment)}
-
-      profile == :multiplex and not Code.ensure_loaded?(ClientRoute) ->
-        Error.deferred("worker.client_route")
-
-      profile == :multiplex and plan.shape != :endpoint ->
+      profile != :serial or Keyword.get(opts, :continuity, :pinned) != :pinned ->
         {:error, Error.new(:invalid_deployment)}
 
       {plan.custody, plan.shape, opts[:owner]} == {:sub_direct, :endpoint, nil} ->
@@ -183,7 +175,7 @@ defmodule Snakepit.Direct do
       policy != nil and not is_function(policy, 3) ->
         {:error, Error.new(:admission_denied)}
 
-      mode not in [:contract_bound, :trusted_dynamic, :named_service] ->
+      mode not in [:contract_bound, :trusted_dynamic, :constrained_service] ->
         {:error, Error.new(:invalid_admission_mode)}
 
       {shape, policy} == {:endpoint, nil} and mode != :trusted_dynamic ->
@@ -211,7 +203,7 @@ defmodule Snakepit.Direct do
          function_exported?(backend, :prepare, 2) do
       with {:ok, options} <- backend.prepare(plan, opts), do: bind(target, backend, options)
     else
-      Error.deferred("executor.#{plan.transport}")
+      {:error, Error.new(:invalid_executor)}
     end
   end
 
@@ -252,12 +244,6 @@ defmodule Snakepit.Direct do
   catch
     _, _ -> Outcome.unknown(request, :executor_lost)
   end
-
-  @doc "Wait for authenticated readiness of a replaceable route without submitting work."
-  def await_ready(%__MODULE__{instance: route}, timeout_ms)
-      when is_pid(route) and
-             is_integer(timeout_ms) and timeout_ms > 0,
-      do: ClientRoute.await_ready(route, timeout_ms)
 
   def await_ready(pid, timeout) when is_pid(pid),
     do: Guest.await_ready(pid, timeout)

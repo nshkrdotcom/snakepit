@@ -22,7 +22,6 @@ defmodule Snakepit.Direct.Profiles do
 
   defp transport(%Transport{} = declaration), do: {:ok, declaration}
   defp transport(:socket), do: wire(:socket, :endpoint, :direct_channel)
-  defp transport(:grpc), do: wire(:grpc, :endpoint, :direct_channel, [:scope, :cursor])
   defp transport(:stdio), do: wire(:stdio, :endpoint, :console, [:scope])
   defp transport(:port), do: wire(:port, :endpoint, :owned_port)
   defp transport(:cli), do: wire(:cli, :one_shot, :launch)

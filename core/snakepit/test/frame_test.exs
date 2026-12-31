@@ -53,12 +53,14 @@ defmodule Snakepit.Core.FrameTest do
   test "error details charge aggregate nodes and raw bytes" do
     failure = fn details ->
       %{
-        "protocol" => 3,
+        "protocol" => 4,
         "kind" => "reply",
         "method" => "invoke",
         "call_id" => String.duplicate("1", 32),
-        "status" => "unknown",
-        "error" => %{"code" => "test", "message" => "", "details" => details}
+        "delivery_seq" => "1",
+        "status" => "error",
+        "body" => %{"fence" => Snakepit.Test.GuestFixture.fence(), "dispatch" => "not_dispatched",
+          "error" => %{"code" => "test", "message" => "", "details" => details}}
       }
     end
 
@@ -79,7 +81,7 @@ defmodule Snakepit.Core.FrameTest do
 
     boundary = %{
       "type" => "map",
-      "value" => [["k", %{"type" => "bytes", "value" => :binary.copy("x", 1_048_575)}]]
+      "value" => [["k", %{"type" => "bytes", "value" => :binary.copy("x", 16_383)}]]
     }
 
     expected = failure.(boundary)

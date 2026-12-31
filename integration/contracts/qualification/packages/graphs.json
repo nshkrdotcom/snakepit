@@ -1,0 +1,526 @@
+{
+  "packages": {
+    "hex": [
+      {
+        "name": "sub_core",
+        "repository": "sub",
+        "source": "core/sub_core",
+        "version": "0.2.0",
+        "requirements": {
+          "boundary": {
+            "requirement": "~> 0.12",
+            "optional": false
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "sub_host",
+        "repository": "sub",
+        "source": "core/sub_host",
+        "version": "0.2.0",
+        "requirements": {
+          "sub_core": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "boundary": {
+            "requirement": "~> 0.12",
+            "optional": false
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "sub_agent",
+        "repository": "sub",
+        "source": "core/sub_agent",
+        "version": "0.2.0",
+        "requirements": {
+          "sub_core": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "boundary": {
+            "requirement": "~> 0.12",
+            "optional": false
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "sub_ind_core",
+        "repository": "sub",
+        "source": "core/sub_ind_core",
+        "version": "0.2.0",
+        "requirements": {
+          "sub_core": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "boundary": {
+            "requirement": "~> 0.12",
+            "optional": false
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "sub",
+        "repository": "sub",
+        "source": "apps/sub",
+        "version": "0.2.0",
+        "requirements": {
+          "sub_core": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "sub_host": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "sub_agent": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "sub_ind_core": {
+            "requirement": "== 0.2.0",
+            "optional": false
+          },
+          "boundary": {
+            "requirement": "~> 0.12",
+            "optional": false
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": [
+          {
+            "source": "build_support",
+            "destination": "build_support"
+          },
+          {
+            "source": "native",
+            "destination": "native"
+          },
+          {
+            "source": "scripts/sign.ps1",
+            "destination": "scripts/sign.ps1"
+          },
+          {
+            "source": "scripts/dev.ps1",
+            "destination": "scripts/dev.ps1"
+          },
+          {
+            "source": "scripts/rustc-sign-wrapper.rs",
+            "destination": "scripts/rustc-sign-wrapper.rs"
+          },
+          {
+            "source": "scripts/release.exs",
+            "destination": "scripts/release.exs"
+          },
+          {
+            "source": "scripts/package_witness.exs",
+            "destination": "scripts/package_witness.exs"
+          },
+          {
+            "source": "scripts/installation.ps1",
+            "destination": "scripts/installation.ps1"
+          },
+          {
+            "source": "scripts/release-sign.ps1",
+            "destination": "scripts/release-sign.ps1"
+          },
+          {
+            "source": "scripts/native_bundle.exs",
+            "destination": "scripts/native_bundle.exs"
+          },
+          {
+            "source": "scripts/native_bundle_merge.exs",
+            "destination": "scripts/native_bundle_merge.exs"
+          }
+        ]
+      },
+      {
+        "name": "snakepit_core",
+        "repository": "snakepit",
+        "source": "core/snakepit_core",
+        "version": "2.0.0",
+        "requirements": {},
+        "extra_sources": []
+      },
+      {
+        "name": "snakepit",
+        "repository": "snakepit",
+        "source": "core/snakepit",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakepit_pool",
+        "repository": "snakepit",
+        "source": "core/snakepit_pool",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakepit_runtime",
+        "repository": "snakepit",
+        "source": "core/snakepit_runtime",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakepit": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakepit_pool": {
+            "requirement": "2.0.0",
+            "optional": true
+          },
+          "telemetry": {
+            "requirement": "~> 1.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakepit_sub",
+        "repository": "snakepit",
+        "source": "extensions/snakepit_sub",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "sub_core": {
+            "requirement": "0.2.0",
+            "optional": false
+          },
+          "sub": {
+            "requirement": "0.2.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakepit_sub_ind",
+        "repository": "snakepit",
+        "source": "extensions/snakepit_sub_ind",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "sub_core": {
+            "requirement": "0.2.0",
+            "optional": false
+          },
+          "sub_ind_core": {
+            "requirement": "0.2.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakebridge_runtime",
+        "repository": "snakebridge",
+        "source": "core/snakebridge_runtime",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakebridge_compiler",
+        "repository": "snakebridge",
+        "source": "core/snakebridge_compiler",
+        "version": "2.0.0",
+        "requirements": {},
+        "extra_sources": []
+      },
+      {
+        "name": "snakebridge_env",
+        "repository": "snakebridge",
+        "source": "tools/snakebridge_env",
+        "version": "2.0.0",
+        "requirements": {},
+        "extra_sources": []
+      },
+      {
+        "name": "snakebridge_observer",
+        "repository": "snakebridge",
+        "source": "tools/snakebridge_observer",
+        "version": "2.0.0",
+        "requirements": {
+          "snakebridge_env": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakebridge_compiler": {
+            "requirement": "2.0.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      },
+      {
+        "name": "snakebridge",
+        "repository": "snakebridge",
+        "source": "apps/snakebridge",
+        "version": "2.0.0",
+        "requirements": {
+          "snakepit": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakepit_core": {
+            "requirement": "2.0.0",
+            "optional": false
+          },
+          "snakebridge_runtime": {
+            "requirement": "2.0.0",
+            "optional": false
+          }
+        },
+        "extra_sources": []
+      }
+    ],
+    "cargo": [
+      "snakepit-wire",
+      "snakepit-guest",
+      "snakebridge-guest"
+    ],
+    "python": [
+      {
+        "name": "snakepit-guest",
+        "repository": "snakepit",
+        "source": "python",
+        "version": "2.0.0"
+      },
+      {
+        "name": "snakebridge-guest",
+        "repository": "snakebridge",
+        "source": "python",
+        "version": "2.0.0"
+      }
+    ]
+  },
+  "graphs": [
+    {
+      "name": "neutral",
+      "packages": [
+        "snakepit_core"
+      ],
+      "native_mode": "none",
+      "witness": "neutral",
+      "args": []
+    },
+    {
+      "name": "runtime-only",
+      "packages": [
+        "snakepit_core",
+        "snakebridge_runtime"
+      ],
+      "native_mode": "none",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "direct",
+      "packages": [
+        "sub_core",
+        "sub_host",
+        "sub_agent",
+        "sub_ind_core",
+        "sub",
+        "snakepit_core",
+        "snakepit",
+        "snakebridge_runtime",
+        "snakebridge",
+        "snakepit_sub"
+      ],
+      "native_mode": "source",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "independent",
+      "packages": [
+        "sub_core",
+        "sub_host",
+        "sub_agent",
+        "sub_ind_core",
+        "sub",
+        "snakepit_core",
+        "snakepit",
+        "snakebridge_runtime",
+        "snakebridge",
+        "snakepit_sub_ind"
+      ],
+      "native_mode": "source",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "both-providers",
+      "packages": [
+        "sub_core",
+        "sub_host",
+        "sub_agent",
+        "sub_ind_core",
+        "sub",
+        "snakepit_core",
+        "snakepit",
+        "snakebridge_runtime",
+        "snakebridge",
+        "snakepit_sub",
+        "snakepit_sub_ind"
+      ],
+      "native_mode": "source",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "pooled-independent",
+      "packages": [
+        "sub_core",
+        "sub_host",
+        "sub_agent",
+        "sub_ind_core",
+        "sub",
+        "snakepit_core",
+        "snakepit",
+        "snakebridge_runtime",
+        "snakebridge",
+        "snakepit_sub_ind",
+        "snakepit_pool",
+        "snakepit_runtime"
+      ],
+      "native_mode": "source",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "remote-only",
+      "packages": [
+        "sub_core",
+        "sub_host",
+        "sub_agent",
+        "sub_ind_core",
+        "sub"
+      ],
+      "native_mode": "none",
+      "witness": "sub",
+      "args": [
+        "--mode",
+        "remote-only"
+      ]
+    },
+    {
+      "name": "external-service",
+      "packages": [
+        "snakepit_core",
+        "snakepit",
+        "snakebridge_runtime",
+        "snakebridge"
+      ],
+      "native_mode": "none",
+      "witness": "bridge",
+      "args": []
+    },
+    {
+      "name": "authoring",
+      "packages": [
+        "snakebridge_compiler",
+        "snakebridge_env",
+        "snakebridge_observer"
+      ],
+      "native_mode": "none",
+      "witness": "bridge-authoring",
+      "args": []
+    }
+  ],
+  "witnesses": [
+    {
+      "name": "neutral",
+      "repository": "snakepit",
+      "source": "integration/contracts/qualification/packages/fixtures/neutral.exs"
+    },
+    {
+      "name": "python",
+      "repository": "snakepit",
+      "source": "integration/contracts/qualification/packages/fixtures/python_consumer.py"
+    },
+    {
+      "name": "bridge",
+      "repository": "snakebridge",
+      "source": "integration/contracts/fixtures/foundation/artifact_witness.exs"
+    },
+    {
+      "name": "bridge-authoring",
+      "repository": "snakebridge",
+      "source": "integration/contracts/fixtures/foundation/authoring_artifact_witness.exs"
+    },
+    {
+      "name": "sub",
+      "repository": "sub",
+      "source": "scripts/package_witness.exs"
+    },
+    {
+      "name": "bridge-public-slice",
+      "repository": "snakebridge",
+      "source": "integration/contracts/lib/foundation/public_slice.ex"
+    }
+  ]
+}

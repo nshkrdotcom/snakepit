@@ -1,24 +1,11 @@
-# Composition and ownership
+# Composition and package closure
 
-A host can use the same approved serial guest pinned or scheduled. An invocation never chooses its own implementation, deployment or principal.
+The source tree has six separately owned Hex libraries: Core, Worker, Pool, Runtime, Sub Direct and Sub Independent. Worker and Pool use neutral Core contracts. Custody extensions own Sub dependencies. Pit never imports SnakeBridge's compiler; generated runtime consumers need the neutral runtime closure only. Public guest Cargo crates and Python SDK own protocol types, not language-specific foreign semantics.
 
-| Package | Responsibility |
-|---|---|
-| snakepit_core | Portable request, outcome, scopes, catalog, policy and explicit Inbox infrastructure |
-| snakepit | Direct API, execution authority, serial guest framing and attached transports |
-| snakepit_sub | Local VM-bound acquisition through sub |
-| snakepit_sub_ind | Local or authenticated Independent acquisition, durable intent and cleanup through `sub_ind_core`. The host application adds `apps/sub` (`:sub`) for `SubInd.Local` (local) or `SubIndRemote` (remote, with `config :sub, native: false` for zero-Rust controllers). |
-| snakepit_pool | Optional scheduling over Core targets or pinned member descriptors |
-| snakepit_runtime | Optional named resolution, supervision and lifecycle inventory |
+Development uses coordinated sibling paths. Package mode uses exact coordinated requirements. Do not weld source applications together, rename application identities or create an unpublished package registry. Independent version boundaries and legal assets remain in each real package.
 
-The future projects `extensions/snakepit_grpc` (attached gRPC) and
-`extensions/snakepit_jobs` (job persistence) are separate Mix packages with
-standalone tests. Neither is selected by the active workspace.
+The finite `mix snakepit.packages` coordinator implements the extracted-artifact prepublication transaction. See its [source instructions](../integration/contracts/qualification/packages/README.md) for the closed host manifest, artifact paths and actual commands. Its Cargo consumers patch exactly three SDK identities to verified extracted `.crate` artifacts, keep normalized release manifests unchanged, lock the consumer and validate resolved source paths. Hex consumers install the verified archives in dependency order. Python consumers build real wheel/sdist inputs, install by hashes without editable or sibling sources and execute isolated consumers.
 
-The host selects either Snakepit adapter or both. The Independent adapter depends on the BEAM controller core. The host adds `apps/sub` for provider implementations. By default it builds both local helpers. A remote controller can set `config :sub, native: false` to omit both executables while keeping the `sub_host` modules. Supply the provider in the custody map. Only the Independent provider keeps intent records. Physical proof comes from the selected Sub provider. Runtime can use Pool when explicitly included. A pinned guest starts no Snakepit Runtime authority registry, scheduler, gRPC or durable service manager. The selected custody application's baseline is separate: ordinary Sub starts its own registry and supervisors.
+`packaged_not_verified` is an intermediate state. Missing tools, external dependencies, credentials, packages or native hosts remain explicit unmet gates. Stale incompatible locks are absent from executable paths; regenerate exact locks with the prescribed producers and verify their semantic diff. A new source hash is not a commit.
 
-## Scheduling
-
-Collect one descriptor per ready endpoint using `Snakepit.Worker.Guest.member/1`. Start a supervised pool with those `members:` and pass the result of `Snakepit.Pool.context/1` to the application. Fixed members are pinned for the pool lifetime. Replace a lost deployment with fresh descriptors. An old scope cannot transfer to a replacement.
-
-The coordinator receives the route and deadline. A selected member reserves its own single slot for that owner and attempt. The owner submits directly. A competing pool cannot claim that slot. A queued deadline refuses work. A deadline after dispatch cannot imply termination. Confirmation stays in the original process. Require actual terminal or containment evidence before reusing resources. The host owns stopping every endpoint independently of scheduler lifetime.
+Runtime/Pool composition preserves physical unresolved obligations across checkout failure and withdrawal. Eligibility is scheduling evidence only. It does not free an old incarnation or authorize adopting an external process.

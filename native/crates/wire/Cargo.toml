@@ -1,8 +1,11 @@
 [package]
 name = "snakepit-wire"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-publish = false
+license = "MIT"
+repository = "https://github.com/nshkrdotcom/snakepit"
+rust-version = "1.98"
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [dependencies]
 serde_json = "1"

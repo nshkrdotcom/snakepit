@@ -31,19 +31,10 @@ defmodule Snakepit.RetirementTest do
 
   defmodule FakeCustody do
     @behaviour Snakepit.Custody
-    alias Snakepit.Core.{Frame, GuestMessage}
+    alias Snakepit.Core.Frame
 
     def begin(profile, sid, _deadline, token) do
-      facts = %{
-        identity: %{id: sid, incarnation: <<2::128>>},
-        freshness: :authoritative,
-        containment_actual: :group,
-        stdout: %{next: 0, ack: 0},
-        stderr: %{next: 0, ack: 0},
-        final: nil,
-        os_pid: 1,
-        lease: nil
-      }
+      facts = Snakepit.Test.GuestFixture.facts(sid)
 
       state = %{
         observer: profile.observer,
@@ -138,11 +129,16 @@ defmodule Snakepit.RetirementTest do
     defp run(state, token, {:ack, channel, cursor}),
       do: {state, [{:result, token, :ack, %{channel: channel, cursor: cursor}}]}
 
-    defp run(state, token, :kill), do: {state, [{:result, token, :stop, :requested}]}
+    defp run(state, token, :close_stdin), do: {state, [{:result, token, :close_stdin, :ok}]}
+
+    defp run(state, token, :kill) do
+      send(state.observer, {:native_stop_entered, self()})
+      {state, [{:result, token, :stop, :requested}]}
+    end
 
     defp run(state, token, {:wait, :final}) do
       final = %{
-        id: state.facts.identity.id,
+        id: state.facts.identity.owner_token,
         incarnation: <<2::128>>,
         cleanup: {:confirmed, :group},
         containment_actual: :group
@@ -154,20 +150,9 @@ defmodule Snakepit.RetirementTest do
     defp run(state, token, {:retire, final}),
       do: {state, [{:retired, token, %{final: final, cleanup: final.cleanup}}]}
 
-    defp reply(%{"method" => "hello", "body" => body}) do
-      Map.take(
-        body,
-        ~w(worker_id authority_epoch domain_epoch release_id deployment_sha256 session_lifetime)
-      )
-      |> Map.merge(%{
-        "session_id" => String.duplicate("1", 32),
-        "incarnation_id" => String.duplicate("2", 32),
-        "lease_ms" => nil,
-        "max_frame_bytes" => 8_388_608,
-        "capabilities" =>
-          GuestMessage.value(%{"copied" => true, "scoped_buffer" => true, "serial" => true})
-      })
-    end
+    defp reply(%{"method" => "hello", "body" => body}), do: Snakepit.Test.GuestFixture.ready(body)
+    defp reply(%{"method" => "close", "body" => body}),
+      do: %{"fence" => body["fence"], "cleanup" => %{"state" => "complete"}}
 
     defp reply(%{"method" => "invoke", "body" => body}) do
       request = body["request"]
@@ -203,13 +188,13 @@ defmodule Snakepit.RetirementTest do
     def message(_, _), do: :unmatched
 
     def terminate(state) do
-      send(state.observer, {:terminated, state.revision, state.facts.identity.id})
+      send(state.observer, {:terminated, state.revision, state.facts.identity.owner_token})
       :ok
     end
   end
 
   test "actual shell preserves terminal evidence and returns reusable capacity only after ACK" do
-    ref = OperationRef.new("operation", "interface")
+    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
 
     definition = %Definition{
       ref: ref,
@@ -232,7 +217,7 @@ defmodule Snakepit.RetirementTest do
       ack_barrier: true
     }
 
-    {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
+    {:ok, endpoint} = Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), FakeCustody)
     assert :ok = Guest.await_ready(endpoint, 1000)
     assert_receive {:begun, ^endpoint, original}
     {:ok, target, options} = Guest.context(endpoint)
@@ -306,7 +291,7 @@ defmodule Snakepit.RetirementTest do
   end
 
   test "terminal data with EOF preserves copied receipt and retires the closed guest" do
-    ref = OperationRef.new("operation", "interface")
+    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
 
     definition = %Definition{
       ref: ref,
@@ -330,7 +315,7 @@ defmodule Snakepit.RetirementTest do
       eof: true
     }
 
-    {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
+    {:ok, endpoint} = Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), FakeCustody)
     assert :ok = Guest.await_ready(endpoint, 1000)
     {:ok, target, options} = Guest.context(endpoint)
 
@@ -348,7 +333,7 @@ defmodule Snakepit.RetirementTest do
   end
 
   test "one adapter batch preserves assessed terminals while loss prevents resource publication" do
-    ref = OperationRef.new("operation", "interface")
+    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
 
     definition = %Definition{
       ref: ref,
@@ -373,7 +358,7 @@ defmodule Snakepit.RetirementTest do
         loss_after_terminal: true
       }
 
-      {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
+      {:ok, endpoint} = Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), FakeCustody)
       assert :ok = Guest.await_ready(endpoint, 1000)
       assert_receive {:begun, ^endpoint, original}
       {:ok, target, options} = Guest.context(endpoint)
@@ -487,13 +472,7 @@ defmodule Snakepit.RetirementTest do
 
       acquisition =
         if state.phase == :start do
-          {:acquired, state.acquire,
-           %{
-             identity: identity,
-             freshness: :authoritative,
-             containment_actual: :group,
-             lease: nil
-           }}
+          {:acquired, state.acquire, Snakepit.Test.GuestFixture.facts(state.sid)}
         else
           {:failed, state.acquire,
            Snakepit.Custody.failure(:startup_cancelled, :possible, [], identity)}
@@ -510,6 +489,45 @@ defmodule Snakepit.RetirementTest do
     end
   end
 
+  test "resource admission preserves requirements and holds its worker through actual DOWN" do
+    observer = self()
+    {:ok, catalog} = Catalog.new("resource-catalog", "resource-deployment", [])
+    profile = Snakepit.Test.GuestFixture.profile(%{id: "worker", catalog: catalog,
+      release: String.duplicate("a", 64), digest: String.duplicate("b", 64), ttl: nil,
+      containment: :group, observer: observer, ack_barrier: false})
+    policy = profile.admission_policy
+    profile = %{profile | admission_policy: fn request, authority, access ->
+      send(observer, {:policy_entered, self(), request})
+      receive do :release_policy -> policy.(request, authority, access) end
+    end}
+    {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
+    assert :ok = Guest.await_ready(endpoint, 1000)
+    {:ok, target, options} = Guest.context(endpoint)
+    requirements = %Snakepit.Core.Requirements{isolation: :external}
+    opening = Task.async(fn -> Guest.open_scope(target, "owner",
+      Keyword.merge(options, budget_ms: 100, requirements: requirements)) end)
+    assert_receive {:policy_entered, policy_pid, proposed}, 1000
+    assert proposed.requirements == requirements
+    assert proposed.operation.namespace == "snakepit.resource"
+    assert proposed.operation.payload["owner_id"] == "owner"
+    policy_monitor = Process.monitor(policy_pid)
+    assert {:ok, ^target, _} = Guest.context(endpoint)
+    assert {:error, _} = Task.await(opening, 1000)
+    state = :sys.get_state(endpoint)
+    assert state.preparation.pid == policy_pid
+    assert state.state.scopes == %{} and state.state.lane
+    stopping = Task.async(fn -> Guest.stop(endpoint) end)
+    assert_receive {:native_stop_entered, ^endpoint}, 1000
+    state = :sys.get_state(endpoint)
+    assert state.state.closure_result != nil
+    assert Process.alive?(endpoint) and Process.alive?(policy_pid)
+    assert Task.yield(stopping, 0) == nil
+    send(policy_pid, :release_policy)
+    assert_receive {:DOWN, ^policy_monitor, :process, ^policy_pid, :normal}, 1000
+    assert {:ok, %{cleanup: {:confirmed, :group}}} = Task.await(stopping, 1000)
+    refute_received {:policy_entered, _, _}
+  end
+
   test "real shell stop at every acquisition cut retains one original cleanup lane" do
     for cut <- [:plan, :prepare, :connect, :start] do
       profile = %{
@@ -522,7 +540,7 @@ defmodule Snakepit.RetirementTest do
         observer: self()
       }
 
-      {:ok, endpoint} = Guest.start_link(profile, AcquisitionBarrier)
+      {:ok, endpoint} = Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), AcquisitionBarrier)
       assert_receive {:acquisition_barrier, ^endpoint, ^cut, original}
       ready = Task.async(fn -> Guest.await_ready(endpoint, 1000) end)
       stopping = Task.async(fn -> Guest.stop(endpoint) end)

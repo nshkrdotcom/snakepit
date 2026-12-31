@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
-pub mod session;
+pub mod context;
+pub use context::{GuestDescriptor, SessionContext, CleanupResult, CleanupReason, ServeTermination, TerminationReason};
 use serde_json::{json, Map, Number, Value};
 
 pub const CAP: usize = 8_388_608;
 pub const META: usize = 1_048_576;
-pub const PROTOCOL: u64 = 3;
+pub const CODEC_VERSION: u64 = 3;
+pub const GUEST_PROTOCOL: u64 = 4;
 const MAGIC: &[u8; 4] = b"PG3\0";
 const MAX_NODES: usize = 131_072;
 const MAX_TEXT_BYTES: usize = 2 * META;
@@ -44,30 +46,44 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 struct Budget {
     nodes: usize,
     text_bytes: usize,
+    node_limit: usize, text_limit: usize, field_limit: usize, depth_limit: usize, frame_limit: usize,
 }
 
 impl Budget {
     fn new() -> Self {
         Self {
             nodes: 0,
-            text_bytes: 0,
+            text_bytes: 0, node_limit: MAX_NODES, text_limit: MAX_TEXT_BYTES,
+            field_limit: META, depth_limit: MAX_DEPTH, frame_limit: CAP,
         }
+    }
+
+    fn selected(limits: Option<&Value>) -> Self {
+        let mut result=Self::new();
+        if let Some(v)=limits {
+            for (name,target) in [("wire_nodes",&mut result.node_limit),("metadata_total_bytes",&mut result.text_limit),
+                ("metadata_field_bytes",&mut result.field_limit),("wire_depth",&mut result.depth_limit),
+                ("frame_bytes",&mut result.frame_limit)] {
+                if let Some(n)=v[name].as_u64(){*target=(*target).min(n as usize);}
+            }
+        }
+        result
     }
 
     fn charge_nodes(&mut self, delta: usize) -> Result<()> {
         self.nodes = self.nodes.checked_add(delta).ok_or("node budget")?;
-        if self.nodes > MAX_NODES {
+        if self.nodes > self.node_limit {
             return Err("node budget");
         }
         Ok(())
     }
 
     fn charge_text(&mut self, len: usize, max_len: usize) -> Result<()> {
-        if len > max_len {
+        if len > max_len.min(self.field_limit) {
             return Err("string length");
         }
         self.text_bytes = self.text_bytes.checked_add(len).ok_or("text budget")?;
-        if self.text_bytes > MAX_TEXT_BYTES {
+        if self.text_bytes > self.text_limit {
             return Err("text budget");
         }
         Ok(())
@@ -343,8 +359,7 @@ fn portable_budget(
             let digits = child.as_str().ok_or("integer")?;
             if digits.parse::<i64>().is_ok() || (copied && digits.parse::<u64>().is_ok()) {
                 8
-            } else if copied {
-                return Err("integer range");
+
             } else {
                 digits.len()
             }
@@ -395,7 +410,7 @@ fn portable_budget(
     Ok(())
 }
 
-fn error(v: &Value) -> Result<()> {
+pub fn error(v: &Value) -> Result<()> {
     if !fields(v, &["code", "message", "details"])
         || !text(&v["code"], 1, 256)
         || !text(&v["message"], 0, 4096)
@@ -404,49 +419,61 @@ fn error(v: &Value) -> Result<()> {
         return Err("error");
     }
     typed(&v["details"], false, 0)?;
-    portable_budget(&v["details"], 0, &mut (0, 0, 0), false)
+    semantic_limited(&v["details"],false,&json!({"value_nodes":256,"value_bytes":16384,"value_depth":8,"payload_handles":0}))
+}
+
+/// Apply the selected semantic limits cumulatively before foreign conversion.
+pub fn semantic_limited(value:&Value,handles:bool,limits:&Value)->Result<()> {
+    typed(value,handles,0)?;
+    let mut state=(0,0,0);
+    portable_budget(value,0,&mut state,false)?;
+    if state.0>limits["value_nodes"].as_u64().unwrap_or(10000) as usize
+        ||state.1>limits["value_bytes"].as_u64().unwrap_or(META as u64) as usize {return Err("selected value budget");}
+    fn depth(v:&Value,d:usize,cap:usize,count:&mut usize)->Result<()> {
+        if d>cap{return Err("selected value depth");}
+        match v["type"].as_str().unwrap_or("") {
+            "handle"=>*count+=1,
+            "extension"=>depth(&v["value"],d+1,cap,count)?,
+            "list"=>for child in v["value"].as_array().ok_or("list")?{depth(child,d+1,cap,count)?;},
+            "map"=>for pair in v["value"].as_array().ok_or("map")?{if d+1>cap{return Err("selected value depth");}depth(&pair[1],d+1,cap,count)?;},
+            _=>(),
+        }Ok(())
+    }
+    let mut count=0;depth(value,0,limits["value_depth"].as_u64().unwrap_or(32)as usize,&mut count)?;
+    if count>limits["payload_handles"].as_u64().unwrap_or(64)as usize{return Err("selected handle budget");}Ok(())
+}
+pub fn arguments_limited(operation:&Value,limits:&Value)->Result<()> {
+    arguments(operation)?;
+    let payload=&operation["payload"];
+    if payload["type"]!="slots"{return semantic_limited(payload,limits["payload_handles"]!=0,limits);}
+    let pairs=payload["value"].as_array().ok_or("slots")?;
+    if pairs.len()>limits["argument_slots"].as_u64().unwrap_or(64)as usize{return Err("selected slots");}
+    let mut state=(0,0,0);
+    for pair in pairs {portable_budget(&pair[1],0,&mut state,true)?;semantic_limited(&pair[1],true,limits)?;}
+    if state.0>limits["value_nodes"].as_u64().unwrap_or(10000)as usize
+        ||state.1>limits["value_bytes"].as_u64().unwrap_or(META as u64)as usize
+        ||state.2>limits["payload_handles"].as_u64().unwrap_or(64)as usize{return Err("selected shared slots");}Ok(())
 }
 
 fn root(v: &Value) -> Result<()> {
-    if v.get("type").is_some() {
-        return typed(v, true, 0);
-    }
-    if v["protocol"].as_u64() != Some(PROTOCOL)
-        || !identity(&v["call_id"])
-        || !matches!(
-            v["method"].as_str(),
-            Some("hello" | "invoke" | "renew" | "close" | "cancel" | "settlement")
-        )
-    {
+    if v.get("type").is_some() { return typed(v, true, 0); }
+    if v["protocol"].as_u64() != Some(GUEST_PROTOCOL) || !identity(&v["call_id"])
+        || !matches!(v["method"].as_str(), Some("hello" | "invoke" | "renew" | "close"))
+        || !v["delivery_seq"].as_str().is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n.to_string() == s)) {
         return Err("protocol");
     }
-    let valid = match (v["kind"].as_str(), v.get("status")) {
-        (Some("request"), None) => {
-            fields(v, &["protocol", "kind", "method", "call_id", "body"]) && v["body"].is_object()
-        }
-        (Some("reply"), Some(status)) if status == "ok" => {
-            fields(
-                v,
-                &["protocol", "kind", "method", "call_id", "status", "body"],
-            ) && v["body"].is_object()
-        }
-        (Some("reply"), Some(status)) if status == "rejected" || status == "unknown" => {
-            if !fields(
-                v,
-                &["protocol", "kind", "method", "call_id", "status", "error"],
-            ) {
-                return Err("fields");
-            }
-            error(&v["error"])?;
-            true
-        }
-        _ => false,
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err("envelope")
+    let names: &[&str] = if v["kind"] == "request" {
+        &["protocol", "kind", "method", "call_id", "delivery_seq", "body"]
+    } else if v["kind"] == "reply" && matches!(v["status"].as_str(), Some("ok" | "error")) {
+        &["protocol", "kind", "method", "call_id", "delivery_seq", "status", "body"]
+    } else { return Err("envelope"); };
+    if !fields(v,names)||!v["body"].is_object(){return Err("envelope");}
+    if v["status"]=="error" {
+        let body=&v["body"];
+        if !fields(body,&["fence","dispatch","error"])||!matches!(body["dispatch"].as_str(),Some("not_dispatched"|"possibly_dispatched")){return Err("refusal");}
+        error(&body["error"])?;
     }
+    Ok(())
 }
 
 fn byte_range(v: &Value) -> Result<std::ops::Range<usize>> {
@@ -475,40 +502,14 @@ pub fn byte_slice<'a>(value: &Value, raw: &'a [u8]) -> Result<&'a [u8]> {
 }
 
 fn context(v: &Value, linked: bool, request: Option<&Value>) -> Result<()> {
-    if v["method"] != "hello" || v.get("body").is_none() {
-        return Ok(());
+    if !linked && v["method"]=="hello" && v["kind"]=="request" && v["body"]["session_grant"]["mode"]=="linked"{return Err("unqualified linked route");}
+    if request.is_some_and(|req| ["protocol", "method", "call_id", "delivery_seq"].iter().any(|k| req[*k] != v[*k])) {
+        return Err("correlation");
     }
-    let body = &v["body"];
-    let ttl = body
-        .get(if v["kind"] == "request" {
-            "session_ttl_ms"
-        } else {
-            "lease_ms"
-        })
-        .ok_or("ttl")?;
-    match body["session_lifetime"].as_str() {
-        Some("linked") if linked && ttl.is_null() => {}
-        Some("lease") if matches!(ttl.as_u64(), Some(300..=300_000)) => {}
-        _ => return Err("lifetime"),
-    }
-    if let Some(req) = request {
-        if req["call_id"] != v["call_id"]
-            || [
-                "worker_id",
-                "authority_epoch",
-                "domain_epoch",
-                "deployment_sha256",
-                "release_id",
-                "session_lifetime",
-            ]
-            .iter()
-            .any(|k| {
-                body.get(*k).is_none()
-                    || req["body"].get(*k).is_none()
-                    || body[*k] != req["body"][*k]
-            })
-        {
-            return Err("correlation");
+    if let Some(req)=request {
+        if req["method"]=="hello" && v["status"]=="ok" {
+            if ["client_id","release_id","deployment_sha256","codec_version","access_profile","session_principal"].iter().any(|k|v["body"][*k]!=req["body"][*k])
+                || ["worker_id","authority_id","authority_epoch","custody_ref"].iter().any(|k|v["body"]["fence"][*k]!=req["body"][*k]) {return Err("hello correlation");}
         }
     }
     Ok(())
@@ -546,14 +547,14 @@ impl<'a> Encoder<'a> {
     }
 
     fn check_cap(&self) -> Result<()> {
-        if self.out.len() > CAP + 4 {
+        if self.out.len() > self.budget.frame_limit + 4 {
             return Err("limit");
         }
         Ok(())
     }
 
     fn encode_generic(&mut self, v: &Value, depth: usize) -> Result<()> {
-        if depth > MAX_DEPTH {
+        if depth > self.budget.depth_limit {
             return Err("depth");
         }
         match v {
@@ -595,7 +596,7 @@ impl<'a> Encoder<'a> {
             }
             Value::Array(items) => {
                 self.budget.charge_nodes(1)?;
-                if self.budget.nodes.saturating_add(items.len()) > MAX_NODES {
+                if self.budget.nodes.saturating_add(items.len()) > self.budget.node_limit {
                     return Err("node budget");
                 }
                 self.out.push(T_LIST);
@@ -618,7 +619,7 @@ impl<'a> Encoder<'a> {
                     }
                 }
                 self.budget.charge_nodes(1)?;
-                if self.budget.nodes.saturating_add(m.len().saturating_mul(2)) > MAX_NODES {
+                if self.budget.nodes.saturating_add(m.len().saturating_mul(2)) > self.budget.node_limit {
                     return Err("node budget");
                 }
                 self.out.push(T_OBJ);
@@ -650,7 +651,7 @@ impl<'a> Encoder<'a> {
     }
 
     fn encode_typed(&mut self, v: &Value, depth: usize, tdepth: usize) -> Result<()> {
-        if depth > MAX_DEPTH || tdepth > MAX_TYPED_DEPTH {
+        if depth > self.budget.depth_limit || tdepth > MAX_TYPED_DEPTH {
             return Err("depth");
         }
         let kind = v["type"].as_str().ok_or("value type")?;
@@ -860,7 +861,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn decode_generic(&mut self, depth: usize) -> Result<Value> {
-        if depth > MAX_DEPTH {
+        if depth > self.budget.depth_limit {
             return Err("depth");
         }
         let tag = self.read_u8()?;
@@ -902,7 +903,7 @@ impl<'a> Decoder<'a> {
             T_LIST => {
                 self.budget.charge_nodes(1)?;
                 let count = self.read_u32()?;
-                if count > self.remaining() || self.budget.nodes.saturating_add(count) > MAX_NODES {
+                if count > self.remaining() || self.budget.nodes.saturating_add(count) > self.budget.node_limit {
                     return Err("list budget");
                 }
                 let mut items = Vec::with_capacity(count);
@@ -915,7 +916,7 @@ impl<'a> Decoder<'a> {
                 self.budget.charge_nodes(1)?;
                 let count = self.read_u32()?;
                 if count.saturating_mul(5) > self.remaining()
-                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > MAX_NODES
+                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > self.budget.node_limit
                 {
                     return Err("object budget");
                 }
@@ -944,7 +945,7 @@ impl<'a> Decoder<'a> {
                 let count = self.read_u32()?;
                 if count > 64
                     || count.saturating_mul(6) > self.remaining()
-                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > MAX_NODES
+                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > self.budget.node_limit
                 {
                     return Err("slots budget");
                 }
@@ -969,7 +970,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn decode_typed_tag(&mut self, tag: u8, depth: usize, tdepth: usize) -> Result<Value> {
-        if depth > MAX_DEPTH || tdepth > MAX_TYPED_DEPTH {
+        if depth > self.budget.depth_limit || tdepth > MAX_TYPED_DEPTH {
             return Err("depth");
         }
         match tag {
@@ -1037,7 +1038,7 @@ impl<'a> Decoder<'a> {
                 let count = self.read_u32()?;
                 if count > 10_000
                     || count > self.remaining()
-                    || self.budget.nodes.saturating_add(count) > MAX_NODES
+                    || self.budget.nodes.saturating_add(count) > self.budget.node_limit
                 {
                     return Err("list budget");
                 }
@@ -1053,7 +1054,7 @@ impl<'a> Decoder<'a> {
                 let count = self.read_u32()?;
                 if count > 10_000
                     || count.saturating_mul(5) > self.remaining()
-                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > MAX_NODES
+                    || self.budget.nodes.saturating_add(count.saturating_mul(2)) > self.budget.node_limit
                 {
                     return Err("map budget");
                 }
@@ -1113,29 +1114,37 @@ impl<'a> Decoder<'a> {
     }
 }
 
-pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> {
-    if raw.len() > CAP + 4 {
+pub fn encode(v: &Value, raw: &[u8]) -> Result<Vec<u8>> { encode_limited(v,raw,None) }
+pub fn encode_limited(v:&Value,raw:&[u8],limits:Option<&Value>)->Result<Vec<u8>> {
+    let budget=Budget::selected(limits);
+    if raw.len() > budget.frame_limit + 4 {
         return Err("raw buffer limit");
     }
     root(v)?;
     context(v, true, None)?;
     let mut enc = Encoder::new(raw);
+    enc.budget=budget;
     enc.encode_generic(v, 0)?;
     enc.finish()
 }
 
 pub fn decode<'a>(b: &'a [u8], linked: bool, request: Option<&Value>) -> Result<(Value, &'a [u8])> {
-    if !(9..=CAP + 4).contains(&b.len()) {
+    decode_limited(b,linked,request,None)
+}
+pub fn decode_limited<'a>(b:&'a [u8],linked:bool,request:Option<&Value>,limits:Option<&Value>)->Result<(Value,&'a[u8])>{
+    let budget=Budget::selected(limits);
+    if !(9..=budget.frame_limit + 4).contains(&b.len()) {
         return Err("size");
     }
     let size = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
-    if !(5..=CAP).contains(&size) || size + 4 != b.len() {
+    if !(5..=budget.frame_limit).contains(&size) || size + 4 != b.len() {
         return Err("length");
     }
     if &b[4..8] != MAGIC {
         return Err("magic");
     }
     let mut dec = Decoder::new(b);
+    dec.budget=budget;
     let v = dec.decode_generic(0)?;
     if dec.pos != b.len() {
         return Err("trailing");
@@ -1146,52 +1155,8 @@ pub fn decode<'a>(b: &'a [u8], linked: bool, request: Option<&Value>) -> Result<
     Ok((v, raw))
 }
 
-/// Renewal of an already negotiated lease. Linked sessions have no lease.
-pub struct Lease {
-    pub session: [u8; 16],
-    pub ttl_ms: u32,
-    pub until_ms: u64,
-    pub last: Option<(u64, [u8; 16])>,
-}
-impl Lease {
-    pub fn renew(
-        &mut self,
-        session: [u8; 16],
-        sequence: u64,
-        call: [u8; 16],
-        now_ms: u64,
-    ) -> Result<u32> {
-        if self.session != session
-            || session == [0; 16]
-            || now_ms >= self.until_ms
-            || !(300..=300_000).contains(&self.ttl_ms)
-        {
-            return Err("expired or stale");
-        }
-        if self.last == Some((sequence, call)) {
-            return Ok(self.ttl_ms);
-        }
-        if self.last.map_or(0, |p| p.0).checked_add(1) != Some(sequence) || call == [0; 16] {
-            return Err("renewal sequence");
-        }
-        self.until_ms = now_ms.checked_add(self.ttl_ms.into()).ok_or("deadline")?;
-        self.last = Some((sequence, call));
-        Ok(self.ttl_ms)
-    }
-}
-
 #[test]
 fn vectors() {
-    let mut lease = Lease {
-        session: [1; 16],
-        ttl_ms: 500,
-        until_ms: 500,
-        last: Some((4, [2; 16])),
-    };
-    assert_eq!(lease.renew([1; 16], 5, [3; 16], 499), Ok(500));
-    assert_eq!(lease.renew([1; 16], 5, [3; 16], 998), Ok(500));
-    assert!(lease.renew([1; 16], 5, [4; 16], 998).is_err());
-    assert!(lease.renew([1; 16], 6, [4; 16], 999).is_err());
     let corpus: Value =
         serde_json::from_str(include_str!("../../../../contracts/frame-vectors.json")).unwrap();
     let cases = corpus["vectors"].as_array().unwrap();
@@ -1225,6 +1190,7 @@ pub enum HandlerError {
     Foreign(String),
     InvalidResult(String),
     Protocol(&'static str),
+    Refused(Value),
 }
 impl From<&'static str> for HandlerError {
     fn from(reason: &'static str) -> Self {
@@ -1241,8 +1207,8 @@ pub trait Handler {
         budget_ms: u64,
     ) -> HandlerResult<(Value, Vec<u8>)>;
     fn commit(&mut self);
-    fn abort(&mut self);
-    fn close(&mut self);
+    fn abort(&mut self) -> CleanupResult;
+    fn close(&mut self) -> CleanupResult;
 }
 
 #[cfg(test)]

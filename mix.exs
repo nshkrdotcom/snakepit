@@ -4,7 +4,7 @@ defmodule Snakepit.Workspace.MixProject do
   def project do
     [
       app: :snakepit_workspace,
-      version: "1.0.0",
+      version: "2.0.0",
       elixir: "~> 1.18",
       elixirc_paths: [],
       deps: [{:blitz, "== 0.5.0", only: [:dev, :test], runtime: false}],
@@ -21,7 +21,6 @@ defmodule Snakepit.Workspace.MixProject do
       blitz_workspace: [
         root: __DIR__,
         # Active ordinary QC; future extensions are not workspace projects.
-        # Future: extensions/snakepit_grpc, extensions/snakepit_jobs.
         projects: [
           "core/snakepit",
           "core/snakepit_core",

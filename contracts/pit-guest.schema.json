@@ -1,150 +1,618 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Serial guest channel envelopes",
-  "description": "The framing discriminator is the integer token 2. Total field 5..8388608; metadata 1..7340032, physical depth at most 112; complete physical frame at most 8388612 bytes. All IDs and strings use valid UTF-8 and runtime byte bounds. Method schemas retain future cancel/settlement and failure data; serial execution may reject unsupported methods.",
+  "title": "Snakepit guest protocol4 / SDK2",
+  "description": "Closed semantic JSON projection of PG3 codec3. Byte, canonical ordering, exact correlation and cumulative allocation budgets are additionally enforced by all production codecs. No cancel/settlement/replay grammar.",
   "$defs": {
-    "hello_Request": {
+    "CustodyRef": {
       "type": "object",
       "properties": {
-        "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         },
-        "call_id": {
+        "identity_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "provider",
+        "identity_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Fence": {
+      "type": "object",
+      "properties": {
+        "worker_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authority_epoch": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "domain_epoch": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "incarnation_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "custody_ref": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CustodyRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "worker_id",
+        "authority_id",
+        "authority_epoch",
+        "domain_epoch",
+        "session_id",
+        "incarnation_id",
+        "custody_ref"
+      ],
+      "additionalProperties": false,
+      "description": "domain_epoch equals incarnation_id; the host retains the complete original provider identity separately."
+    },
+    "Principal": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "local_host",
+            "authenticated"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "tenant": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delegation_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "subject",
+        "tenant",
+        "delegation_id"
+      ],
+      "additionalProperties": false
+    },
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "copied": {
+          "const": true
+        },
+        "serial": {
+          "const": true
+        },
+        "scoped_buffer": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "copied",
+        "serial",
+        "scoped_buffer"
+      ],
+      "additionalProperties": false
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "frame_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608
+        },
+        "wire_nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 131072
+        },
+        "wire_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 112
+        },
+        "metadata_field_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "metadata_total_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        },
+        "value_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "value_nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "value_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "argument_slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "payload_handles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "live_handles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1024
+        },
+        "scopes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "release_batch_handles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        }
+      },
+      "required": [
+        "frame_bytes",
+        "wire_nodes",
+        "wire_depth",
+        "metadata_field_bytes",
+        "metadata_total_bytes",
+        "value_bytes",
+        "value_nodes",
+        "value_depth",
+        "argument_slots",
+        "payload_handles",
+        "live_handles",
+        "scopes",
+        "release_batch_handles"
+      ],
+      "additionalProperties": false,
+      "description": "Intersect supported and requested limits. Linked defaults live_handles32/scopes1. Copied-only selects payload_handles/live_handles/scopes0. Enforce cumulative semantic and preallocation wire bounds."
+    },
+    "Grant": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "linked",
+            "managed_lease",
+            "fixed"
+          ]
+        },
+        "grant_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "ttl_ms": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 3000,
+              "maximum": 300000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hard_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "cleanup_reserve_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        }
+      },
+      "required": [
+        "mode",
+        "grant_ms",
+        "ttl_ms",
+        "hard_ms",
+        "cleanup_reserve_ms"
+      ],
+      "additionalProperties": false,
+      "description": "cleanup_reserve_ms < grant_ms. managed_lease grant equals ttl; other modes require null ttl. Hard elapsed age starts before bootstrap and factory."
+    },
+    "Cleanup": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "complete"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "unresolved"
+            },
+            "reason_code": {
+              "enum": [
+                "finalizer_failed",
+                "abort_failed",
+                "handler_invalid",
+                "handler_panic",
+                "cleanup_unknown"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason_code"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Trace": {
+      "type": "object",
+      "properties": {
+        "trace_id": {
           "type": "string",
           "minLength": 32,
           "maxLength": 32,
           "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
         },
-        "method": {
-          "const": "hello"
+        "span_id": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+        },
+        "parent_span_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 16,
+              "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace_flags": {
+          "const": "00"
+        },
+        "tracestate": {
+          "type": "null"
+        },
+        "metadata": {
+          "$ref": "pit-core.schema.json#/$defs/MapValue"
+        }
+      },
+      "required": [
+        "trace_id",
+        "span_id",
+        "parent_span_id",
+        "trace_flags",
+        "tracestate",
+        "metadata"
+      ],
+      "additionalProperties": false,
+      "description": "At most64 scalar labels and4096 semantic bytes; IDs are correlation, never authority."
+    },
+    "GuestRequest": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "budget_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "scope": {
+          "oneOf": [
+            {
+              "$ref": "pit-core.schema.json#/$defs/Scope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace": {
+          "$ref": "#/$defs/Trace"
+        },
+        "operation": {
+          "$ref": "pit-core.schema.json#/$defs/Operation"
+        }
+      },
+      "required": [
+        "request_id",
+        "attempt_id",
+        "budget_ms",
+        "scope",
+        "trace",
+        "operation"
+      ],
+      "additionalProperties": false
+    },
+    "GuestOutcome": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "completed"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace": {
+          "$ref": "#/$defs/Trace"
+        },
+        "value": {
+          "$ref": "pit-core.schema.json#/$defs/Value"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "pit-core.schema.json#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worker": {
+          "type": "null"
+        },
+        "result_validity": {
+          "const": "unchecked"
+        },
+        "resource_safety": {
+          "const": "unassessed"
+        }
+      },
+      "required": [
+        "status",
+        "request_id",
+        "attempt_id",
+        "trace",
+        "value",
+        "error",
+        "worker",
+        "result_validity",
+        "resource_safety"
+      ],
+      "additionalProperties": false,
+      "description": "Foreign error and non-null result are mutually exclusive. Error details <=16384 semantic bytes,256 nodes,depth8."
+    },
+    "hello_Request": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 4
         },
         "kind": {
           "const": "request"
+        },
+        "method": {
+          "const": "hello"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "const": "0"
         },
         "body": {
           "type": "object",
           "properties": {
             "client_id": {
               "type": "string",
+              "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
               "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+              "maxLength": 32
+            },
+            "release_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "deployment_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "codec_version": {
+              "const": 3
+            },
+            "access_profile": {
+              "enum": [
+                "contract_bound",
+                "constrained_service",
+                "trusted_dynamic"
+              ]
+            },
+            "session_principal": {
+              "$ref": "#/$defs/Principal"
+            },
+            "limits": {
+              "$ref": "#/$defs/Limits"
+            },
+            "session_grant": {
+              "$ref": "#/$defs/Grant"
+            },
+            "launch_proof": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "minLength": 64,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "worker_id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
+              "maxLength": 256
             },
-            "release_id": {
+            "authority_id": {
               "type": "string",
               "minLength": 1,
               "maxLength": 256
             },
-            "deployment_sha256": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
             "authority_epoch": {
               "type": "string",
+              "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
               "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_ttl_ms": {
-              "oneOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "type": "integer",
-                  "minimum": 300,
-                  "maximum": 300000
-                }
-              ]
-            },
-            "max_frame_bytes": {
-              "type": "integer",
-              "minimum": 4096,
-              "maximum": 8388608
+              "maxLength": 32
             },
             "required_capabilities": {
               "type": "array",
               "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256
+                "enum": [
+                  "copied",
+                  "scoped_buffer",
+                  "serial"
+                ]
               },
-              "minItems": 0,
-              "maxItems": 128
+              "uniqueItems": true,
+              "minItems": 2,
+              "maxItems": 3
             },
-            "session_lifetime": {
-              "enum": [
-                "linked",
-                "lease"
+            "custody_ref": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/CustodyRef"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
           "required": [
             "client_id",
-            "worker_id",
             "release_id",
             "deployment_sha256",
+            "codec_version",
+            "access_profile",
+            "session_principal",
+            "limits",
+            "session_grant",
+            "launch_proof",
+            "worker_id",
+            "authority_id",
             "authority_epoch",
-            "domain_epoch",
-            "session_ttl_ms",
-            "max_frame_bytes",
             "required_capabilities",
-            "session_lifetime"
+            "custody_ref"
           ],
-          "additionalProperties": false,
-          "allOf": [
-            {
-              "if": {
-                "properties": {
-                  "session_lifetime": {
-                    "const": "linked"
-                  }
-                },
-                "required": [
-                  "session_lifetime"
-                ]
-              },
-              "then": {
-                "properties": {
-                  "session_ttl_ms": {
-                    "type": "null"
-                  }
-                }
-              },
-              "else": {
-                "properties": {
-                  "session_ttl_ms": {
-                    "type": "integer",
-                    "minimum": 300,
-                    "maximum": 300000
-                  }
-                }
-              }
-            }
-          ]
+          "additionalProperties": false
         }
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body"
       ],
       "additionalProperties": false
@@ -153,137 +621,109 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "hello"
+          "const": 4
         },
         "kind": {
           "const": "reply"
         },
+        "method": {
+          "const": "hello"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "const": "0"
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
+            "client_id": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
+              "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
               "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+              "maxLength": 32
             },
             "release_id": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 256
+              "pattern": "^[0-9a-f]{64}$",
+              "minLength": 64,
+              "maxLength": 64
             },
             "deployment_sha256": {
               "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
               "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
+              "maxLength": 64
             },
-            "lease_ms": {
+            "codec_version": {
+              "const": 3
+            },
+            "access_profile": {
+              "enum": [
+                "contract_bound",
+                "constrained_service",
+                "trusted_dynamic"
+              ]
+            },
+            "session_principal": {
+              "$ref": "#/$defs/Principal"
+            },
+            "limits": {
+              "$ref": "#/$defs/Limits"
+            },
+            "session_grant": {
+              "$ref": "#/$defs/Grant"
+            },
+            "launch_proof": {
               "oneOf": [
                 {
-                  "type": "null"
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "minLength": 64,
+                  "maxLength": 64
                 },
                 {
-                  "type": "integer",
-                  "minimum": 300,
-                  "maximum": 300000
+                  "type": "null"
                 }
               ]
             },
-            "max_frame_bytes": {
-              "type": "integer",
-              "minimum": 4096,
-              "maximum": 8388608
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
             "capabilities": {
-              "$ref": "pit-core.schema.json#/$defs/MapValue"
+              "$ref": "#/$defs/Capabilities"
             },
-            "session_lifetime": {
-              "enum": [
-                "linked",
-                "lease"
-              ]
+            "grant_remaining_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "hard_remaining_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
+            "client_id",
             "release_id",
             "deployment_sha256",
-            "lease_ms",
-            "max_frame_bytes",
+            "codec_version",
+            "access_profile",
+            "session_principal",
+            "limits",
+            "session_grant",
+            "launch_proof",
+            "fence",
             "capabilities",
-            "session_lifetime"
+            "grant_remaining_ms",
+            "hard_remaining_ms"
           ],
-          "additionalProperties": false,
-          "allOf": [
-            {
-              "if": {
-                "properties": {
-                  "session_lifetime": {
-                    "const": "linked"
-                  }
-                },
-                "required": [
-                  "session_lifetime"
-                ]
-              },
-              "then": {
-                "properties": {
-                  "lease_ms": {
-                    "type": "null"
-                  }
-                }
-              },
-              "else": {
-                "properties": {
-                  "lease_ms": {
-                    "type": "integer",
-                    "minimum": 300,
-                    "maximum": 300000
-                  }
-                }
-              }
-            }
-          ]
+          "additionalProperties": false
         },
         "status": {
           "const": "ok"
@@ -291,9 +731,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body",
         "status"
       ],
@@ -303,120 +744,37 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "invoke"
+          "const": 4
         },
         "kind": {
           "const": "request"
         },
+        "method": {
+          "const": "invoke"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
             "request": {
-              "type": "object",
-              "properties": {
-                "request_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "attempt_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "budget_ms": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 86400000
-                },
-                "operation": {
-                  "$ref": "pit-core.schema.json#/$defs/Operation"
-                },
-                "trace": {
-                  "$ref": "pit-core.schema.json#/$defs/Trace"
-                },
-                "scope": {
-                  "oneOf": [
-                    {
-                      "$ref": "pit-core.schema.json#/$defs/Scope"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "requirements": {
-                  "oneOf": [
-                    {
-                      "$ref": "pit-core.schema.json#/$defs/Requirements"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "request_id",
-                "attempt_id",
-                "budget_ms",
-                "operation",
-                "trace",
-                "scope",
-                "requirements"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/GuestRequest"
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
+            "fence",
             "request"
           ],
           "additionalProperties": false
@@ -424,9 +782,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body"
       ],
       "additionalProperties": false
@@ -435,65 +794,37 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "invoke"
+          "const": 4
         },
         "kind": {
           "const": "reply"
         },
+        "method": {
+          "const": "invoke"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
             "outcome": {
-              "$ref": "pit-core.schema.json#/$defs/Outcome"
+              "$ref": "#/$defs/GuestOutcome"
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
+            "fence",
             "outcome"
           ],
           "additionalProperties": false
@@ -504,9 +835,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body",
         "status"
       ],
@@ -516,67 +848,39 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "renew"
+          "const": 4
         },
         "kind": {
           "const": "request"
         },
+        "method": {
+          "const": "renew"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
             "renewal_seq": {
               "type": "string",
-              "pattern": "^[1-9][0-9]{0,19}$",
-              "maxLength": 20
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
+            "fence",
             "renewal_seq"
           ],
           "additionalProperties": false
@@ -584,9 +888,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body"
       ],
       "additionalProperties": false
@@ -595,74 +900,58 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "renew"
+          "const": 4
         },
         "kind": {
           "const": "reply"
         },
+        "method": {
+          "const": "renew"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "lease_ms": {
-              "type": "integer",
-              "minimum": 300,
-              "maximum": 300000
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
             "renewal_seq": {
               "type": "string",
-              "pattern": "^[1-9][0-9]{0,19}$",
-              "maxLength": 20
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+            },
+            "lease_ms": {
+              "type": "integer",
+              "minimum": 3000,
+              "maximum": 300000
+            },
+            "grant_remaining_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "hard_remaining_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
+            "fence",
+            "renewal_seq",
             "lease_ms",
-            "renewal_seq"
+            "grant_remaining_ms",
+            "hard_remaining_ms"
           ],
           "additionalProperties": false
         },
@@ -672,9 +961,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body",
         "status"
       ],
@@ -684,71 +974,44 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "close"
+          "const": 4
         },
         "kind": {
           "const": "request"
         },
+        "method": {
+          "const": "close"
+        },
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+            "fence": {
+              "$ref": "#/$defs/Fence"
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch"
+            "fence"
           ],
           "additionalProperties": false
         }
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
+        "method",
+        "call_id",
+        "delivery_seq",
         "body"
       ],
       "additionalProperties": false
@@ -757,66 +1020,38 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
+          "const": 4
         },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        "kind": {
+          "const": "reply"
         },
         "method": {
           "const": "close"
         },
-        "kind": {
-          "const": "reply"
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
         },
         "body": {
           "type": "object",
           "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
+            "fence": {
+              "$ref": "#/$defs/Fence"
             },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "closing": {
-              "const": true
+            "cleanup": {
+              "$ref": "#/$defs/Cleanup"
             }
           },
           "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
-            "closing"
+            "fence",
+            "cleanup"
           ],
           "additionalProperties": false
         },
@@ -826,414 +1061,10 @@
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
-        "body",
-        "status"
-      ],
-      "additionalProperties": false
-    },
-    "cancel_Request": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "cancel"
-        },
-        "kind": {
-          "const": "request"
-        },
-        "body": {
-          "type": "object",
-          "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "request_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "attempt_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "control_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            }
-          },
-          "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
-            "request_id",
-            "attempt_id",
-            "control_id"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "required": [
-        "protocol",
-        "call_id",
         "method",
-        "kind",
-        "body"
-      ],
-      "additionalProperties": false
-    },
-    "cancel_Success": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "cancel"
-        },
-        "kind": {
-          "const": "reply"
-        },
-        "body": {
-          "type": "object",
-          "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "disposition": {
-              "enum": [
-                "accepted",
-                "too_late",
-                "not_found"
-              ]
-            }
-          },
-          "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
-            "disposition"
-          ],
-          "additionalProperties": false
-        },
-        "status": {
-          "const": "ok"
-        }
-      },
-      "required": [
-        "protocol",
         "call_id",
-        "method",
-        "kind",
-        "body",
-        "status"
-      ],
-      "additionalProperties": false
-    },
-    "settlement_Request": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "settlement"
-        },
-        "kind": {
-          "const": "request"
-        },
-        "body": {
-          "type": "object",
-          "properties": {
-            "worker_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-            },
-            "incarnation_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "session_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "authority_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "domain_epoch": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "request_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            },
-            "attempt_id": {
-              "type": "string",
-              "minLength": 32,
-              "maxLength": 32,
-              "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-            }
-          },
-          "required": [
-            "worker_id",
-            "incarnation_id",
-            "session_id",
-            "authority_epoch",
-            "domain_epoch",
-            "request_id",
-            "attempt_id"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "required": [
-        "protocol",
-        "call_id",
-        "method",
-        "kind",
-        "body"
-      ],
-      "additionalProperties": false
-    },
-    "settlement_Success": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
-        },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-        },
-        "method": {
-          "const": "settlement"
-        },
-        "kind": {
-          "const": "reply"
-        },
-        "body": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "worker_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256,
-                  "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-                },
-                "incarnation_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "session_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "authority_epoch": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "domain_epoch": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "disposition": {
-                  "const": "known"
-                },
-                "outcome": {
-                  "$ref": "pit-core.schema.json#/$defs/Outcome"
-                }
-              },
-              "required": [
-                "worker_id",
-                "incarnation_id",
-                "session_id",
-                "authority_epoch",
-                "domain_epoch",
-                "disposition",
-                "outcome"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "worker_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256,
-                  "description": "1..256 valid UTF-8 bytes, enforced by every runtime ingress."
-                },
-                "incarnation_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "session_id": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "authority_epoch": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "domain_epoch": {
-                  "type": "string",
-                  "minLength": 32,
-                  "maxLength": 32,
-                  "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
-                },
-                "disposition": {
-                  "enum": [
-                    "not_retained",
-                    "unknown"
-                  ]
-                }
-              },
-              "required": [
-                "worker_id",
-                "incarnation_id",
-                "session_id",
-                "authority_epoch",
-                "domain_epoch",
-                "disposition"
-              ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        "status": {
-          "const": "ok"
-        }
-      },
-      "required": [
-        "protocol",
-        "call_id",
-        "method",
-        "kind",
+        "delivery_seq",
         "body",
         "status"
       ],
@@ -1243,46 +1074,190 @@
       "type": "object",
       "properties": {
         "protocol": {
-          "const": 3,
-          "type": "integer",
-          "description": "Exact JSON integer token 2; floating-point 2.0 is rejected by codecs."
+          "const": 4
         },
-        "call_id": {
-          "type": "string",
-          "minLength": 32,
-          "maxLength": 32,
-          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        "kind": {
+          "const": "reply"
         },
         "method": {
           "enum": [
             "hello",
             "invoke",
             "renew",
-            "close",
-            "cancel",
-            "settlement"
+            "close"
           ]
         },
-        "kind": {
-          "const": "reply"
+        "call_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "delivery_seq": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "description": "Canonical decimal uint64; semantic maximum 18446744073709551615."
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "fence": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Fence"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dispatch": {
+              "enum": [
+                "not_dispatched",
+                "possibly_dispatched"
+              ]
+            },
+            "error": {
+              "$ref": "pit-core.schema.json#/$defs/Error"
+            }
+          },
+          "required": [
+            "fence",
+            "dispatch",
+            "error"
+          ],
+          "additionalProperties": false
         },
         "status": {
-          "enum": [
-            "rejected",
-            "unknown"
-          ]
-        },
-        "error": {
-          "$ref": "pit-core.schema.json#/$defs/Error"
+          "const": "error"
         }
       },
       "required": [
         "protocol",
-        "call_id",
-        "method",
         "kind",
-        "status",
-        "error"
+        "method",
+        "call_id",
+        "delivery_seq",
+        "body",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "GuestDescriptor": {
+      "type": "object",
+      "properties": {
+        "release_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "deployment_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "codec_version": {
+          "const": 3
+        },
+        "guest_protocol": {
+          "const": 4
+        },
+        "allowed_access_profiles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "contract_bound",
+              "constrained_service",
+              "trusted_dynamic"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 3
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "supported_limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "configured_hard_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "session_principal_policy_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "release_id",
+        "deployment_sha256",
+        "codec_version",
+        "guest_protocol",
+        "allowed_access_profiles",
+        "capabilities",
+        "supported_limits",
+        "configured_hard_ms",
+        "session_principal_policy_ref"
+      ],
+      "additionalProperties": false
+    },
+    "SessionContext": {
+      "type": "object",
+      "properties": {
+        "fence": {
+          "$ref": "#/$defs/Fence"
+        },
+        "release_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "deployment_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "codec_version": {
+          "const": 3
+        },
+        "guest_protocol": {
+          "const": 4
+        },
+        "access_profile": {
+          "enum": [
+            "contract_bound",
+            "constrained_service",
+            "trusted_dynamic"
+          ]
+        },
+        "session_principal": {
+          "$ref": "#/$defs/Principal"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        }
+      },
+      "required": [
+        "fence",
+        "release_id",
+        "deployment_sha256",
+        "codec_version",
+        "guest_protocol",
+        "access_profile",
+        "session_principal",
+        "capabilities",
+        "limits"
       ],
       "additionalProperties": false
     }
@@ -1311,18 +1286,6 @@
     },
     {
       "$ref": "#/$defs/close_Success"
-    },
-    {
-      "$ref": "#/$defs/cancel_Request"
-    },
-    {
-      "$ref": "#/$defs/cancel_Success"
-    },
-    {
-      "$ref": "#/$defs/settlement_Request"
-    },
-    {
-      "$ref": "#/$defs/settlement_Success"
     },
     {
       "$ref": "#/$defs/Failure"

@@ -115,6 +115,7 @@ defmodule Snakepit.Core.Requirements do
   end
 
   @fence_keys [:authority_id, :authority_epoch, :worker_id, :incarnation_id, :session_id]
+  def fence(%{authority: authority}) when is_map(authority), do: authority
   def fence(facts) do
     keys =
       if is_binary(Map.get(facts, :worker_id)),
@@ -129,18 +130,30 @@ defmodule Snakepit.Core.Requirements do
   def valid_fences?(fences) when is_list(fences) do
     length(fences) <= 32 and
       Enum.all?(fences, fn f ->
-        is_map(f) and
+        full_fence?(f) or (is_map(f) and
           Enum.sort(Map.keys(f)) in [
             ~w(authority_epoch authority_id),
             Enum.sort(Enum.map(@fence_keys, &Atom.to_string/1))
           ] and
           Enum.all?(f, fn {k, v} ->
             (k == "session_id" and is_nil(v)) or Contract.id?(v)
-          end)
+          end))
       end)
   end
 
   def valid_fences?(_), do: false
+
+  defp full_fence?(%{"custody_ref" => custody} = fence) when map_size(fence) == 7 do
+    Enum.sort(Map.keys(fence)) == ~w(authority_epoch authority_id custody_ref domain_epoch incarnation_id session_id worker_id) and
+      Enum.all?(~w(worker_id authority_id), &Contract.id?(fence[&1])) and
+      Enum.all?(~w(authority_epoch domain_epoch incarnation_id session_id), fn key ->
+        is_binary(fence[key]) and Regex.match?(~r/\A[0-9a-f]{32}\z/, fence[key]) and fence[key] != String.duplicate("0", 32)
+      end) and fence["domain_epoch"] == fence["incarnation_id"] and
+      (is_nil(custody) or (is_map(custody) and map_size(custody) == 2 and
+        Contract.id?(custody["provider"]) and is_binary(custody["identity_sha256"]) and
+        Regex.match?(~r/\A[0-9a-f]{64}\z/, custody["identity_sha256"])))
+  end
+  defp full_fence?(_), do: false
 
   def with_approved_fences(req, fences) do
     req = req || %__MODULE__{}

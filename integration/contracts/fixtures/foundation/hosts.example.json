@@ -1,0 +1,14 @@
+{
+  "schema": "snakepit.foundation.host/1",
+  "target": "x86_64-unknown-linux-gnu",
+  "seed": 470321,
+  "tools": {
+    "mix": "/approved/elixir-1.20.5-otp-29/bin/mix",
+    "python": "/approved/python-3.13/bin/python3.13",
+    "cargo": "/approved/rust-1.98.0/bin/cargo",
+    "rustc": "/approved/rust-1.98.0/bin/rustc",
+    "openssl": "/approved/openssl/bin/openssl"
+  },
+  "packages": null,
+  "fixture_inputs": null
+}

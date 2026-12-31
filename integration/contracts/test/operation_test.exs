@@ -45,7 +45,7 @@ defmodule Reference.OperationTest do
   test "same remote contract, independent authority, deployment and isolation decisions" do
     alias Snakepit.Core.{Admission, Requirements}
     authority = %{"authority_id" => "remote", "authority_epoch" => "e1"}
-    ref = OperationRef.new("read", "typed")
+    ref = OperationRef.new("read", "2259e961582c9ae17235db655c751ddb198605c3bea788a4170a8baa3511c614")
 
     request = %Request{
       request_id: "r",
@@ -60,7 +60,7 @@ defmodule Reference.OperationTest do
       authority: authority,
       deployment_id: "release",
       isolation: :external,
-      bindings: %{ref => "rs", OperationRef.new("read", "another") => "py"}
+      bindings: %{ref => "rs", OperationRef.new("read", "ae448ac86c4e8e4dec645729708ef41873ae79c6dff84eff73360989487f08e5") => "py"}
     }
 
     principal = %Snakepit.Core.Principal{
@@ -110,8 +110,8 @@ defmodule Reference.OperationTest do
     assert {:error, _} = Request.ingress(%{request | operation: dispatch})
     # Membership is over pairs. Independently matching each half is insufficient.
     crossed = [
-      OperationRef.new("read", "different"),
-      OperationRef.new("write", "typed")
+      OperationRef.new("read", "9d6f965ac832e40a5df6c06afe983e3b449c07b843ff51ce76204de05c690d11"),
+      OperationRef.new("write", "2259e961582c9ae17235db655c751ddb198605c3bea788a4170a8baa3511c614")
     ]
 
     for invalid <- [[], crossed] do

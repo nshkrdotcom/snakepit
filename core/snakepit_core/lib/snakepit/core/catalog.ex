@@ -28,7 +28,7 @@ defmodule Snakepit.Core.Catalog do
   end
 
   def new(id, deployment, definitions)
-      when is_list(definitions) and length(definitions) in 1..4096 do
+      when is_list(definitions) and length(definitions) in 0..4096 do
     with true <- Contract.id?(id) and Contract.id?(deployment),
          true <- Enum.all?(definitions, &valid?/1),
          true <- length(Enum.uniq_by(definitions, & &1.ref)) == length(definitions),

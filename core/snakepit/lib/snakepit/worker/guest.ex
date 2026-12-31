@@ -5,11 +5,10 @@ defmodule Snakepit.Worker.Guest do
   @behaviour Snakepit.Core.Executor
   alias Snakepit.Core.{Contract, Error, Frame, Invocation, Outcome, Request, Target}
 
-  alias Snakepit.Core.{Authority, Catalog, Operation, Scope}
+  alias Snakepit.Core.{Admission, Authority, Catalog, GuestSession, Operation, Principal, Scope}
   alias Snakepit.{Carrier, Inbox}
   alias Snakepit.Worker.Guest.State
   alias Snakepit.Worker.Publication
-  @required ~w(copied scoped_buffer serial)
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
   def start_link(profile, adapter), do: GenServer.start_link(__MODULE__, {profile, adapter})
@@ -25,15 +24,15 @@ defmodule Snakepit.Worker.Guest do
   end
 
   @impl Snakepit.Core.Executor
-  def invoke(target, %Request{operation: %Invocation{}, requirements: nil} = r, opts),
-    do: offer(target, r, opts)
+  def invoke(target, %Request{operation: %Invocation{}} = r, opts), do: offer(target, r, opts)
+  def invoke(target, %Request{operation: %Operation{namespace: namespace}} = r, opts)
+      when namespace != "snakepit.resource", do: offer(target, r, opts)
 
   def invoke(_, r, _), do: Outcome.rejected(r, :unsupported)
 
   @impl Snakepit.Core.Executor
   def open_scope(target, owner, opts) do
     cond do
-      opts[:requirements] -> {:error, Error.new(:unsupported)}
       not Contract.id?(owner) -> {:error, Error.new(:invalid_scope)}
       true -> open_local(target, owner, opts)
     end
@@ -77,6 +76,7 @@ defmodule Snakepit.Worker.Guest do
       attempt_id: opts[:attempt_id],
       trace: opts[:trace],
       budget_ms: opts[:budget_ms],
+      requirements: if(name == "open_scope", do: opts[:requirements]),
       scope: scope,
       operation: %Operation{namespace: "snakepit.resource", name: name, payload: payload}
     }
@@ -168,31 +168,25 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp valid_ids?(r) do
-    Enum.all?(
-      [{r.request_id, 32}, {r.attempt_id, 32}, {r.trace.trace_id, 32}, {r.trace.span_id, 16}] ++
-        if(r.trace.parent_span_id, do: [{r.trace.parent_span_id, 16}], else: []),
-      fn {v, n} ->
-        byte_size(v) == n and v != String.duplicate("0", n) and Regex.match?(~r/^[a-f0-9]+$/, v)
-      end
-    )
+    Contract.id?(r.request_id) and Contract.id?(r.attempt_id) and
+      Enum.all?([{r.trace.trace_id, 32}, {r.trace.span_id, 16}] ++
+        if(r.trace.parent_span_id, do: [{r.trace.parent_span_id, 16}], else: []), fn {v, n} ->
+          is_binary(v) and byte_size(v) == n and v != String.duplicate("0", n) and
+            Regex.match?(~r/\A[a-f0-9]+\z/, v)
+        end)
   end
 
   @impl GenServer
   def init({profile, adapter}) do
     target = %Target{authority_id: id(), selector: {:worker, profile.id}}
 
-    hello = %{
-      "client_id" => id(),
-      "worker_id" => profile.id,
-      "release_id" => profile.release,
-      "deployment_sha256" => profile.digest,
-      "authority_epoch" => id(),
-      "domain_epoch" => id(),
-      "session_ttl_ms" => profile.ttl,
-      "max_frame_bytes" => 8_388_608,
-      "required_capabilities" => @required,
-      "session_lifetime" => if(profile.ttl, do: "lease", else: "linked")
-    }
+    secret = :crypto.strong_rand_bytes(32)
+    proof = case Map.get(profile, :channel, :stdio) do
+      {:carrier, Snakepit.Carrier.TLS, _} -> secret
+      _ -> nil
+    end
+    profile = Map.merge(profile, %{bootstrap_secret: secret, launch_secret: proof})
+    hello = GuestSession.hello(profile, target.authority_id, id(), id())
 
     logical =
       State.new(
@@ -210,6 +204,7 @@ defmodule Snakepit.Worker.Guest do
       table: Inbox.new(1),
       timers: %{},
       monitors: %{},
+      preparation: nil,
       queue: :queue.new(),
       budget: 32,
       stopping: false
@@ -237,7 +232,8 @@ defmodule Snakepit.Worker.Guest do
         {:noreply, next, {:continue, :drain}}
 
       {:empty, _} ->
-        if shell.stopping, do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
+        if shell.stopping and is_nil(shell.preparation),
+          do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
     end
   end
 
@@ -283,7 +279,7 @@ defmodule Snakepit.Worker.Guest do
       worker_id: logical.profile.id,
       readiness: :workload_ready,
       admission: :available,
-      catalog_id: catalog.id
+      catalog_id: if(catalog, do: catalog.id)
     }
 
     member = %{
@@ -291,8 +287,8 @@ defmodule Snakepit.Worker.Guest do
       executor: __MODULE__,
       pid: self(),
       eligibility: eligibility,
-      refs: MapSet.new(Map.keys(catalog.entries)),
-      bindings: Catalog.bindings(catalog),
+      refs: if(catalog, do: MapSet.new(Map.keys(catalog.entries)), else: MapSet.new()),
+      bindings: if(catalog, do: Catalog.bindings(catalog), else: %{}),
       inbox: shell.table
     }
 
@@ -337,6 +333,17 @@ defmodule Snakepit.Worker.Guest do
     do: react(shell, {:claim, grant, owner, token, request, deadline, Process.alive?(owner)})
 
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
+
+  def handle_info({:guest_prepared, token, pid, result},
+      %{preparation: %{token: token, pid: pid} = entry} = shell),
+    do: {:noreply, %{shell | preparation: %{entry | result: result}}}
+
+  def handle_info({:DOWN, monitor, :process, pid, reason},
+      %{preparation: %{monitor: monitor, pid: pid} = entry} = shell) do
+    result = if reason == :normal and entry.result != nil,
+      do: entry.result, else: {:error, Error.new(:admission_denied)}
+    react(%{shell | preparation: nil}, {:prepared, entry.token, result})
+  end
 
   def handle_info({:DOWN, actual, :process, pid, _} = message, shell) do
     case Map.pop(shell.monitors, actual) do
@@ -410,36 +417,58 @@ defmodule Snakepit.Worker.Guest do
     end
   end
 
-  defp effect(shell, {:prepare, token, catalog, request, handles}) do
-    if State.pending?(shell.state, token),
-      do:
-        prepend(shell, [
-          {:event, {:prepared, token, Authority.prepare(catalog, request, handles)}}
-        ]),
-      else: shell
+  defp effect(%{preparation: nil} = shell, {:prepare, token, catalog, request, handles}) do
+    if State.pending?(shell.state, token) do
+      owner = self()
+      state = shell.state
+      {pid, monitor} = spawn_monitor(fn ->
+        # Arbitrary policy return values never enter the control mailbox.
+        # Preparation has one owner and remains charged through this DOWN.
+        result = prepare_admitted(state, catalog, request, handles)
+        send(owner, {:guest_prepared, token, self(), result})
+      end)
+      %{shell | preparation: %{token: token, pid: pid, monitor: monitor, result: nil}}
+      |> prepend([{:event, {:preparation_started, token}}])
+    else shell end
   end
+  defp effect(shell, {:prepare, token, _, _, _}),
+    do: prepend(shell, [{:event, {:prepared, token, {:error, Error.new(:busy)}}}])
 
   defp effect(shell, {:encode, token, packet}) do
     if State.pending?(shell.state, token),
-      do: prepend(shell, [{:event, {:encoded, token, encode(packet)}}]),
+      do: prepend(shell, [{:event, {:encoded, token, encode(packet, shell.state.selected_limits)}}]),
       else: shell
   end
 
-  defp effect(shell, {:local_open, token, channel, pid}) do
+  defp effect(shell, {:prepare_carrier, token, deadline}) do
     if State.pending?(shell.state, token) do
-      with {:ok, mod, cstate, bootstrap} <- Carrier.open(channel, pid) do
-        handle =
-          if function_exported?(mod, :handle, 1), do: mod.handle(cstate), else: cstate
-
-        prepend(%{shell | carrier: {mod, cstate}, local: {handle, :binding}}, [
-          {:event, {:local_opened, token, {:ok, bootstrap, pid}}}
-        ])
-      else
-        _ ->
-          prepend(shell, [{:event, {:local_opened, token, {:error, :invalid_carrier}}}])
+      profile = shell.state.profile
+      context = %{owner: token, deadline: deadline, limits: shell.state.hello["limits"],
+        client_id: shell.state.hello["client_id"], launch_secret: profile.bootstrap_secret,
+        transport_config: Map.get(profile, :transport_config, %{})}
+      result = case Map.get(profile, :channel, :stdio) do
+        :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
+        channel -> Carrier.open(channel, context)
       end
-    else
-      shell
+      case result do
+        {:ok, module, state, {:inherited_bootstrap, fields}} when is_map(fields) ->
+          bootstrap = Snakepit.Bootstrap.encode(context.client_id, profile.bootstrap_secret, fields)
+          handle = if module, do: if(function_exported?(module, :handle, 1), do: module.handle(state), else: state)
+          next = %{shell | carrier: if(module, do: {module, state}), local: if(module, do: {handle, :prepared})}
+          prepend(next, [{:event, {:carrier_prepared, token, {:ok, bootstrap}}}])
+        _ -> prepend(shell, [{:event, {:carrier_prepared, token, {:error, :invalid_carrier}}}])
+      end
+    else shell end
+  end
+
+  defp effect(shell, {:bind_carrier, token, facts}) do
+    case shell.carrier do
+      nil -> prepend(shell, [{:event, {:carrier_bound, token, :ok}}])
+      {module, state} ->
+        case module.bind(state, %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false}) do
+          {:ok, state, _evidence} -> prepend(%{shell | carrier: {module, state}}, [{:event, {:carrier_bound, token, :ok}}])
+          _ -> prepend(shell, [{:event, {:carrier_bound, token, :error}}])
+        end
     end
   end
 
@@ -454,7 +483,7 @@ defmodule Snakepit.Worker.Guest do
       true ->
         case {now() < deadline, shell.carrier} do
           {true, {mod, cstate}} ->
-            {result, next_cstate} = mod.send_frame(cstate, bytes)
+            {result, next_cstate} = mod.send_frame(Carrier.deadline(cstate, deadline), bytes)
             prepend(%{shell | carrier: {mod, next_cstate}}, [{:event, {:carrier, token, result}}])
 
           _ ->
@@ -466,6 +495,12 @@ defmodule Snakepit.Worker.Guest do
   defp effect(shell, :local_close) do
     close_carrier(shell.carrier)
     %{shell | carrier: nil, local: nil}
+  end
+
+  defp effect(shell, {:evidence, metadata}) do
+    Snakepit.Worker.Observation.emit(Map.get(shell.state.profile, :telemetry_sink),
+      [:snakepit, :attempt, :evidence], %{}, metadata)
+    shell
   end
 
   defp effect(shell, {:timer, token, deadline}) do
@@ -574,10 +609,53 @@ defmodule Snakepit.Worker.Guest do
     %{shell | stopping: true}
   end
 
+  defp prepare_admitted(state, catalog, request, handles) do
+    profile = state.profile
+    principal = struct!(Principal, %{kind: if(profile.principal["kind"] == "local_host", do: :local_host, else: :authenticated),
+      subject: profile.principal["subject"], tenant: profile.principal["tenant"], delegation_id: profile.principal["delegation_id"]})
+    mode = case Map.get(profile, :access_profile, "contract_bound") do
+      "contract_bound" -> :contract_bound
+      "trusted_dynamic" -> :trusted_dynamic
+      "constrained_service" -> :constrained_service
+    end
+    catalog = if mode == :contract_bound, do: catalog
+    with {:ok, prepared} <- Authority.prepare(catalog, request, handles, state.selected_limits["live_handles"]) do
+      access = Admission.access(principal, prepared)
+      authority = state.session
+      evidence = %Admission.Evidence{authority: authority,
+        deployment_id: prepared.deployment_id || profile.digest,
+        bindings: if(catalog, do: Catalog.bindings(catalog), else: %{}), isolation: :external,
+        capabilities: state.hello["required_capabilities"] |> Map.new(&{&1, true})}
+      cleanup = prepared.operation.namespace == "snakepit.resource" and prepared.operation.name in ["release", "close_scope"]
+      policy = case {cleanup, Map.get(profile, :admission_policy)} do
+        {true, _} -> :ok
+        {false, fun} when is_function(fun, 3) ->
+          with {:ok, trusted, grant} <- fun.(request, authority, access),
+            do: Admission.check(request, authority, access, trusted, grant)
+        {false, nil} ->
+          if principal == Principal.local() and mode == :contract_bound and
+            get_in(state.facts, [:original_identity, "mode"]) == "local_direct",
+            do: :ok, else: {:error, Error.new(:admission_denied)}
+      end
+      selection = %{authority: authority, access: access, deadline: state.active.deadline,
+        caller_alive: Process.alive?(state.active.owner), lane_reserved: state.lane,
+        resources_authorized: true, session_live: GuestSession.usable?(state.guest_grant, now(), state.active.deadline),
+        profile: mode}
+      with :ok <- Admission.final(request, selection, evidence, policy, now()), do: {:ok, prepared}
+    else
+      {:error, %Error{} = error} ->
+        if Outcome.valid_for?(Outcome.rejected(request, error), request),
+          do: {:error, error}, else: {:error, Error.new(:admission_denied)}
+      _ -> {:error, Error.new(:admission_denied)}
+    end
+  rescue _ -> {:error, Error.new(:admission_denied)}
+  catch _, _ -> {:error, Error.new(:admission_denied)} end
+
   defp dispatch_blocked?(%{state: %{active: nil}}), do: false
 
-  defp dispatch_blocked?(%{state: %{active: active}}),
-    do: now() >= active.deadline or not Process.alive?(active.owner)
+  defp dispatch_blocked?(%{state: %{active: active} = state}),
+    do: now() >= active.deadline or not Process.alive?(active.owner) or
+      not GuestSession.usable?(state.guest_grant, now(), active.deadline)
 
   defp refuse_dispatch(%{state: %{active: active}} = shell) do
     event =
@@ -588,8 +666,8 @@ defmodule Snakepit.Worker.Guest do
     prepend(shell, [{:event, event}])
   end
 
-  defp encode(packet) do
-    {:ok, Frame.encode(packet)}
+  defp encode(packet, limits) do
+    {:ok, Frame.encode(packet, limits: limits)}
   rescue
     _ in [ArgumentError, FunctionClauseError, MatchError, ErlangError] -> {:error, :invalid_frame}
   end

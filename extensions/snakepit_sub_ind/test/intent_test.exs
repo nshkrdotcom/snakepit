@@ -103,7 +103,7 @@ defmodule Snakepit.Managed.IntentTest do
   test "only a definitive first prepare refusal discards the persisted intent", %{tmp_dir: dir} do
     intent = record()
     assert {:ok, anchor} = Intent.anchor(intent)
-    identity = Snakepit.Custody.identity(anchor.handle)
+    identity = Snakepit.Sub.Independent.Protocol.identity(anchor.handle)
     acquire = make_ref()
     ticket = make_ref()
 

@@ -6,7 +6,8 @@ import struct
 
 FRAME = 8_388_608
 META = 1_048_576
-PROTOCOL = 3
+CODEC_VERSION = 3
+GUEST_PROTOCOL = 4
 MAGIC = b"PG3\x00"
 MAX_NODES = 131_072
 MAX_TEXT_BYTES = 2 * META
@@ -53,7 +54,7 @@ _UNPACK_I64 = struct.Struct(">q").unpack_from
 _UNPACK_U64 = struct.Struct(">Q").unpack_from
 _UNPACK_F64 = struct.Struct(">d").unpack_from
 
-METHODS = frozenset(("hello", "invoke", "renew", "close", "cancel", "settlement"))
+METHODS = frozenset(("hello", "invoke", "renew", "close"))
 _INTEGER = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 _SLOT_IDENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
@@ -169,7 +170,10 @@ def typed(value, *, handles=True, depth=0):
         require(False)
 
 
-def _portable_budget(value, depth=0, state=None, *, copied=False):
+def _portable_budget(value, depth=0, state=None, *, copied=False, limits=None):
+    limits = limits or {}
+    node_cap, byte_cap, depth_cap = limits.get("value_nodes", 10000), limits.get("value_bytes", META), limits.get("value_depth", MAX_TYPED_DEPTH)
+    handle_cap = limits.get("payload_handles", 64)
     if state is None:
         state = [0, 0, 0]
     kind = value["type"]
@@ -179,10 +183,9 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
         parsed = int(child) if len(child) <= 20 else None
         signed = parsed is not None and _I64_MIN <= parsed <= _I64_MAX
         unsigned = parsed is not None and 0 <= parsed <= _U64_MAX
-        require(signed or (copied and unsigned) or not copied)
         extra = 8 if (signed or (copied and unsigned)) else len(child)
-    elif copied and kind == "handle":
-        require(state[2] < 64)
+    elif kind == "handle":
+        require(state[2] < handle_cap)
         state[2] += 1
     elif kind == "string":
         extra = len(child.encode("utf-8"))
@@ -192,34 +195,35 @@ def _portable_budget(value, depth=0, state=None, *, copied=False):
         extra = len(value["namespace"].encode()) + len(value["name"].encode())
     state[0] += 1
     state[1] += extra
-    require(depth <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
+    require(depth <= depth_cap and state[0] <= node_cap and state[1] <= byte_cap)
     if kind == "extension":
-        _portable_budget(child, depth + 1, state, copied=copied)
+        _portable_budget(child, depth + 1, state, copied=copied, limits=limits)
     elif kind == "list":
         for item in child:
-            _portable_budget(item, depth + 1, state, copied=copied)
+            _portable_budget(item, depth + 1, state, copied=copied, limits=limits)
     elif kind == "handle":
         for key, item in child.items():
             state[0] += 2
             state[1] += len(key.encode()) + (8 if type(item) is int else len(item.encode()))
-            require(depth + 1 <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
+            require(depth + 1 <= depth_cap and state[0] <= node_cap and state[1] <= byte_cap)
     elif kind == "map":
         for key, item in child:
             state[0] += 1
             state[1] += len(key.encode("utf-8"))
-            require(depth + 1 <= MAX_TYPED_DEPTH and state[0] <= 10_000 and state[1] <= META)
-            _portable_budget(item, depth + 1, state, copied=copied)
+            require(depth + 1 <= depth_cap and state[0] <= node_cap and state[1] <= byte_cap)
+            _portable_budget(item, depth + 1, state, copied=copied, limits=limits)
 
 
-def arguments(operation):
+def arguments(operation, *, limits=None):
+    limits = limits or {}
     payload = operation["payload"]
     require(type(payload) is dict)
     if payload.get("type") != "slots":
-        portable(payload)
+        portable(payload, handles=limits.get("payload_handles", 64) > 0, limits=limits)
         return
     require(operation["ref"] is not None and set(payload) == {"type", "value"})
     pairs = payload["value"]
-    require(type(pairs) is list and len(pairs) <= 64)
+    require(type(pairs) is list and len(pairs) <= limits.get("argument_slots", 64))
     last, state = "", [0, 0, 0]
     for pair in pairs:
         require(type(pair) is list and len(pair) == 2)
@@ -228,16 +232,16 @@ def arguments(operation):
         last = name
         typed(item)
         if item["type"] == "handle":
-            require(state[2] < 64)
+            require(state[2] < limits.get("payload_handles", 64))
             state[2] += 1
         else:
-            _portable_budget(item, state=state, copied=True)
+            _portable_budget(item, state=state, copied=True, limits=limits)
 
 
-def portable(value, *, handles=True):
+def portable(value, *, handles=True, limits=None):
     """Validate a semantic value at use, including aggregate Core budgets."""
     typed(value, handles=handles)
-    _portable_budget(value)
+    _portable_budget(value, limits=limits)
 
 
 def error(value):
@@ -245,7 +249,7 @@ def error(value):
     require(text(value["code"], 256, 1) and text(value["message"], 4096))
     details = value["details"]
     require(type(details) is dict and details.get("type") == "map")
-    portable(details, handles=False)
+    portable(details, handles=False, limits={"value_bytes": 16384, "value_nodes": 256, "value_depth": 8})
 
 
 def validate_root(message):
@@ -253,39 +257,49 @@ def validate_root(message):
     if "type" in message:
         typed(message)
         return
-    require(type(message.get("protocol")) is int and message["protocol"] == PROTOCOL)
+    require(type(message.get("protocol")) is int and message["protocol"] == GUEST_PROTOCOL)
     require(type(message.get("method")) is str and message["method"] in METHODS)
     require(identity(message.get("call_id")))
-    common = {"protocol", "kind", "method", "call_id"}
+    seq = message.get("delivery_seq")
+    require(type(seq) is str and 1 <= len(seq) <= 20 and
+            seq.isascii() and seq.isdecimal() and str(int(seq)) == seq and int(seq) < 2**64)
+    common = {"protocol", "kind", "method", "call_id", "delivery_seq", "body"}
+    require(type(message.get("body")) is dict)
     if message.get("kind") == "request":
-        require(set(message) == common | {"body"} and type(message["body"]) is dict)
-    elif message.get("kind") == "reply" and message.get("status") == "ok":
-        require(set(message) == common | {"status", "body"} and type(message["body"]) is dict)
-    elif message.get("kind") == "reply" and message.get("status") in ("rejected", "unknown"):
-        require(set(message) == common | {"status", "error"})
-        error(message["error"])
+        require(set(message) == common)
     else:
-        require(False)
+        require(message.get("kind") == "reply" and message.get("status") in ("ok", "error")
+                and set(message) == common | {"status"})
+        if message["status"] == "error":
+            body = message["body"]
+            require(set(body) == {"fence", "dispatch", "error"} and body["dispatch"] in ("not_dispatched", "possibly_dispatched"))
+            error(body["error"])
 
 
 def _context(message, linked, request):
-    if message.get("method") == "hello" and "body" in message:
-        body = message["body"]
-        ttl = body.get("session_ttl_ms" if message["kind"] == "request" else "lease_ms", False)
-        mode = body.get("session_lifetime")
-        require((mode == "linked" and linked and ttl is None)
-                or (mode == "lease" and type(ttl) is int and 300 <= ttl <= 300_000))
-        if request is not None:
-            require(type(request) is dict and type(request.get("body")) is dict)
-            require(message["call_id"] == request.get("call_id") and all(
-                k in body and k in request["body"] and body[k] == request["body"][k]
-                for k in ("worker_id", "authority_epoch", "domain_epoch", "release_id",
-                          "deployment_sha256", "session_lifetime")))
+    # Route qualification is a trusted decoder context, never a peer choice.
+    if message.get("method") == "hello" and message.get("kind") == "request":
+        require(linked or message["body"].get("session_grant", {}).get("mode") != "linked")
+    if request is not None:
+        require(type(request) is dict and all(message.get(k) == request.get(k)
+                for k in ("protocol", "method", "call_id", "delivery_seq")))
+        if request.get("method") == "hello" and message.get("status") == "ok":
+            sent, body = request["body"], message["body"]
+            require(all(body.get(k) == sent.get(k) for k in ("client_id", "release_id", "deployment_sha256", "codec_version", "access_profile", "session_principal")))
+            require(all(body.get("fence", {}).get(k) == sent.get(k) for k in ("worker_id", "authority_id", "authority_epoch", "custody_ref")))
 
 
-def encode(value):
-    validate_root(value)
-    _context(value, True, None)
+def encode(value, *, _generic=False, limits=None):
+    limits = limits or {}
+    frame_limit = limits.get("frame_bytes", FRAME)
+    node_limit = limits.get("wire_nodes", MAX_NODES)
+    depth_limit = limits.get("wire_depth", MAX_DEPTH)
+    text_limit = limits.get("metadata_total_bytes", MAX_TEXT_BYTES)
+    field_limit = limits.get("metadata_field_bytes", META)
+    if not _generic:
+        validate_root(value)
+    else:
+        require(type(value) is dict and "type" not in value)
     out = bytearray(b"\x00\x00\x00\x00" + MAGIC)
     nodes = 0
     text_bytes = 0
@@ -293,20 +307,20 @@ def encode(value):
     def charge_nodes(delta):
         nonlocal nodes
         nodes += delta
-        if nodes > MAX_NODES:
+        if nodes > node_limit:
             raise ValueError("node budget")
 
     def write_str(s, maximum=META, minimum=0):
         nonlocal text_bytes
-        raw = _utf8(s, maximum, minimum)
+        raw = _utf8(s, min(maximum, field_limit), minimum)
         text_bytes += len(raw)
-        if text_bytes > MAX_TEXT_BYTES:
+        if text_bytes > text_limit:
             raise ValueError("text budget")
         out.extend(_PACK_U32(len(raw)))
         out.extend(raw)
 
     def enc_generic(v, depth):
-        if depth > MAX_DEPTH:
+        if depth > depth_limit:
             raise ValueError("depth")
         if v is None:
             charge_nodes(1)
@@ -335,7 +349,7 @@ def encode(value):
             write_str(v)
         elif type(v) is list:
             charge_nodes(1)
-            if nodes + len(v) > MAX_NODES:
+            if nodes + len(v) > node_limit:
                 raise ValueError("node budget")
             out.append(_T_LIST)
             out.extend(_PACK_U32(len(v)))
@@ -352,7 +366,7 @@ def encode(value):
                 if v.get("type") == "bytes":
                     raise ValueError("invalid bytes")
             charge_nodes(1)
-            if nodes + len(v) * 2 > MAX_NODES:
+            if nodes + len(v) * 2 > node_limit:
                 raise ValueError("node budget")
             out.append(_T_OBJ)
             out.extend(_PACK_U32(len(v)))
@@ -362,7 +376,7 @@ def encode(value):
                 enc_generic(v[k], depth + 1)
         else:
             raise ValueError("unsupported type")
-        if len(out) > FRAME + 4:
+        if len(out) > frame_limit + 4:
             raise ValueError("frame size")
 
     def enc_slots(pairs, depth):
@@ -375,7 +389,7 @@ def encode(value):
             enc_typed(item, depth + 1, 0)
 
     def enc_typed(v, depth, tdepth):
-        if depth > MAX_DEPTH or tdepth > MAX_TYPED_DEPTH:
+        if depth > depth_limit or tdepth > MAX_TYPED_DEPTH:
             raise ValueError("depth")
         kind = v["type"]
         if kind == "null":
@@ -452,21 +466,27 @@ def encode(value):
             enc_typed(v["value"], depth + 1, tdepth + 1)
         else:
             raise ValueError("typed value")
-        if len(out) > FRAME + 4:
+        if len(out) > frame_limit + 4:
             raise ValueError("frame size")
 
     enc_generic(value, 0)
     size = len(out) - 4
-    if not (5 <= size <= FRAME):
+    if not (5 <= size <= frame_limit):
         raise ValueError("frame size")
     struct.pack_into(">I", out, 0, size)
     return bytes(out)
 
 
-def decode(frame, *, linked=False, request=None):
-    require(type(frame) is bytes and 9 <= len(frame) <= FRAME + 4)
+def decode(frame, *, linked=False, request=None, limits=None):
+    limits = limits or {}
+    frame_limit = limits.get("frame_bytes", FRAME)
+    node_limit = limits.get("wire_nodes", MAX_NODES)
+    depth_limit = limits.get("wire_depth", MAX_DEPTH)
+    text_limit = limits.get("metadata_total_bytes", MAX_TEXT_BYTES)
+    field_limit = limits.get("metadata_field_bytes", META)
+    require(type(frame) is bytes and 9 <= len(frame) <= frame_limit + 4)
     size = _UNPACK_U32(frame, 0)[0]
-    require(5 <= size <= FRAME and size == len(frame) - 4)
+    require(5 <= size <= frame_limit and size == len(frame) - 4)
     require(frame[4:8] == MAGIC)
 
     total_len = len(frame)
@@ -477,7 +497,7 @@ def decode(frame, *, linked=False, request=None):
     def charge_nodes(delta):
         nonlocal nodes
         nodes += delta
-        if nodes > MAX_NODES:
+        if nodes > node_limit:
             raise ValueError("node budget")
 
     def read_u32():
@@ -491,10 +511,10 @@ def decode(frame, *, linked=False, request=None):
     def read_str(minimum=0, maximum=META):
         nonlocal pos, text_bytes
         length = read_u32()
-        if not (minimum <= length <= maximum) or pos + length > total_len:
+        if not (minimum <= length <= min(maximum, field_limit)) or pos + length > total_len:
             raise ValueError("string length")
         text_bytes += length
-        if text_bytes > MAX_TEXT_BYTES:
+        if text_bytes > text_limit:
             raise ValueError("text budget")
         raw = frame[pos:pos + length]
         pos += length
@@ -525,7 +545,7 @@ def decode(frame, *, linked=False, request=None):
 
     def dec_generic(depth):
         nonlocal pos
-        if depth > MAX_DEPTH or pos >= total_len:
+        if depth > depth_limit or pos >= total_len:
             raise ValueError("depth or truncated")
         tag = frame[pos]
         pos += 1
@@ -563,13 +583,13 @@ def decode(frame, *, linked=False, request=None):
         if tag == _T_LIST:
             charge_nodes(1)
             count = read_u32()
-            if count > total_len - pos or nodes + count > MAX_NODES:
+            if count > total_len - pos or nodes + count > node_limit:
                 raise ValueError("list budget")
             return [dec_generic(depth + 1) for _ in range(count)]
         if tag == _T_OBJ:
             charge_nodes(1)
             count = read_u32()
-            if count * 5 > total_len - pos or nodes + count * 2 > MAX_NODES:
+            if count * 5 > total_len - pos or nodes + count * 2 > node_limit:
                 raise ValueError("object budget")
             obj = {}
             prev = None
@@ -586,7 +606,7 @@ def decode(frame, *, linked=False, request=None):
         if tag == _V_SLOTS:
             charge_nodes(1)
             count = read_u32()
-            if count > 64 or count * 6 > total_len - pos or nodes + count * 2 > MAX_NODES:
+            if count > 64 or count * 6 > total_len - pos or nodes + count * 2 > node_limit:
                 raise ValueError("slots budget")
             pairs = []
             prev = None
@@ -608,7 +628,7 @@ def decode(frame, *, linked=False, request=None):
 
     def dec_typed(tag, depth, tdepth):
         nonlocal pos
-        if depth > MAX_DEPTH or tdepth > MAX_TYPED_DEPTH:
+        if depth > depth_limit or tdepth > MAX_TYPED_DEPTH:
             raise ValueError("depth")
         if tag == _V_NULL:
             charge_nodes(1)
@@ -662,7 +682,7 @@ def decode(frame, *, linked=False, request=None):
         if tag == _V_LIST:
             charge_nodes(1)
             count = read_u32()
-            if count > 10_000 or count > total_len - pos or nodes + count > MAX_NODES:
+            if count > 10_000 or count > total_len - pos or nodes + count > node_limit:
                 raise ValueError("list budget")
             items = []
             for _ in range(count):
@@ -675,7 +695,7 @@ def decode(frame, *, linked=False, request=None):
         if tag == _V_MAP:
             charge_nodes(1)
             count = read_u32()
-            if count > 10_000 or count * 5 > total_len - pos or nodes + count * 2 > MAX_NODES:
+            if count > 10_000 or count * 5 > total_len - pos or nodes + count * 2 > node_limit:
                 raise ValueError("map budget")
             pairs = []
             seen = set()
@@ -740,3 +760,12 @@ def decode(frame, *, linked=False, request=None):
     validate_root(message)
     _context(message, linked, request)
     return message
+
+
+def canonical_map_payload(value):
+    """Canonical PG3 generic-map bytes for validated identity records."""
+    return encode(value, _generic=True)[4:]
+
+from .context import (GuestDescriptor, SessionContext, Complete, Unresolved, Refused, ServeTermination)
+from .transport import TransportConfig, TLSCredentials
+from .driver import serve

@@ -23,7 +23,7 @@ defmodule Snakepit.Worker.Instance do
 
     if Code.ensure_loaded?(adapter) and function_exported?(adapter, :start_link, 2),
       do: adapter.start_link(plan, opts),
-      else: Error.deferred("sub_owner")
+      else: {:error, Error.new(:invalid_custody)}
   end
 
   def endpoint_options(plan, opts) do

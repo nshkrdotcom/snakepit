@@ -3,6 +3,18 @@ defmodule Snakepit.Worker.OwnedTest do
   alias Snakepit.Core.{Error, Outcome}
   alias Snakepit.Worker.{Endpoint, Lifecycle, Owned}
 
+  defp fixture_policy do
+    fn request, authority, access ->
+      alias Snakepit.Core.{Admission, Principal}
+      approved = (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo)) or
+        (access.dispatch.namespace == "snakepit.resource" and access.dispatch.name in ~w(open_scope close_scope release_handles))
+      if access.principal == Principal.local() and approved do
+        {:ok, %Admission.Evidence{authority: authority, deployment_id: "approved-fixture", bindings: %{}, isolation: :external},
+          %Admission.Grant{authority: authority, deployment_id: "approved-fixture", request: request, access: access}}
+      else {:error, Snakepit.Core.Error.new(:admission_denied)} end
+    end
+  end
+
   defmodule Provider do
     import Kernel, except: [inspect: 2]
     @behaviour Snakepit.Worker.Lifecycle.Provider
@@ -105,6 +117,7 @@ defmodule Snakepit.Worker.OwnedTest do
          authority_id: "application",
          id: "owned-worker",
          admission_mode: :trusted_dynamic,
+         admission_policy: fixture_policy(),
          binding: Binding,
          binding_options: [store: store, test: self()]
        ]}
@@ -147,6 +160,7 @@ defmodule Snakepit.Worker.OwnedTest do
            authority_id: "application",
            id: "owned-worker",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: FailingBinding,
            binding_options: [test: self()]
          ]}
@@ -200,6 +214,7 @@ defmodule Snakepit.Worker.OwnedTest do
            authority_id: "application",
            id: "owned-worker",
            admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
            binding: Binding,
            binding_options: [store: store, test: self()]
          ]}

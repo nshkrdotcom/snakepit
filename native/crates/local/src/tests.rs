@@ -18,7 +18,7 @@ fn carrier_includes_the_inner_prefix() {
     let mut packet_bytes = (LIMIT as u32).to_be_bytes().to_vec();
     packet_bytes.extend(&frame);
     assert_eq!(packet(&mut Cursor::new(packet_bytes)).unwrap(), frame);
-    let too_large = ((LIMIT + 1) as u32).to_be_bytes();
+    let too_large = ((LIMIT + 9) as u32).to_be_bytes();
     assert!(packet(&mut Cursor::new(too_large)).is_err());
     assert!(physical(&frame[..frame.len() - 1]).is_err());
 }
@@ -36,7 +36,7 @@ fn peer_eof_interrupts_stalled_output() {
         let (tx, mut rx) = mpsc::channel(1);
         let output = OutputOwner { tx };
         let (mut peer, client) = tokio::io::duplex(64);
-        let write = output.peer(&mut peer, b"connected".to_vec());
+        let write = output.peer(&mut peer, b"connected".to_vec(),tokio::time::Instant::now()+PROGRESS);
         let close = async {
             let pending = rx.recv().await.unwrap();
             drop(client);
@@ -86,7 +86,7 @@ fn reject_wrong_proof_before_sending_credentials() {
         let (_tx, rx) = mpsc::channel(1);
         let (tx, _output) = mpsc::channel(1);
         client.write_all(&[1; 32]).await.unwrap();
-        let error = relay(&mut peer, &[2; 64], rx, &OutputOwner { tx })
+        let error = relay(&mut peer, &[2; 64], rx, &OutputOwner { tx },tokio::time::Instant::now()+PROGRESS)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);

@@ -2,20 +2,27 @@ defmodule Snakepit.CarrierTest do
   use ExUnit.Case, async: true
 
   alias Snakepit.Carrier
-  alias Snakepit.Carrier.{LocalPort, LocalSocket}
+  alias Snakepit.Carrier.{LocalPort, LocalSocket, TLS}
   alias Snakepit.Core.{Catalog, Definition, OperationRef}
 
   defmodule MockCarrier do
     @behaviour Snakepit.Carrier
 
     @impl true
-    def open(observer, pid) when is_pid(observer) and is_integer(pid) and pid > 0 do
+    def open(observer, context) when is_pid(observer) and is_map(context) do
       bootstrap = :crypto.strong_rand_bytes(80)
-      send(observer, {:mock_open, pid, bootstrap})
-      {:ok, %{observer: observer, closed: false}, bootstrap, pid}
+      send(observer, {:mock_open, context.deadline, bootstrap})
+      {:ok, %{observer: observer, closed: false, bound: false},
+        {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
     end
 
     def open(_, _), do: {:error, :bad_spec}
+
+    @impl true
+    def bind(%{bound: false} = state, %{os_pid: pid, custody_ref: reference})
+        when is_integer(pid) and pid > 0 and not is_nil(reference),
+      do: {:ok, %{state | bound: true}, %{os_pid: pid, custody_ref: reference}}
+    def bind(_, _), do: {:error, :invalid_acquired_peer}
 
     @impl true
     def send_frame(%{observer: observer} = state, frame) do
@@ -51,7 +58,7 @@ defmodule Snakepit.CarrierTest do
     release = String.duplicate("a", 64)
 
     definition = %Definition{
-      ref: OperationRef.new("op", "iface"),
+      ref: OperationRef.new("op", "299282db6414542452e768ab8c21d5bf6317fd023f94702c54a5b59b527fb3d5"),
       binding_id: "binding",
       adapter: __MODULE__,
       spec: %{},
@@ -69,7 +76,7 @@ defmodule Snakepit.CarrierTest do
       digest: String.duplicate("b", 64),
       release: release,
       channel: channel
-    }
+    } |> Snakepit.Test.GuestFixture.profile()
   end
 
   test "Carrier.resolve and Direct admission validate pluggable carriers and :local" do
@@ -121,21 +128,29 @@ defmodule Snakepit.CarrierTest do
     end
   end
 
+  test "TLS refuses application frames before its one acquired-peer bind" do
+    ref = make_ref()
+    state = %{owner: self(), ref: ref, bound: false,
+      gate: :atomics.new(1, signed: false), deadline: System.monotonic_time(:millisecond) + 1000}
+    frame = <<5::32, "PG3", 0, 0>>
+    assert {:lost, ^state} = TLS.send_frame(state, frame)
+    refute_received {:send, ^ref, _, _}
+    assert {:ok, bound, %{custody_ref: nil, route: :mutual_tls}} =
+      TLS.bind(state, %{custody_ref: nil, attached: true})
+    assert_receive {:bind, ^ref, %{custody_ref: nil, attached: true}}
+    assert bound.bound
+    assert {:error, :carrier_already_bound} = TLS.bind(bound, %{custody_ref: nil, attached: true})
+  end
+
   if :os.type() == {:unix, :linux} do
     test "LocalSocket authenticates via SO_PEERCRED + mutual 32-byte secrets and round-trips frames including 1 MiB" do
       assert LocalSocket.available?()
       os_pid = String.to_integer(System.pid())
-      {:ok, cstate, bootstrap, ^os_pid} = LocalSocket.open(:abstract, os_pid)
+      {cstate, bootstrap} = open_bound(os_pid)
 
       <<name_bytes::binary-size(16), client_secret::binary-size(32),
         server_secret::binary-size(32)>> =
         bootstrap
-
-      assert {:accepted, cstate} =
-               LocalSocket.send_frame(cstate, <<os_pid::32, bootstrap::binary>>)
-
-      assert_receive msg, 5_000
-      assert {:frame, "bound", cstate} = LocalSocket.handle_info(cstate, msg)
 
       addr = %{
         family: :local,
@@ -168,8 +183,8 @@ defmodule Snakepit.CarrierTest do
       assert_receive conn_msg, 5_000
       assert {:frame, "connected", cstate} = LocalSocket.handle_info(cstate, conn_msg)
 
-      # Small PG2-sized physical frame
-      small_body = "hello-pg2-frame"
+      # The carrier treats physical PG3 frame bytes as opaque.
+      small_body = "hello-pg3-frame"
       small_frame = <<byte_size(small_body)::32, small_body::binary>>
       assert {:accepted, cstate} = LocalSocket.send_frame(cstate, small_frame)
       assert_receive reply1_msg, 5_000
@@ -188,24 +203,20 @@ defmodule Snakepit.CarrierTest do
 
     test "setup cannot substitute a different process after open" do
       pid = String.to_integer(System.pid())
-      {:ok, state, bootstrap, ^pid} = LocalSocket.open(:abstract, pid)
-      {:accepted, _} = LocalSocket.send_frame(state, <<pid + 1::32, bootstrap::binary>>)
-      assert_receive message, 5_000
-      assert {:lost, _} = LocalSocket.handle_info(state, message)
+      {:ok, unbound, {:inherited_bootstrap, _}} = LocalSocket.open(:abstract, context())
+      on_exit(fn -> LocalSocket.close(unbound) end)
+      assert {:lost, ^unbound} = LocalSocket.send_frame(unbound, <<5::32, "PG3", 0, 0>>)
+      assert {:error, :invalid_acquired_peer} = LocalSocket.bind(unbound, %{os_pid: pid, custody_ref: nil})
+      assert {:ok, state, _} = LocalSocket.bind(unbound, peer(pid))
+      assert {:error, :invalid_acquired_peer} = LocalSocket.bind(state, peer(pid + 1))
     end
 
     test "LocalSocket rejects wrong SO_PEERCRED PID" do
       wrong_pid = String.to_integer(System.pid()) + 1
-      {:ok, cstate, bootstrap, ^wrong_pid} = LocalSocket.open(:abstract, wrong_pid)
+      {cstate, bootstrap} = open_bound(wrong_pid)
 
       <<name_bytes::binary-size(16), client_secret::binary-size(32), _::binary-size(32)>> =
         bootstrap
-
-      assert {:accepted, cstate} =
-               LocalSocket.send_frame(cstate, <<wrong_pid::32, bootstrap::binary>>)
-
-      assert_receive bound_msg, 5_000
-      assert {:frame, "bound", cstate} = LocalSocket.handle_info(cstate, bound_msg)
 
       addr = %{
         family: :local,
@@ -225,11 +236,8 @@ defmodule Snakepit.CarrierTest do
       os_pid = String.to_integer(System.pid())
 
       # 1. Wrong client secret
-      {:ok, cstate1, bootstrap1, ^os_pid} = LocalSocket.open(:abstract, os_pid)
+      {cstate1, bootstrap1} = open_bound(os_pid)
       <<name1::binary-size(16), _::binary-size(64)>> = bootstrap1
-      {:accepted, cstate1} = LocalSocket.send_frame(cstate1, <<os_pid::32, bootstrap1::binary>>)
-      assert_receive bound1, 5_000
-      {:frame, "bound", cstate1} = LocalSocket.handle_info(cstate1, bound1)
 
       {:ok, sock1} = :socket.open(:local, :stream, :default)
 
@@ -245,11 +253,8 @@ defmodule Snakepit.CarrierTest do
       :socket.close(sock1)
 
       # 2. Unsolicited byte while idle after handshake
-      {:ok, cstate2, bootstrap2, ^os_pid} = LocalSocket.open(:abstract, os_pid)
+      {cstate2, bootstrap2} = open_bound(os_pid)
       <<name2::binary-size(16), cs2::binary-size(32), ss2::binary-size(32)>> = bootstrap2
-      {:accepted, cstate2} = LocalSocket.send_frame(cstate2, <<os_pid::32, bootstrap2::binary>>)
-      assert_receive bound2, 5_000
-      {:frame, "bound", cstate2} = LocalSocket.handle_info(cstate2, bound2)
 
       {:ok, sock2} = :socket.open(:local, :stream, :default)
 
@@ -272,12 +277,21 @@ defmodule Snakepit.CarrierTest do
 
     test "LocalSocket translates carrier owner kill cleanly to {:lost, state}" do
       os_pid = String.to_integer(System.pid())
-      {:ok, cstate, _bootstrap, ^os_pid} = LocalSocket.open(:abstract, os_pid)
+      {cstate, _bootstrap} = open_bound(os_pid)
       owner = LocalSocket.handle(cstate)
       assert is_pid(owner)
       Process.exit(owner, :kill)
       assert_receive down_msg, 5_000
       assert {:lost, _} = LocalSocket.handle_info(cstate, down_msg)
+    end
+
+    defp context, do: %{deadline: System.monotonic_time(:millisecond) + 10_000}
+    defp peer(pid), do: %{os_pid: pid, custody_ref: %{"provider" => "fixture.owner", "identity_sha256" => String.duplicate("a", 64)}}
+    defp open_bound(pid) do
+      assert {:ok, reserved, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}} = LocalSocket.open(:abstract, context())
+      on_exit(fn -> LocalSocket.close(reserved) end)
+      assert {:ok, state, %{os_pid: ^pid, peer: :local_kernel}} = LocalSocket.bind(reserved, peer(pid))
+      {state, bootstrap}
     end
 
     defp recv_n(sock, n), do: recv_n(sock, n, [])

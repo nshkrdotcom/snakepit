@@ -79,7 +79,7 @@ defmodule Snakepit.Core.Outcome do
   defp valid_details?(details) do
     is_map(details) and not is_struct(details) and
       not Authority.contains_handle?(details) and
-      Value.validate(details) == :ok
+      Value.validate(details, max_depth: 8, max_items: 256, max_bytes: 16_384) == :ok
   end
 
   defp valid_assessment?(%{

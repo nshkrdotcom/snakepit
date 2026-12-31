@@ -98,6 +98,13 @@ defmodule Snakepit.Inbox do
     end
   end
 
+  def owns?({table, _}, slot, wake) do
+    case :ets.lookup_element(table, slot, 2, nil) do
+      {^wake, _} -> true
+      _ -> false
+    end
+  rescue ArgumentError -> false end
+
   def take({table, _}, i, wake) do
     with {^wake, owner} when is_pid(owner) <- :ets.lookup_element(table, i, 2, nil),
          [{^i, {^wake, caller}, message}] when is_pid(caller) <- :ets.take(table, i) do

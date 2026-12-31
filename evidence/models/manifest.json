@@ -1,0 +1,125 @@
+[
+  {
+    "original_path": "core/snakepit_core/lib/snakepit/core/session.ex",
+    "evidence_path": "evidence/models/core/snakepit_core/lib/snakepit/core/session.ex.txt",
+    "sha256": "d8755a9b3ec9c9e3346da3f9b997a2b3ac596aeca574d231b2c5866163cfb8f3",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "core/snakepit_core/lib/snakepit/core/protocol.ex",
+    "evidence_path": "evidence/models/core/snakepit_core/lib/snakepit/core/protocol.ex.txt",
+    "sha256": "636451a9932f3deb30804419e72b64f09ee93a00cf251711db36e460abd85893",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "core/snakepit_core/lib/snakepit/core/data_plane.ex",
+    "evidence_path": "evidence/models/core/snakepit_core/lib/snakepit/core/data_plane.ex.txt",
+    "sha256": "4fd91a576b71af3184943ddba796a8e7a642d24a9525a26e5c73ef72b05f4126",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "core/snakepit_core/lib/snakepit/core/execution_profile.ex",
+    "evidence_path": "evidence/models/core/snakepit_core/lib/snakepit/core/execution_profile.ex.txt",
+    "sha256": "5620ff8e9191c42a253815723e5f80f0dfe694b52da82ee1149f99c052c29669",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "python/src/snakepit_guest/session.py",
+    "evidence_path": "evidence/models/python/src/snakepit_guest/session.py.txt",
+    "sha256": "0d54723cfffd983d3d475a4f35f7a68aa8a63b19b734824c9a7348be5815e734",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "native/crates/wire/src/session.rs",
+    "evidence_path": "evidence/models/native/crates/wire/src/session.rs.txt",
+    "sha256": "f393f02445ad8a4a135075b8fe830d90725bf075b460b4733186b29145d0d45e",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "integration/contracts/test/session_test.exs",
+    "evidence_path": "evidence/models/integration/contracts/test/session_test.exs.txt",
+    "sha256": "5950f5159ce9d9748d59dc3144ee1c4a1e7a0389f9eac6c83f45e4c8839d37b5",
+    "status": "unselected_historical_model"
+  },
+  {
+    "original_path": "core/snakepit_core/lib/snakepit/core/lease.ex",
+    "evidence_path": "evidence/models/core/snakepit_core/lib/snakepit/core/lease.ex.txt",
+    "sha256": "ff8cb2d386362597e7c0aef4775272611a3283b531919286204486339caa5af8",
+    "status": "superseded_lease_model",
+    "active_witnesses": [
+      "python/tests/test_lease.py",
+      "native/crates/guest/src/tests.rs::grant_origin_duplicate_renewal_and_expiry_are_causal",
+      "python/tests/test_driver.py::Driver.test_delivery_duplicate_gap_and_stale_fence_do_not_invoke_twice"
+    ]
+  },
+  {
+    "original_path": "core/snakepit_core/test/lease_test.exs",
+    "evidence_path": "evidence/models/core/snakepit_core/test/lease_test.exs.txt",
+    "sha256": "b1f7062ab0725f8672ff0909e3db089fde5adadbdd595e558b89f35e80dac29e",
+    "status": "superseded_lease_model",
+    "active_witnesses": [
+      "python/tests/test_lease.py",
+      "native/crates/guest/src/tests.rs::grant_origin_duplicate_renewal_and_expiry_are_causal",
+      "python/tests/test_driver.py::Driver.test_delivery_duplicate_gap_and_stale_fence_do_not_invoke_twice"
+    ]
+  },
+  {
+    "original_path": "scripts/check_frames.exs",
+    "evidence_path": "evidence/models/scripts/check_frames.exs.txt",
+    "sha256": "04ce49dd302126d3207fad224c69b89c0bbb461c7d05b98773abc08f75f51331",
+    "status": "superseded_unbounded_probe_runner",
+    "active_witnesses": [
+      "integration/contracts/lib/snakepit/qualification/codecs.ex",
+      "integration/contracts/test/qualification_runner_test.exs"
+    ]
+  },
+  {
+    "original_path": "extensions/snakepit_grpc/test/codec_test.exs",
+    "evidence_path": "evidence/models/extensions/snakepit_grpc/test/codec_test.exs.txt",
+    "sha256": "dc0b81932817b309a482a708b99e8175a40d23fbabb72e89933aee47ed385a35",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "extensions/snakepit_grpc/test/config_test.exs",
+    "evidence_path": "evidence/models/extensions/snakepit_grpc/test/config_test.exs.txt",
+    "sha256": "84f97e9d3de127af9107f1533e0d373d05d387d9be0380326fed138064e0e948",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "extensions/snakepit_grpc/test/session_test.exs",
+    "evidence_path": "evidence/models/extensions/snakepit_grpc/test/session_test.exs.txt",
+    "sha256": "b09dad67d1ea1befc098ae68745f468a1ba5906249f43904a0c157ec07cac617",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "extensions/snakepit_jobs/test/jobs_test.exs",
+    "evidence_path": "evidence/models/extensions/snakepit_jobs/test/jobs_test.exs.txt",
+    "sha256": "f6e3e4379dcd3630fd61d1e995e1bf0d2dc4a858c4773004ebc140d87434a6a2",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "native/crates/guest/src/tests.rs",
+    "evidence_path": "evidence/models/native/crates/guest/src/tests.rs.txt",
+    "sha256": "58726be167e6f58efbbc533978bf4b9bc17cd25469f33eb730cf8ae910d73870",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "python/tests/test_driver.py",
+    "evidence_path": "evidence/models/python/tests/test_driver.py.txt",
+    "sha256": "d1981d9c11959da63d657e98ece3a66191b3592d32be39d7b28e2ecfbda3a596",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  },
+  {
+    "original_path": "python/tests/test_boundaries.py",
+    "evidence_path": "evidence/models/python/tests/test_boundaries.py.txt",
+    "sha256": "22fc6f66da9728169e2f543d42ba1b7e90fe5468f3b6111bd8a4d569e8e10c8f",
+    "status": "superseded_test_witness_original",
+    "assurance": "Non-executable historical witness; current semantic mapping is in living EVIDENCE/pro3/snakepit/test-preservation.json."
+  }
+]
