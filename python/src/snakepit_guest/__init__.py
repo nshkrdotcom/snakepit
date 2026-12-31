@@ -1,6 +1,7 @@
 """Strict serial guest frames with bounded metadata and contiguous raw slices."""
 
 import json
+from json.decoder import scanstring as _scanstring
 import math
 import re
 import struct
@@ -8,9 +9,14 @@ import struct
 FRAME = 8_388_608
 META = 1_048_576
 JSON_LIMIT = 7 * META
+MAX_JSON_NODES = 131_072
+MAX_JSON_TEXT_BYTES = 2 * META
+MAX_JSON_DEPTH = 112
 METHODS = frozenset(("hello", "invoke", "renew", "close", "cancel", "settlement"))
 _INTEGER = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
+_WS = re.compile(r"[ \t\n\r]*")
+_NUM = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _HANDLE_FIELDS = frozenset(("authority_id", "authority_epoch", "domain_id", "domain_epoch",
                             "scope_id", "scope_generation", "owner_id", "id", "kind"))
 
@@ -50,6 +56,124 @@ def _float(raw):
     value = float(raw)
     require(math.isfinite(value))
     return value
+
+
+def _parse_bounded_json(raw_str):
+    """Streaming RFC-8259 JSON parser charging depth, nodes, UTF-8 text bytes,
+    and duplicate keys BEFORE materializing collections."""
+    n = len(raw_str)
+    ws_match = _WS.match
+    num_match = _NUM.match
+    nodes = 0
+    text_bytes = 0
+
+    def charge_node():
+        nonlocal nodes
+        nodes += 1
+        if nodes > MAX_JSON_NODES:
+            raise ValueError("json node budget")
+
+    def read_str(idx):
+        nonlocal text_bytes
+        charge_node()
+        try:
+            s, nxt = _scanstring(raw_str, idx + 1, True)
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid json string") from exc
+        # Reject lone surrogates and enforce per-string + cumulative UTF-8 byte caps.
+        try:
+            blen = len(s.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise ValueError("invalid utf-8 string") from exc
+        if blen > META:
+            raise ValueError("string too large")
+        text_bytes += blen
+        if text_bytes > MAX_JSON_TEXT_BYTES:
+            raise ValueError("json text budget")
+        return s, nxt
+
+    def parse_value(idx, depth):
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("json depth")
+        idx = ws_match(raw_str, idx).end()
+        if idx >= n:
+            raise ValueError("unexpected end of json")
+        ch = raw_str[idx]
+        if ch == '"':
+            return read_str(idx)
+        if ch == "{":
+            charge_node()
+            if depth + 1 > MAX_JSON_DEPTH + 1:
+                raise ValueError("json depth")
+            obj = {}
+            idx = ws_match(raw_str, idx + 1).end()
+            if idx < n and raw_str[idx] == "}":
+                return obj, idx + 1
+            while True:
+                if idx >= n or raw_str[idx] != '"':
+                    raise ValueError("expected object key")
+                key, idx = read_str(idx)
+                if key in obj:
+                    raise ValueError("duplicate key")
+                idx = ws_match(raw_str, idx).end()
+                if idx >= n or raw_str[idx] != ":":
+                    raise ValueError("expected colon")
+                val, idx = parse_value(idx + 1, depth + 1)
+                obj[key] = val
+                idx = ws_match(raw_str, idx).end()
+                if idx >= n:
+                    raise ValueError("unterminated object")
+                sep = raw_str[idx]
+                if sep == "}":
+                    return obj, idx + 1
+                if sep != ",":
+                    raise ValueError("expected comma or }")
+                idx = ws_match(raw_str, idx + 1).end()
+        if ch == "[":
+            charge_node()
+            if depth + 1 > MAX_JSON_DEPTH + 1:
+                raise ValueError("json depth")
+            arr = []
+            idx = ws_match(raw_str, idx + 1).end()
+            if idx < n and raw_str[idx] == "]":
+                return arr, idx + 1
+            while True:
+                val, idx = parse_value(idx, depth + 1)
+                arr.append(val)
+                idx = ws_match(raw_str, idx).end()
+                if idx >= n:
+                    raise ValueError("unterminated array")
+                sep = raw_str[idx]
+                if sep == "]":
+                    return arr, idx + 1
+                if sep != ",":
+                    raise ValueError("expected comma or ]")
+                idx += 1
+        if ch == "t" and raw_str.startswith("true", idx):
+            charge_node()
+            return True, idx + 4
+        if ch == "f" and raw_str.startswith("false", idx):
+            charge_node()
+            return False, idx + 5
+        if ch == "n" and raw_str.startswith("null", idx):
+            charge_node()
+            return None, idx + 4
+        if ch == "-" or ("0" <= ch <= "9"):
+            m = num_match(raw_str, idx)
+            if m is None:
+                raise ValueError("invalid number")
+            charge_node()
+            tok = m.group(0)
+            if "." in tok or "e" in tok or "E" in tok:
+                return _float(tok), m.end()
+            return _integer(tok), m.end()
+        raise ValueError("unexpected json token")
+
+    val, end = parse_value(0, 0)
+    end = ws_match(raw_str, end).end()
+    if end != n:
+        raise ValueError("trailing json data")
+    return val
 
 
 def walk(value, convert, depth=0, budget=None):
@@ -286,9 +410,7 @@ def decode(frame, *, linked=False, request=None):
         return frame[start:pos]
 
     try:
-        meta = json.loads(frame[8:pos].decode("utf-8"), object_pairs_hook=unique,
-                          parse_int=_integer, parse_float=_float,
-                          parse_constant=lambda _: require(False))
+        meta = _parse_bounded_json(frame[8:pos].decode("utf-8"))
         message = walk(meta, unpack)
     except (UnicodeError, RecursionError) as exc:
         raise ValueError("invalid guest frame") from exc

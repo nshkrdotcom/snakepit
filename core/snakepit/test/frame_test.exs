@@ -112,4 +112,29 @@ defmodule Snakepit.Core.FrameTest do
     frame = <<byte_size(json) + 4::32, byte_size(json)::32, json::binary>>
     assert :error = Frame.decode(frame)
   end
+
+  test "adversarial 7 MiB JSON inputs abort before materialization" do
+    framed = fn json -> <<byte_size(json) + 4::32, byte_size(json)::32, json::binary>> end
+
+    # 1. Dense 7 MiB array (~3.5M integer elements)
+    dense_arr = "[" <> String.duplicate("0,", 3_500_000) <> "0]"
+    assert byte_size(dense_arr) <= 7 * 1_048_576
+    assert :error = Frame.decode(framed.(dense_arr))
+
+    # 2. Excessive nesting beyond 112
+    deep = String.duplicate("[", 200) <> "0" <> String.duplicate("]", 200)
+    assert :error = Frame.decode(framed.(deep))
+
+    # 3. Duplicate key rejected before insertion
+    dup = ~s({"type":"null","type":"null"})
+    assert :error = Frame.decode(framed.(dup))
+
+    # 4. Giant 2.5 MiB string rejected during decode
+    giant = ~s({"type":"string","value":"#{String.duplicate("a", 2_500_000)}"})
+    assert :error = Frame.decode(framed.(giant))
+
+    # 5. Late invalid trailing byte inside oversized array still rejected cleanly
+    late_bad = "[" <> String.duplicate("0,", 200_000) <> "bad]"
+    assert :error = Frame.decode(framed.(late_bad))
+  end
 end

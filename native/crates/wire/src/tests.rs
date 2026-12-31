@@ -97,6 +97,38 @@ fn semantic_use_is_stricter_than_neutral_framing() {
 }
 
 #[test]
+fn adversarial_7mib_json_aborts_before_materialization() {
+    fn framed(metadata: &[u8]) -> Vec<u8> {
+        let mut result = Vec::with_capacity(metadata.len() + 8);
+        result.extend(((metadata.len() + 4) as u32).to_be_bytes());
+        result.extend((metadata.len() as u32).to_be_bytes());
+        result.extend(metadata);
+        result
+    }
+
+    // 1. Dense ~7 MiB array (~3.5M elements) must abort at MAX_JSON_NODES
+    let mut dense = String::with_capacity(7_000_004);
+    dense.push('[');
+    for _ in 0..3_500_000 {
+        dense.push_str("0,");
+    }
+    dense.push_str("0]");
+    assert!(dense.len() <= 7 * META);
+    assert!(decode(&framed(dense.as_bytes()), true, None).is_err());
+
+    // 2. Deep nesting > 112
+    let deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
+    assert!(decode(&framed(deep.as_bytes()), true, None).is_err());
+
+    // 3. Duplicate key
+    assert!(decode(&framed(br#"{"type":"null","type":"null"}"#), true, None).is_err());
+
+    // 4. Giant 2.5 MiB string
+    let giant = format!(r#"{{"type":"string","value":"{}"}}"#, "a".repeat(2_500_000));
+    assert!(decode(&framed(giant.as_bytes()), true, None).is_err());
+}
+
+#[test]
 fn lexical_integer_negative_zero_keeps_integer_semantics() {
     fn framed(metadata: &[u8]) -> Vec<u8> {
         let mut result = Vec::new();

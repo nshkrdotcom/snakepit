@@ -4,6 +4,8 @@ defmodule Snakepit.Core.Frame do
   @meta 1_048_576
   @json_limit 7 * @meta
   @walk_limit 2 * @meta
+  @max_json_nodes 131_072
+  @max_json_depth 112
   @methods ~w(hello invoke renew close cancel settlement)
   @handle ~w(authority_id authority_epoch domain_id domain_epoch scope_id scope_generation owner_id id kind)
 
@@ -82,17 +84,7 @@ defmodule Snakepit.Core.Frame do
     <<size::32, n::32, json::binary-size(n), tail::binary>> = data
     true = size == byte_size(data) - 4 and size in 5..@cap and n in 1..@json_limit
 
-    {%{} = value, _, ""} =
-      :json.decode(json, nil, %{
-        null: nil,
-        integer: &metadata_integer/1,
-        object_start: fn _ -> %{} end,
-        object_push: fn key, item, map ->
-          false = Map.has_key?(map, key)
-          Map.put(map, key, item)
-        end,
-        object_finish: fn map, acc -> {map, acc} end
-      })
+    {%{} = value, _, ""} = decode_bounded_json(json)
 
     {result, {{_, ""}, _}} = walk(value, {{0, tail}, @walk_limit}, &unpack/2, 0)
     true = root?(result)
@@ -100,6 +92,72 @@ defmodule Snakepit.Core.Frame do
     {:ok, result}
   rescue
     _ -> :error
+  catch
+    :throw, :json_budget -> :error
+  end
+
+  # Enforce depth, cumulative node count, UTF-8 text byte budget, and duplicate
+  # keys during streaming JSON parsing before materializing an untrusted tree.
+  defp decode_bounded_json(json) do
+    # 1 = current container depth, 2 = cumulative JSON nodes, 3 = cumulative UTF-8 text bytes
+    ctr = :atomics.new(3, signed: true)
+    :atomics.put(ctr, 1, 0)
+    :atomics.put(ctr, 2, 0)
+    :atomics.put(ctr, 3, 0)
+
+    charge_node = fn ->
+      if :atomics.add_get(ctr, 2, 1) > @max_json_nodes, do: throw(:json_budget)
+    end
+
+    charge_text = fn raw ->
+      len = byte_size(raw)
+
+      if len > @meta or :atomics.add_get(ctr, 3, len) > @walk_limit,
+        do: throw(:json_budget)
+
+      raw
+    end
+
+    :json.decode(json, nil, %{
+      null: nil,
+      integer: fn raw ->
+        charge_node.()
+        metadata_integer(raw)
+      end,
+      string: fn raw ->
+        charge_node.()
+        charge_text.(raw)
+      end,
+      array_start: fn _acc ->
+        charge_node.()
+        if :atomics.add_get(ctr, 1, 1) > @max_json_depth + 1, do: throw(:json_budget)
+        []
+      end,
+      array_push: fn elem, list ->
+        if is_boolean(elem) or is_nil(elem) or is_float(elem), do: charge_node.()
+        if is_float(elem) and not finite?(elem), do: throw(:json_budget)
+        [elem | list]
+      end,
+      array_finish: fn list, acc ->
+        :atomics.sub(ctr, 1, 1)
+        {:lists.reverse(list), acc}
+      end,
+      object_start: fn _acc ->
+        charge_node.()
+        if :atomics.add_get(ctr, 1, 1) > @max_json_depth + 1, do: throw(:json_budget)
+        %{}
+      end,
+      object_push: fn key, item, map ->
+        if Map.has_key?(map, key), do: throw(:json_budget)
+        if is_boolean(item) or is_nil(item) or is_float(item), do: charge_node.()
+        if is_float(item) and not finite?(item), do: throw(:json_budget)
+        Map.put(map, key, item)
+      end,
+      object_finish: fn map, acc ->
+        :atomics.sub(ctr, 1, 1)
+        {map, acc}
+      end
+    })
   end
 
   defp metadata_integer(raw) when byte_size(raw) <= 20 do

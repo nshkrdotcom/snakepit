@@ -44,6 +44,40 @@ class FrameLimits(unittest.TestCase):
         failure["error"]["message"] = "é" * 2048
         self.assertEqual(decode(encode(failure)), failure)
 
+    def test_adversarial_7mib_json_aborts_before_materialization(self):
+        import tracemalloc
+
+        def framed(raw_bytes):
+            return struct.pack(">II", len(raw_bytes) + 4, len(raw_bytes)) + raw_bytes
+
+        # 1. Dense 7 MiB array (~3.5M integer elements) must reject with bounded peak RAM
+        dense = (b"[" + b"0," * 3_500_000 + b"0]")
+        self.assertLessEqual(len(dense), 7 * META)
+        frame = framed(dense)
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ValueError):
+                decode(frame)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        # 7 MiB decoded UTF-8 str + bounded 131K int list stays well under 24 MiB (vs ~107 MiB pre-Slice-3)
+        self.assertLess(peak, 24 * 1024 * 1024, f"peak={peak}")
+
+        # 2. Deep nesting > 112
+        deep = b"[" * 200 + b"0" + b"]" * 200
+        with self.assertRaises(ValueError):
+            decode(framed(deep))
+
+        # 3. Duplicate key
+        with self.assertRaises(ValueError):
+            decode(framed(b'{"type":"null","type":"null"}'))
+
+        # 4. Giant 2.5 MiB string
+        giant = b'{"type":"string","value":"' + b"a" * 2_500_000 + b'"}'
+        with self.assertRaises(ValueError):
+            decode(framed(giant))
+
 
 if __name__ == "__main__":
     unittest.main()

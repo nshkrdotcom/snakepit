@@ -1,58 +1,170 @@
 #![forbid(unsafe_code)]
 pub mod session;
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
 pub const CAP: usize = 8388608;
 pub const META: usize = 1048576;
 const JSON_LIMIT: usize = 7 * META;
+const MAX_JSON_NODES: usize = 131_072;
+const MAX_JSON_TEXT_BYTES: usize = 2 * META;
+const MAX_JSON_DEPTH: usize = 112;
 pub type Result<T> = std::result::Result<T, &'static str>;
-struct Unique(Value);
-struct Strict;
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        d.deserialize_any(Strict)
+
+struct DecodeBudget {
+    nodes: usize,
+    text_bytes: usize,
+}
+
+impl DecodeBudget {
+    fn new() -> Self {
+        Self {
+            nodes: 0,
+            text_bytes: 0,
+        }
+    }
+
+    fn charge_node<E: Error>(&mut self) -> std::result::Result<(), E> {
+        self.nodes += 1;
+        if self.nodes > MAX_JSON_NODES {
+            return Err(E::custom("node budget"));
+        }
+        Ok(())
+    }
+
+    fn charge_text<E: Error>(&mut self, len: usize) -> std::result::Result<(), E> {
+        if len > META {
+            return Err(E::custom("string length"));
+        }
+        self.text_bytes = self
+            .text_bytes
+            .checked_add(len)
+            .ok_or_else(|| E::custom("text budget"))?;
+        if self.text_bytes > MAX_JSON_TEXT_BYTES {
+            return Err(E::custom("text budget"));
+        }
+        Ok(())
     }
 }
-impl<'de> Visitor<'de> for Strict {
-    type Value = Unique;
+
+struct BoundedKeySeed<'a>(&'a mut DecodeBudget);
+
+impl<'de> DeserializeSeed<'de> for BoundedKeySeed<'_> {
+    type Value = String;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for BoundedKeySeed<'_> {
+    type Value = String;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("object key")
+    }
+    fn visit_str<E: Error>(self, x: &str) -> std::result::Result<String, E> {
+        self.0.charge_node()?;
+        self.0.charge_text(x.len())?;
+        Ok(x.to_owned())
+    }
+    fn visit_string<E: Error>(self, x: String) -> std::result::Result<String, E> {
+        self.0.charge_node()?;
+        self.0.charge_text(x.len())?;
+        Ok(x)
+    }
+}
+
+struct BoundedSeed<'a> {
+    depth: usize,
+    budget: &'a mut DecodeBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for BoundedSeed<'_> {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<Value, D::Error> {
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(D::Error::custom("depth"));
+        }
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for BoundedSeed<'_> {
+    type Value = Value;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("guest frame metadata")
     }
-    fn visit_unit<E: Error>(self) -> std::result::Result<Unique, E> {
-        Ok(Unique(Value::Null))
+    fn visit_unit<E: Error>(self) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        Ok(Value::Null)
     }
-    fn visit_bool<E: Error>(self, x: bool) -> std::result::Result<Unique, E> {
-        Ok(Unique(x.into()))
+    fn visit_bool<E: Error>(self, x: bool) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        Ok(x.into())
     }
-    fn visit_i64<E: Error>(self, x: i64) -> std::result::Result<Unique, E> {
-        Ok(Unique(x.into()))
+    fn visit_i64<E: Error>(self, x: i64) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        Ok(x.into())
     }
-    fn visit_u64<E: Error>(self, x: u64) -> std::result::Result<Unique, E> {
-        Ok(Unique(x.into()))
+    fn visit_u64<E: Error>(self, x: u64) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        Ok(x.into())
     }
-    fn visit_f64<E: Error>(self, x: f64) -> std::result::Result<Unique, E> {
-        Ok(Unique(x.into()))
-    }
-    fn visit_str<E: Error>(self, x: &str) -> std::result::Result<Unique, E> {
-        Ok(Unique(x.into()))
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Unique, A::Error> {
-        let mut v = vec![];
-        while let Some(Unique(x)) = a.next_element()? {
-            v.push(x)
+    fn visit_f64<E: Error>(self, x: f64) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        if !x.is_finite() {
+            return Err(E::custom("non-finite float"));
         }
-        Ok(Unique(Value::Array(v)))
+        Ok(x.into())
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> std::result::Result<Unique, A::Error> {
+    fn visit_str<E: Error>(self, x: &str) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        self.budget.charge_text(x.len())?;
+        Ok(x.into())
+    }
+    fn visit_string<E: Error>(self, x: String) -> std::result::Result<Value, E> {
+        self.budget.charge_node()?;
+        self.budget.charge_text(x.len())?;
+        Ok(x.into())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Value, A::Error> {
+        self.budget.charge_node()?;
+        let mut v = Vec::new();
+        while let Some(x) = a.next_element_seed(BoundedSeed {
+            depth: self.depth + 1,
+            budget: self.budget,
+        })? {
+            v.push(x);
+        }
+        Ok(Value::Array(v))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> std::result::Result<Value, A::Error> {
+        self.budget.charge_node()?;
         let mut v = Map::new();
-        while let Some((k, Unique(x))) = a.next_entry()? {
-            if v.insert(k, x).is_some() {
+        while let Some(k) = a.next_key_seed(BoundedKeySeed(self.budget))? {
+            if v.contains_key(&k) {
                 return Err(A::Error::custom("duplicate"));
             }
+            let x = a.next_value_seed(BoundedSeed {
+                depth: self.depth + 1,
+                budget: self.budget,
+            })?;
+            v.insert(k, x);
         }
-        Ok(Unique(Value::Object(v)))
+        Ok(Value::Object(v))
     }
+}
+
+fn decode_bounded_json(bytes: &[u8]) -> Result<Value> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let mut budget = DecodeBudget::new();
+    let v = BoundedSeed {
+        depth: 0,
+        budget: &mut budget,
+    }
+    .deserialize(&mut de)
+    .map_err(|_| "metadata")?;
+    de.end().map_err(|_| "metadata")?;
+    Ok(v)
 }
 fn fields(v: &Value, names: &[&str]) -> bool {
     v.as_object()
@@ -535,7 +647,7 @@ pub fn decode<'a>(b: &'a [u8], linked: bool, request: Option<&Value>) -> Result<
         return Err("length");
     }
     let metadata = numbers(&b[8..8 + n])?;
-    let Unique(v) = serde_json::from_slice(metadata.as_ref()).map_err(|_| "metadata")?;
+    let v = decode_bounded_json(metadata.as_ref())?;
     let raw = &b[n + 8..];
     slices(&v, raw)?;
     root(&v)?;
