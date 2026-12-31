@@ -131,6 +131,13 @@ No `--no-verify` result is a consumer pass. The actual generated workspace lock
 and projection record accompany the artifacts. Normalized extracted SDK
 manifests retain registry versions without qualification patches.
 
+Every Cargo invocation, including version, lock, package, build and test commands,
+retains separate bounded stdout and stderr channels. Detached export, verification
+and later FFI consumption revalidate the exact package, graph, witness and source
+exclusion inventories against this coordinator's fixed declarations. A graph name
+cannot hide a removed dependency or a substituted witness. Hex metadata must match
+the complete declared dependency set, including external dependencies.
+
 For Hex, every actual tarball is read through the pinned reader. Dependencies,
 optional flags, module ownership, source bytes and archive executable intent
 are checked independently of fixture-root overrides. The fixed native bundle
@@ -177,6 +184,33 @@ requires only the Mix tool observation. `--graph all` requires all nine Hex
 graphs plus Cargo local-only/TLS and Python wheel/sdist consumers, thirteen
 results total. It does not average partial successes. Full target coverage
 requires native runs for each required target and variant/mode witness.
+
+### Collect a completed worker result
+
+After the isolated worker completes all thirteen graphs, return its unchanged
+capsule and result report. From the source contracts project, bind that prior
+execution to the current complete source with:
+
+```sh
+mix snakepit.packages collect --repositories "$REPOSITORIES" --artifacts "$CAPSULE/artifacts.json" --results "$RESULTS/results.json"
+```
+
+Collection checks the exact artifact/result/native identities, all thirteen
+successful graph records, packaged bytes/extractions and current source inventories.
+It reports `record_verified`; it executes no consumer and cannot turn preparation
+or an incomplete worker report into qualification. Actual `verify` and later FFI
+artifact consumers still require inaccessible original and staging source roots.
+
+Sub's full source gate consumes that prior worker evidence through the same owner:
+
+```sh
+mix qualify --package-artifacts "$CAPSULE/artifacts.json" --package-results "$RESULTS/results.json"
+```
+
+`mix qualify --routine` needs no package result. The full gate refuses missing,
+stale or incomplete package evidence before starting its native/source suites.
+It never prepares packages and then runs their detached verification on the same
+source-accessible worker.
 
 ## Corrections and evidence
 

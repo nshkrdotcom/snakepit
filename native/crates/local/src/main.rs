@@ -278,6 +278,7 @@ fn main() -> io::Result<()> {
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         while let Ok(data) = packet(&mut input) {
+            if data == b"STOP" { break; }
             // A serial controller cannot have more than one queued packet.
             // Refuse excess traffic instead of blocking EOF observation on a
             // channel send while an output owner is stalled.

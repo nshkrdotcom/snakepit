@@ -24,7 +24,7 @@ pub(crate) fn listener_bound(port:u16,end:Instant)->io::Result<()> {
         unsafe {File::from_raw_handle(number as _)}
     };
     let reader=File::open(if cfg!(windows){"NUL"}else{"/dev/null"})?;
-    let mut pipe=Pipe::new(reader,Some(writer))?;
+    let mut pipe=Pipe::new(reader,Some(writer),end)?;
     let bytes=[b'P',b'R',b'D',b'Y',(port>>8)as u8,port as u8];
     let observed=write_all(&mut pipe,&bytes,end);
     // A blocked synchronous Windows observation retains its exact worker/files

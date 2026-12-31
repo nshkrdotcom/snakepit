@@ -210,7 +210,9 @@ class PosixIO:
 
 class _PipeWorker:
     """One fixed synchronous Windows I/O owner; never replaced after timeout."""
-    def __init__(self):
+    def __init__(self, end):
+        # Startup belongs to the original readiness budget, before bootstrap.
+        remaining(end)
         import ctypes
         from ctypes import wintypes
         self.ctypes, self.wintypes = ctypes, wintypes
@@ -229,14 +231,28 @@ class _PipeWorker:
         self.lock = threading.Condition()
         self.ready, self.completed = threading.Event(), threading.Event()
         self.entered, self.cancel_requested, self.joined = threading.Event(), threading.Event(), threading.Event()
+        self.startup_expired = threading.Event()
+        self.thread_handle = None
         self.command = self.result = None
         self.generation = 0
         self.retired = False
         self.stopping = False
         self.owned = set()
+        remaining(end)
         self.thread = threading.Thread(target=self._run, name="snakepit-pipe-io", daemon=False)
         self.thread.start()
-        self.ready.wait()
+        started = self.ready.wait(max(0, end - monotonic()))
+        if not started or monotonic() >= end:
+            with self.lock:
+                self.retired = True
+                self.stopping = True
+                self.lock.notify()
+            self.startup_expired.set()
+            # Keep this constructor, exact thread and eventual thread handle
+            # owned through actual join. Startup timeout cannot return a fresh
+            # serving permission or leave an untracked replacement worker.
+            self.close()
+            raise DeadlineExpired("pipe startup deadline; original worker retired")
         if self.thread_handle is None:
             self.close()
             raise OSError("cannot own synchronous I/O thread")
@@ -520,7 +536,8 @@ def _decode_bootstrap(blob):
 def open_transport(config, end):
     """Return concrete I/O, owning listener if any, and private launch binding."""
     require(type(config) is TransportConfig)
-    worker = _PipeWorker() if os.name == "nt" and (config.kind != "tls" or config.bootstrap) else None
+    remaining(end)
+    worker = _PipeWorker(end) if os.name == "nt" and (config.kind != "tls" or config.bootstrap) else None
     owned = None
     loose_fds = []
     try:

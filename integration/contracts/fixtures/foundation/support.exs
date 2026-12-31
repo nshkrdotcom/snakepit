@@ -37,6 +37,7 @@ defmodule Foundation.Support do
       Keyword.merge([id: worker, authority_id: "fixture-host", binding: Foundation.Peer,
         binding_options: binding_options, admission_mode: :trusted_dynamic,
         admission_policy: policy(worker)], options)}, id: make_ref())
+    :ok = Snakepit.Worker.Endpoint.await_ready(pid)
     {pid, book}
   end
   def history(book), do: Agent.get(book, &Enum.reverse/1)

@@ -6,24 +6,49 @@ defmodule Snakepit.Carrier.LocalPort do
   @impl true
   def open(path, context) when is_binary(path) and is_map(context) do
     bootstrap = :crypto.strong_rand_bytes(80)
-    port = Port.open({:spawn_executable, String.to_charlist(path)}, [
+    case acquire_port(path) do
+      {:ok, port} -> prepare(port, bootstrap, context)
+      {:error, _} = error -> error
+    end
+  end
+  def open(_, _), do: {:error, :local_channel_unavailable}
+
+  defp acquire_port(path) do
+    {:ok, Port.open({:spawn_executable, String.to_charlist(path)}, [
       :binary, :exit_status, :use_stdio, {:packet, 4},
       {:busy_limits_port, {@maximum + 8, @maximum + 9}},
-      {:busy_limits_msgq, {@maximum + 8, @maximum + 9}}])
-    remaining = max(0, context.deadline - now())
-    if remaining > 0 and Port.command(port, <<"PREP", remaining::32, bootstrap::binary>>, [:nosuspend]) do
-      receive do
-        {^port, {:data, "bound"}} ->
-          {:ok, %{port: port, bootstrap: bootstrap, bound: false, pending: false, deadline: context.deadline},
-           {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
-        {^port, {:exit_status, _}} -> {:error, :local_reservation_failed}
-      after remaining -> Port.close(port); {:error, :local_reservation_expired} end
-    else
-      Port.close(port)
-      {:error, :local_reservation_failed}
-    end
+      {:busy_limits_msgq, {@maximum + 8, @maximum + 9}}])}
   rescue _ in [ArgumentError, ErlangError] -> {:error, :local_channel_unavailable} end
-  def open(_, _), do: {:error, :local_channel_unavailable}
+
+  defp prepare(port, bootstrap, context) do
+    # Acquisition has already happened. Every error from this point keeps the
+    # original helper owned until its actual exit-status event is consumed.
+    result = try do
+      remaining = max(0, context.deadline - now())
+      if remaining > 0 and Port.command(port, <<"PREP", remaining::32, bootstrap::binary>>, [:nosuspend]) do
+        receive do
+          {^port, {:data, "bound"}} -> :prepared
+          {^port, {:exit_status, _}} -> :retired
+        after remaining -> :expired end
+      else
+        :failed
+      end
+    rescue _ -> :failed
+    catch _, _ -> :failed end
+
+    case result do
+      :prepared ->
+        {:ok, %{port: port, bootstrap: bootstrap, bound: false, pending: false,
+          native_exit: nil, deadline: context.deadline},
+         {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+      :retired ->
+        # The original terminal event was already consumed; never wait twice.
+        {:error, :local_reservation_failed}
+      failure ->
+        close(%{port: port})
+        {:error, if(failure == :expired, do: :local_reservation_expired, else: :local_reservation_failed)}
+    end
+  end
   @impl true
   def bind(%{bound: false, port: port} = state, %{os_pid: pid, custody_ref: ref})
       when is_integer(pid) and pid in 1..2_147_483_647 and not is_nil(ref) do
@@ -47,13 +72,20 @@ defmodule Snakepit.Carrier.LocalPort do
   @impl true
   def handle_info(%{port: port} = state, {port, {:data, bytes}}) when is_binary(bytes),
     do: {:frame, bytes, %{state | pending: false}}
-  def handle_info(%{port: port} = state, {port, {:exit_status, _}}), do: {:lost, state}
+  def handle_info(%{port: port} = state, {port, {:exit_status, status}}), do: {:lost, %{state | native_exit: status}}
   def handle_info(_, _), do: :unmatched
   @impl true
+  def close(%{native_exit: status}) when is_integer(status), do: :ok
   def close(%{port: port}) do
-    Port.close(port)
-    :ok
-  rescue _ in [ArgumentError, ErlangError] -> :ok end
+    # STOP is consumed by the helper's independent controller reader. The
+    # helper process actually exits before this owner releases its charge.
+    # A busy write or unavailable OS completion leaves this same owner live.
+    try do Port.command(port, "STOP", [:nosuspend])
+    rescue _ in [ArgumentError, ErlangError] -> :unresolved end
+    receive do
+      {^port, {:exit_status, _}} -> :ok
+    end
+  end
   @impl true
   def handle(state), do: state.port
   def valid_spec?(path) when is_binary(path), do: Path.type(path) == :absolute and File.regular?(path)

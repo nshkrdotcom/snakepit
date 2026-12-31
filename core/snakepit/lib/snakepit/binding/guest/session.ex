@@ -22,12 +22,11 @@ defmodule Snakepit.Binding.Guest.Session do
   catch :exit, _ -> {:error, Error.new(:cleanup_unconfirmed)} end
 
   @impl true
-  def init({options, owner}) do
+  def init({options, owner, end_at}) do
     profile = Map.merge(options.profile, %{ttl: nil, channel: options.channel})
     authority = Map.fetch!(options, :authority_id)
     epoch = Map.fetch!(options, :authority_epoch)
     hello = GuestSession.hello(profile, authority, id(), epoch)
-    end_at = now() + 10_000
     context = %{owner: make_ref(), deadline: end_at, limits: hello["limits"],
       client_id: hello["client_id"], launch_secret: nil, transport_config: options.transport_config}
     with {:ok, module, carrier, _} <- Carrier.open(options.channel, context),

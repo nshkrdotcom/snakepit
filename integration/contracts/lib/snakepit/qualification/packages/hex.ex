@@ -69,6 +69,8 @@ defmodule Snakepit.Qualification.Packages.Hex do
       do: Files.fail("Hex name/app/version/license mismatch")
     required = package["requirements"]
     actual = meta["requirements"] || %{}
+    unless Enum.sort(Map.keys(actual)) == Enum.sort(Map.keys(required)),
+      do: Files.fail("Hex dependency inventory differs from the declared package")
     Enum.each(required, fn {name, expected} ->
       r = Map.get(actual, name) || Files.fail("Hex omitted declared dependency: #{name}")
       unless r["requirement"] == expected["requirement"] and r["optional"] == expected["optional"] and

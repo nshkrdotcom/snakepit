@@ -90,7 +90,7 @@ fn bootstrap(pipe:&mut Pipe,end:Instant)->io::Result<(String,[u8;32],Option<[u8;
 
 pub(crate) struct Opened { pub io:Box<dyn DeadlineIo>,pub client:Option<String>,pub secret:Option<[u8;32]> }
 pub(crate) fn open(config:&TransportConfig,end:Instant)->io::Result<Opened> {
-    let mut initial=if config.bootstrap {Some(Pipe::new(inherited()?,None)?)}else{None};
+    let mut initial=if config.bootstrap {Some(Pipe::new(inherited()?,None,end)?)}else{None};
     let mut carrier=None;
     let(mut client,mut secret,mut local)=(config.expected_client_id.clone(),config.launch_secret,config.local_bootstrap);
     if let Some(pipe)=initial.as_mut(){let(c,s,l,route)=bootstrap(pipe,end)?;client=Some(c);secret=Some(s);local=l;carrier=route;}
@@ -98,13 +98,13 @@ pub(crate) fn open(config:&TransportConfig,end:Instant)->io::Result<Opened> {
         Route::Managed=>{
             if carrier.is_some(){return Err(invalid());}
             let(r,w)=isolate()?;
-            if let Some(mut p)=initial.take(){p.replace(r,Some(w),end)?;Box::new(p)}else{Box::new(Pipe::new(r,Some(w))?)}
+            if let Some(mut p)=initial.take(){p.replace(r,Some(w),end)?;Box::new(p)}else{Box::new(Pipe::new(r,Some(w),end)?)}
         },
         Route::Local=>{
             if carrier.is_some(){return Err(invalid());}
             let bytes=local.ok_or_else(invalid)?;
             let peer=local_connect(&bytes,end)?;let writer=peer.try_clone()?;
-            let mut pipe=if let Some(mut p)=initial.take(){p.replace(peer,Some(writer),end)?;p}else{Pipe::new(peer,Some(writer))?};
+            let mut pipe=if let Some(mut p)=initial.take(){p.replace(peer,Some(writer),end)?;p}else{Pipe::new(peer,Some(writer),end)?};
             write_all(&mut pipe,&bytes[16..48],end)?;
             let mut proof=[0;32];read_exact(&mut pipe,&mut proof,end)?;
             use hmac::{Hmac,Mac};use sha2::Sha256;

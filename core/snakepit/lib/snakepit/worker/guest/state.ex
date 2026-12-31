@@ -58,6 +58,8 @@ defmodule Snakepit.Worker.Guest.State do
       reading: MapSet.new(),
       local_phase: nil,
       carrier: nil,
+      carrier_owner: nil,
+      carrier_closing: false,
       final: nil,
       last_outcome: nil,
       recent_attempt: nil,
@@ -135,6 +137,20 @@ defmodule Snakepit.Worker.Guest.State do
       pending: Map.put(s.pending, token, %{command: :prepare_carrier, accepted: false,
         deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
     |> emit({:prepare_carrier, token, s.startup_deadline})
+  end
+
+  defp event(s, {:carrier_owner_started, token}), do: %{s | carrier_owner: token}
+
+  defp event(%{carrier_owner: token} = s, {:carrier_retired, token, reason}) do
+    next = forget_token(%{s | carrier_owner: nil, carrier_closing: false}, token)
+    cond do
+      next.closure_result != nil ->
+        result = if reason == :normal, do: next.closure_result,
+          else: {:error, Error.new(:carrier_cleanup_unconfirmed)}
+        closed(%{next | closure_result: nil}, result)
+      next.phase == :closed -> next
+      true -> fail(next, :local_lost)
+    end
   end
 
   defp event(s, {:carrier_prepared, token, {:ok, bootstrap}}) do
@@ -1578,11 +1594,13 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp closed(s, result) do
     s = settle_waiters(s, :endpoint_lost)
-    if preparation_pending?(s) do
+    if preparation_pending?(s) or s.carrier_owner != nil do
       # Native cessation cannot release the independent preparation worker's
       # capacity. Its original owner and Pool disposition remain until DOWN.
       next = cancel(s, if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
-      %{next | phase: :closing, closure_result: result, cleanup_timer: nil}
+      next = %{next | phase: :closing, closure_result: result, cleanup_timer: nil}
+      if next.carrier_owner != nil and not next.carrier_closing,
+        do: emit(%{next | carrier_closing: true}, :local_close), else: next
     else
       finish_closed(s, result)
     end

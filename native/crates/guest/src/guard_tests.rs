@@ -65,8 +65,8 @@ fn fork_with_inherited_lock() {
     }
     unsafe{libc::close(pipe[1]);}
     let read=unsafe{std::fs::File::from_raw_fd(pipe[0])};
-    let mut io=deadline_io::Pipe::new(read,None).unwrap();
     let end=Instant::now()+Duration::from_secs(2);
+    let mut io=deadline_io::Pipe::new(read,None,end).unwrap();
     let mut marker=[0];
     let receipt=read_exact(&mut io,&mut marker,end);
     if receipt.is_err(){unsafe{let _=libc::kill(child,libc::SIGKILL);}}

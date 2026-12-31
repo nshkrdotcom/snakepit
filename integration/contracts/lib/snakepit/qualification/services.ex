@@ -216,11 +216,31 @@ defmodule Snakepit.Qualification.Services do
           %Admission.Grant{authority: authority, deployment_id: profile.id, request: request, access: access}}
       else {:error, Error.new(:admission_denied)} end
     end
-    Endpoint.start_link(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
+    with {:ok, endpoint} <- Endpoint.start_link(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
       binding_options: %{profile: profile, channel: channel(service, opts), transport_config: transport_config(service),
         operations: %{"app.foundation/1" => true}}, admission_mode: :constrained_service,
       admission_policy: policy, principal_resolver: fn _ -> {:ok, principal()} end,
-      telemetry_sink: Keyword.get(opts, :telemetry_sink))
+      telemetry_sink: Keyword.get(opts, :telemetry_sink)) do
+      case Endpoint.await_ready(endpoint) do
+        :ok -> {:ok, endpoint}
+        error ->
+          # Negative startup is not a retirement receipt. Observe the exact
+          # charged connector and candidate cleanup before ending this fixture.
+          {:ok, token, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
+          await_startup_retirement(endpoint, token, service.started + ctx_readiness(service) + 18_000)
+          GenServer.stop(endpoint)
+          error
+      end
+    end
+  end
+  defp ctx_readiness(service), do: service.ctx.inputs["readiness_ms"]
+  defp await_startup_retirement(endpoint, token, end_at) do
+    callbacks = Endpoint.status(endpoint).retained_callbacks
+    if callbacks.startup or callbacks.disconnect != 0 do
+      receive do
+        {:snakepit_eligibility, ^token, _} -> await_startup_retirement(endpoint, token, end_at)
+      after max(0, end_at - now()) -> Files.fail("original startup/connection owner remains unresolved") end
+    else :ok end
   end
   def request(name, value \\ nil, budget \\ 1000) do
     %Snakepit.Core.Request{request_id: id(), attempt_id: id(), trace: %Snakepit.Core.Trace{trace_id: id(), span_id: id()}, budget_ms: budget,

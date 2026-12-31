@@ -156,7 +156,7 @@ defmodule Snakepit.Pool do
       target: target,
       executor: executor,
       executor_options: Keyword.get(opts, :executor_options, []),
-      telemetry_sink: Keyword.get(opts, :telemetry_sink),
+      telemetry_sink: Observation.open(Keyword.get(opts, :telemetry_sink)),
       subscriptions: %{},
       resubscribe_timer: nil,
       retry_timer: nil,
@@ -654,7 +654,7 @@ defmodule Snakepit.Pool do
         if job.from, do: GenServer.reply(job.from, {:error, reason})
 
         Observation.emit(state.telemetry_sink, [:snakepit, :pool, :settlement], %{}, %{
-          request_id: job.request
+          request_id: job.request.request_id
         })
 
         {model, dispatches} = Model.finish(state.model, id)
@@ -729,4 +729,10 @@ defmodule Snakepit.Pool do
   end
 
   defp id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+  @impl true
+  def terminate(_, state) do
+    Observation.close(state.telemetry_sink)
+    :ok
+  end
+
 end

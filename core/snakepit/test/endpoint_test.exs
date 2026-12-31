@@ -57,7 +57,7 @@ defmodule Snakepit.Worker.EndpointTest do
   end
 
   defp endpoint(id) do
-    start_supervised!(
+    pid = start_supervised!(
       {Endpoint,
        authority_id: "test-host",
        id: id,
@@ -67,6 +67,8 @@ defmodule Snakepit.Worker.EndpointTest do
        binding_options: [id: id, incarnation: id <> "-inc", test: self()]},
       id: id
     )
+    assert :ok = Endpoint.await_ready(pid)
+    pid
   end
 
   defp refute_dispatch(endpoint) do
@@ -170,10 +172,12 @@ defmodule Snakepit.Worker.EndpointTest do
       end)
 
     task = Task.async(fn -> Endpoint.invoke(endpoint, request("owned-call"), caller: owner) end)
-    assert_receive {:dispatched, _, _}
+    assert_receive {:dispatched, binding_task, _}
     Process.exit(owner, :kill)
     assert %Outcome{status: :unknown, error: %Error{code: :caller_down}} = Task.await(task)
     assert Endpoint.status(endpoint).eligibility == :quarantined
+    assert Endpoint.status(endpoint).retained_callbacks.invocation
+    send(binding_task, {:complete, "caller already gone"})
   end
 
   test "postdispatch deadline settles once and late task replies cannot reopen endpoint" do
@@ -196,8 +200,13 @@ defmodule Snakepit.Worker.EndpointTest do
     monitor = Process.monitor(binding_task)
     send(endpoint, {:snakepit_custody_lost, controller})
     assert %Outcome{status: :unknown, error: %{code: :custody_lost}} = Task.await(task)
-    assert_receive {:DOWN, ^monitor, :process, ^binding_task, :killed}
+    assert Process.alive?(binding_task)
+    assert Endpoint.status(endpoint).retained_callbacks.invocation
+    refute_received {:DOWN, ^monitor, :process, ^binding_task, _}
     send(endpoint, {ref, Outcome.completed(request("custody-call"), "late")})
+    assert Endpoint.status(endpoint).retained_callbacks.invocation
+    send(binding_task, {:complete, "late"})
+    assert_receive {:DOWN, ^monitor, :process, ^binding_task, :normal}
     final = :sys.get_state(endpoint)
     assert final.active == nil and final.publication == nil
     assert final.eligibility == :quarantined

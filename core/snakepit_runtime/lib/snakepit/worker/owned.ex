@@ -8,7 +8,7 @@ defmodule Snakepit.Worker.Owned do
   Endpoint names and custodian names may use the host's existing Registry.
 
   Initial endpoint failure leaves the custodian and this supervisor alive while
-  reclamation runs. The endpoint child remains unavailable (`:undefined`), and
+  reclamation runs. A started Endpoint retains its unavailable control owner, and
   neither successful cleanup nor an uncertain launch triggers a replacement.
   The host explicitly restarts the whole pair after proof permits it.
 
@@ -68,7 +68,8 @@ defmodule Snakepit.Worker.Owned.EndpointStart do
   @moduledoc false
   alias Snakepit.Worker.{Endpoint, Lifecycle}
 
-  # This adapter changes only initial child-start failure. A started Endpoint is
+  # This adapter handles configuration failure before an Endpoint owner exists.
+  # Its asynchronous binding startup keeps that owner alive on failure. A started Endpoint is
   # still the supervised permanent child, so operational failures restart the
   # one_for_all pair and pass through the provider's recovery barrier.
   def start_link(options, custodian) do

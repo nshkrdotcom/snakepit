@@ -42,7 +42,7 @@ defmodule Snakepit.Qualification.Packages.Command do
 
   # Cargo's stdout is a machine channel; warnings on stderr must neither corrupt
   # JSON/path lists nor disappear from evidence. The helper has two bounded drains
-  # and a real root-exit receipt. The ordinary merged logger remains appropriate
+  # and separate actual root-exit/pipe-transport closure receipts. The ordinary merged logger remains appropriate
   # for human compiler/build diagnostics.
   def machine!(program, args, cwd, env, logroot, python, helper, timeout_ms \\ 1_800_000) do
     executable = System.find_executable(program) || F.fail("required tool unavailable: #{program}")
@@ -61,7 +61,8 @@ defmodule Snakepit.Qualification.Packages.Command do
     unless result["schema"] == "snake.packages.command-result/1" and
       result["input_sha256"] == F.sha(F.read(path.(".input.json"))) and
       helper_hash == F.sha(F.read(helper)), do: F.fail("machine command identity changed")
-    unless result["state"] == "exited" and result["exit"] == 0 and result["root_exit_observed"] == true,
+    unless result["state"] == "exited" and result["exit"] == 0 and result["root_exit_observed"] == true and
+      result["pipe_transports_closed"] == true,
       do: F.fail("machine package command failed; see #{id}.result.json")
     for channel <- ~w(stdout stderr) do
       bytes = F.read(path.("." <> channel))

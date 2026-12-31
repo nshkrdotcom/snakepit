@@ -21,7 +21,7 @@ defmodule Snakepit.Qualification.Foundation do
     Enum.map(@cases, fn {id, name, witnesses, tools} ->
       directory = if id in ["Q-17", "Q-20"], do: "fixtures/foundation/tests", else: "test"
       %{"case_id" => id, "source" => directory <> "/foundation_" <> name <> "_test.exs",
-        "witnesses" => witnesses, "tools" => tools}
+        "witnesses" => witnesses, "tools" => Enum.uniq(["python" | tools])}
     end)
   end
 
@@ -135,25 +135,26 @@ defmodule Snakepit.Qualification.Foundation do
       do: Files.fail("qualification requires Elixir1.20.5 and OTP29.1.2")
     otp_file = Path.join([List.to_string(:code.root_dir()), "releases", "29", "OTP_VERSION"])
     unless String.trim(Files.read(otp_file)) == "29.1.2", do: Files.fail("OTP patch identity differs")
-    platform = if match?({:win32, _}, :os.type()), do: "windows", else: "linux"
-    unless String.contains?(host["target"], platform), do: Files.fail("actual OS is not the declared native target")
-    architecture = :erlang.system_info(:system_architecture) |> List.to_string() |> String.split("-") |> hd()
-    architecture = if architecture == "arm64", do: "aarch64", else: architecture
-    unless String.starts_with?(host["target"], architecture <> "-"), do: Files.fail("actual native architecture differs from declared target")
-    Enum.map(tools, fn name ->
-      args = if name == "openssl", do: ["version"], else: ["--version"]
+    native = Snakepit.Qualification.NativeIdentity.run!(host, Path.join(cwd, "native-runtime"), env)
+    versions = Enum.map(tools, fn name ->
+      args = case name do
+        "openssl" -> ["version"]
+        "rustc" -> ["-vV"]
+        _ -> ["--version"]
+      end
       {value, command} = Command.run!(host["tools"][name], args, cwd, env, logs, 30_000)
       actual = String.trim(value)
       valid = case name do
         "python" -> Regex.match?(~r/\APython 3\.(?:1[3-9]|[2-9][0-9])\./, actual)
         "cargo" -> String.starts_with?(actual, "cargo 1.98.0 ")
-        "rustc" -> String.starts_with?(actual, "rustc 1.98.0 ")
+        "rustc" -> Snakepit.Qualification.NativeIdentity.validate_rustc!(actual, host["target"]) == :ok
         "mix" -> String.contains?(actual, "Mix 1.20.5")
         "openssl" -> String.starts_with?(actual, "OpenSSL ")
       end
       unless valid, do: Files.fail("unapproved actual #{name} tool identity")
       %{"tool" => name, "identity" => actual, "command" => command}
     end)
+    [%{"tool" => "native-process-observation", "evidence" => native} | versions]
   end
 
   defp language_checks(id, host, root, logs, env) do
@@ -168,9 +169,8 @@ defmodule Snakepit.Qualification.Foundation do
       [Map.put(receipt, "assertions", Files.artifact(report))]
     else [] end
     rust = if id in ~w(Q-11 Q-13 Q-14 Q-16 Q-18) do
-      {_, receipt} = Command.run!(host["tools"]["cargo"],
-        ["test", "--manifest-path", "native/Cargo.toml", "--locked", "--offline", "--workspace", "--all-targets"], @root, env, logs)
-      [receipt]
+      artifact = Snakepit.Qualification.NativeAssertions.run(host, Path.join(root, "native-sdk"))
+      [%{"kind" => "exact-native-sdk-assertions", "assertions" => artifact}]
     else [] end
     codec = if id == "Q-16" do
       artifact = Snakepit.Qualification.Codecs.run(host, Path.join(root, "codecs"))

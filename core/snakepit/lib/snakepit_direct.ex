@@ -222,7 +222,9 @@ defmodule Snakepit.Direct do
            }}
 
         error ->
-          DynamicSupervisor.terminate_child(supervisor, pid)
+          # Failed pin/readiness cannot erase a live connector or its original
+          # connection debt. The configured supervisor retains that owner.
+          Instance.discard_retired(plan, supervisor, pid)
           error
       end
     else

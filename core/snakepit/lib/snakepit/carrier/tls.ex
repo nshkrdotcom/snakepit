@@ -53,22 +53,47 @@ defmodule Snakepit.Carrier.TLS do
     with true <- valid_spec?(spec) and context.deadline > now(),
          {:ok, options} <- credentials(spec, context),
          {:ok, listener, bootstrap} <- reserve(spec, options, context.deadline) do
-      owner = self()
-      ref = make_ref()
-      gate = :atomics.new(1, signed: false)
-      {worker, monitor} = spawn_monitor(fn -> await_transfer(owner, ref, gate, spec, options, context.deadline) end)
-      transfer = if listener, do: :ssl.controlling_process(listener, worker), else: :ok
-      if transfer == :ok do
-        send(worker, {:reserved, ref, listener})
-        {:ok, %{owner: worker, ref: ref, monitor: monitor, gate: gate, deadline: context.deadline,
-          bound: false}, {:inherited_bootstrap, %{carrier: bootstrap}}}
-      else
-        if listener, do: :ssl.close(listener, 0)
-        send(worker, :close)
-        {:error, :tls_reservation_failed}
-      end
+      reserve_owner(listener, bootstrap, spec, options, context.deadline)
     else
       _ -> {:error, :tls_configuration_failed}
+    end
+  end
+
+  defp reserve_owner(listener, bootstrap, spec, options, deadline) do
+    owner = self()
+    result = try do
+      ref = make_ref()
+      gate = :atomics.new(1, signed: false)
+      {:ok, spawn_monitor(fn -> await_transfer(owner, ref, gate, spec, options, deadline) end), ref, gate}
+    rescue _ -> :failed
+    catch _, _ -> :failed end
+    case result do
+      {:ok, {worker, monitor}, ref, gate} ->
+        transfer_owner(listener, bootstrap, deadline, ref, gate, worker, monitor)
+      _ ->
+        if listener, do: retire_socket(listener)
+        {:error, :tls_reservation_failed}
+    end
+  end
+
+  defp transfer_owner(listener, bootstrap, deadline, ref, gate, worker, monitor) do
+    transfer = try do
+      if listener, do: :ssl.controlling_process(listener, worker), else: :ok
+    rescue _ -> :failed
+    catch _, _ -> :failed end
+    if transfer == :ok do
+      send(worker, {:reserved, ref, listener})
+      {:ok, %{owner: worker, ref: ref, monitor: monitor, gate: gate, deadline: deadline,
+        bound: false}, {:inherited_bootstrap, %{carrier: bootstrap}}}
+    else
+      # Neither a failed return nor an exception proves the already spawned
+      # child's retirement. Keep this original owner until the join completes.
+      try do
+        if listener, do: retire_socket(listener)
+      after
+        close(%{owner: worker, ref: ref, monitor: monitor})
+      end
+      {:error, :tls_reservation_failed}
     end
   end
 
@@ -92,11 +117,17 @@ defmodule Snakepit.Carrier.TLS do
 
   defp reserve(%{role: :accept} = spec, options, end_at) do
     with {:ok, address, _} <- numeric(spec.bind_address, true),
+         {:ok, _, advertised} <- numeric(spec.advertised_host),
          true <- left(end_at) > 0,
-         {:ok, listener} <- :ssl.listen(spec.port, [{:ip, address}, {:reuseaddr, false}, {:backlog, 4} | options]),
-         {:ok, {_, port}} <- :ssl.sockname(listener),
-         {:ok, _, advertised} <- numeric(spec.advertised_host) do
-      {:ok, listener, %{"kind" => "tls", "role" => "dial", "endpoint_host" => advertised, "port" => port}}
+         {:ok, listener} <- :ssl.listen(spec.port, [{:ip, address}, {:reuseaddr, false}, {:backlog, 4} | options]) do
+      address = try do :ssl.sockname(listener)
+        rescue _ -> :failed
+        catch _, _ -> :failed end
+      case address do
+        {:ok, {_, port}} ->
+          {:ok, listener, %{"kind" => "tls", "role" => "dial", "endpoint_host" => advertised, "port" => port}}
+        _ -> retire_socket(listener); {:error, :tls_listen_failed}
+      end
     else
       _ -> {:error, :tls_listen_failed}
     end
@@ -130,7 +161,14 @@ defmodule Snakepit.Carrier.TLS do
   def handle_info(%{monitor: monitor, owner: owner} = state, {:DOWN, monitor, :process, owner, _}), do: {:lost, state}
   def handle_info(_, _), do: :unmatched
   @impl true
-  def close(%{owner: owner, ref: ref}), do: (send(owner, {:close, ref}); :ok)
+  def close(%{owner: owner, ref: ref, monitor: old_monitor}) do
+    Process.demonitor(old_monitor, [:flush])
+    monitor = Process.monitor(owner)
+    send(owner, {:close, ref})
+    receive do
+      {:DOWN, ^monitor, :process, ^owner, _} -> :ok
+    end
+  end
   @impl true
   def handle(state), do: state.owner
 
@@ -145,9 +183,9 @@ defmodule Snakepit.Carrier.TLS do
             {:DOWN, ^monitor, :process, _, _} -> :ok
           after left(end_at) -> :ok end
         after
-          if listener, do: :ssl.close(listener, 0)
+          if listener, do: retire_socket(listener)
         end
-      :close -> :ok
+      {:close, ^ref} -> :ok
     after left(end_at) -> :ok end
   end
   defp connect(owner, ref, gate, %{role: :dial} = spec, options, _, monitor, end_at) do
@@ -169,13 +207,13 @@ defmodule Snakepit.Carrier.TLS do
         case :ssl.handshake(transport, left(handshake_end)) do
           {:ok, peer} ->
             if authentic?(peer, spec.peer_name) do
-              :ssl.close(listener, 0)
+              retire_socket(listener)
               selected(peer, owner, ref, gate, spec, monitor, end_at)
             else
-              :ssl.close(peer, 0)
+              retire_socket(peer)
               accept(listener, owner, ref, gate, spec, options, monitor, end_at, candidates - 1)
             end
-          _ -> :ssl.close(transport, 0); accept(listener, owner, ref, gate, spec, options, monitor, end_at, candidates - 1)
+          _ -> retire_socket(transport); accept(listener, owner, ref, gate, spec, options, monitor, end_at, candidates - 1)
         end
       _ -> :ok
     end
@@ -193,7 +231,7 @@ defmodule Snakepit.Carrier.TLS do
         send(owner, {:carrier_tls, ref, "connected"})
         idle(peer, owner, ref, gate, monitor)
       end
-    after :ssl.close(peer, 0) end
+    after retire_socket(peer) end
   end
   defp idle(peer, owner, ref, gate, monitor) do
     :ok = :ssl.setopts(peer, active: :once)
@@ -214,4 +252,22 @@ defmodule Snakepit.Carrier.TLS do
       {:DOWN, ^monitor, :process, _, _} -> :ok
     end
   end
+  defp retire_socket(socket) do
+    result = try do :ssl.close(socket, :infinity)
+      rescue _ -> :unconfirmed
+      catch _, _ -> :unconfirmed end
+    case result do
+      :ok -> :ok
+      {:error, :closed} -> :ok
+      _ ->
+        # Preserve the same original socket and worker when the runtime cannot
+        # confirm close. A later explicit cleanup request retries that handle;
+        # a timer or parent loss cannot discharge this resource obligation.
+        receive do
+          {:close, _} -> retire_socket(socket)
+          :close -> retire_socket(socket)
+        end
+    end
+  end
+
 end

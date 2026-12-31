@@ -89,7 +89,12 @@ defmodule Snakepit.CompositionTest do
             binding_options: [worker_id: id, incarnation: id <> "-guest", observer: self()]
           ]
 
-    start_supervised!({Snakepit.Runtime, authority_id: "host", workers: workers, pools: pools})
+    root = start_supervised!({Snakepit.Runtime, authority_id: "host", workers: workers, pools: pools})
+    for id <- ["a", "b"] do
+      [{pid, _}] = Registry.lookup(Snakepit.Registry, {"host", :worker, id})
+      assert :ok = Snakepit.Worker.Endpoint.await_ready(pid)
+    end
+    root
   end
 
   test "two independent direct endpoints execute with no pool started" do
@@ -170,6 +175,12 @@ defmodule Snakepit.CompositionTest do
          ]
        ]}
     )
+
+    for id <- ["offline", "broken", "healthy"] do
+      [{pid, _}] = Registry.lookup(Snakepit.Registry, {"host", :worker, id})
+      result = Snakepit.Worker.Endpoint.await_ready(pid)
+      if id == "healthy", do: assert(result == :ok), else: assert(match?({:error, _}, result))
+    end
 
     assert %{eligibility: :unavailable} =
              Snakepit.status(Snakepit.worker("offline", authority_id: "host"))

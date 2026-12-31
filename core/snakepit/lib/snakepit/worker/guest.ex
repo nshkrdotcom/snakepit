@@ -7,6 +7,7 @@ defmodule Snakepit.Worker.Guest do
 
   alias Snakepit.Core.{Admission, Authority, Catalog, GuestSession, Operation, Principal, Scope}
   alias Snakepit.{Carrier, Inbox}
+  alias Snakepit.Carrier.Owner, as: CarrierOwner
   alias Snakepit.Worker.Guest.State
   alias Snakepit.Worker.Publication
   defp now, do: System.monotonic_time(:millisecond)
@@ -205,6 +206,7 @@ defmodule Snakepit.Worker.Guest do
       timers: %{},
       monitors: %{},
       preparation: nil,
+      observation: Snakepit.Worker.Observation.open(Map.get(profile, :telemetry_sink)),
       queue: :queue.new(),
       budget: 32,
       stopping: false
@@ -232,7 +234,7 @@ defmodule Snakepit.Worker.Guest do
         {:noreply, next, {:continue, :drain}}
 
       {:empty, _} ->
-        if shell.stopping and is_nil(shell.preparation),
+        if shell.stopping and is_nil(shell.preparation) and is_nil(shell.carrier),
           do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
     end
   end
@@ -333,6 +335,26 @@ defmodule Snakepit.Worker.Guest do
     do: react(shell, {:claim, grant, owner, token, request, deadline, Process.alive?(owner)})
 
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
+
+  def handle_info({:carrier_prepared, ref, pid, result},
+      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
+    do: react(shell, {:carrier_prepared, ref, result})
+
+  def handle_info({:carrier_bound, ref, pid, token, result},
+      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
+    do: react(shell, {:carrier_bound, token, result})
+
+  def handle_info({:carrier_frame, ref, pid, bytes},
+      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
+    do: react(shell, {:local, bytes})
+
+  def handle_info({:carrier_lost, ref, pid},
+      %{carrier: {CarrierOwner, %{ref: ref, owner: pid}}} = shell),
+    do: react(shell, :local_lost)
+
+  def handle_info({:DOWN, monitor, :process, pid, reason},
+      %{carrier: {CarrierOwner, %{monitor: monitor, owner: pid, ref: ref}}} = shell),
+    do: react(%{shell | carrier: nil, local: nil}, {:carrier_retired, ref, reason})
 
   def handle_info({:guest_prepared, token, pid, result},
       %{preparation: %{token: token, pid: pid} = entry} = shell),
@@ -440,30 +462,37 @@ defmodule Snakepit.Worker.Guest do
       else: shell
   end
 
-  defp effect(shell, {:prepare_carrier, token, deadline}) do
+  defp effect(%{carrier: nil} = shell, {:prepare_carrier, token, deadline}) do
     if State.pending?(shell.state, token) do
       profile = shell.state.profile
       context = %{owner: token, deadline: deadline, limits: shell.state.hello["limits"],
         client_id: shell.state.hello["client_id"], launch_secret: profile.bootstrap_secret,
         transport_config: Map.get(profile, :transport_config, %{})}
-      result = case Map.get(profile, :channel, :stdio) do
-        :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
-        channel -> Carrier.open(channel, context)
-      end
-      case result do
-        {:ok, module, state, {:inherited_bootstrap, fields}} when is_map(fields) ->
-          bootstrap = Snakepit.Bootstrap.encode(context.client_id, profile.bootstrap_secret, fields)
-          handle = if module, do: if(function_exported?(module, :handle, 1), do: module.handle(state), else: state)
-          next = %{shell | carrier: if(module, do: {module, state}), local: if(module, do: {handle, :prepared})}
-          prepend(next, [{:event, {:carrier_prepared, token, {:ok, bootstrap}}}])
-        _ -> prepend(shell, [{:event, {:carrier_prepared, token, {:error, :invalid_carrier}}}])
+      case Map.get(profile, :channel, :stdio) do
+        :stdio ->
+          bootstrap = Snakepit.Bootstrap.encode(context.client_id, profile.bootstrap_secret, %{})
+          prepend(shell, [{:event, {:carrier_prepared, token, {:ok, bootstrap}}}])
+        channel ->
+          case CarrierOwner.start(channel, context, token) do
+            %{owner: pid} = owner ->
+              %{shell | carrier: {CarrierOwner, owner}, local: {pid, :prepared}}
+              |> prepend([{:event, {:carrier_owner_started, token}}])
+            {:error, reason} ->
+              prepend(shell, [{:event, {:carrier_prepared, token, {:error, reason}}}])
+          end
       end
     else shell end
   end
+  defp effect(shell, {:prepare_carrier, token, _}),
+    do: prepend(shell, [{:event, {:carrier_prepared, token, {:error, :busy}}}])
 
   defp effect(shell, {:bind_carrier, token, facts}) do
     case shell.carrier do
       nil -> prepend(shell, [{:event, {:carrier_bound, token, :ok}}])
+      {CarrierOwner, state} ->
+        next = CarrierOwner.bind(state, token,
+          %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false})
+        %{shell | carrier: {CarrierOwner, next}}
       {module, state} ->
         case module.bind(state, %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false}) do
           {:ok, state, _evidence} -> prepend(%{shell | carrier: {module, state}}, [{:event, {:carrier_bound, token, :ok}}])
@@ -494,11 +523,12 @@ defmodule Snakepit.Worker.Guest do
 
   defp effect(shell, :local_close) do
     close_carrier(shell.carrier)
-    %{shell | carrier: nil, local: nil}
+    # The retained owner/monitor is removed only by its actual DOWN.
+    shell
   end
 
   defp effect(shell, {:evidence, metadata}) do
-    Snakepit.Worker.Observation.emit(Map.get(shell.state.profile, :telemetry_sink),
+    Snakepit.Worker.Observation.emit(shell.observation,
       [:snakepit, :attempt, :evidence], %{}, metadata)
     shell
   end
@@ -681,6 +711,7 @@ defmodule Snakepit.Worker.Guest do
     Enum.each(shell.monitors, fn {monitor, _} -> Process.demonitor(monitor, [:flush]) end)
     close_carrier(shell.carrier)
     if shell.custody, do: shell.adapter.terminate(shell.custody)
+    Snakepit.Worker.Observation.close(shell.observation)
     :ok
   end
 end

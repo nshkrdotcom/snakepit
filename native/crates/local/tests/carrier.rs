@@ -8,6 +8,7 @@ use tokio::{
 
 const FRAME: usize = 8 * 1024 * 1024;
 const LIMIT: usize = FRAME + 4;
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Copy, Debug)]
 enum History {
@@ -19,6 +20,10 @@ enum History {
     PartialPeer,
     StalledPeer,
     StalledController,
+    StopBeforeBind,
+    StopBeforeProof,
+    StopStalledOutput,
+    PrebindPeer,
 }
 
 async fn packet(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
@@ -113,9 +118,35 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
         "snakepit-{:032x}",
         u128::from_be_bytes(boot[..16].try_into().unwrap())
     );
+    if matches!(case, History::StopBeforeBind) {
+        send(&mut input, b"STOP").await?;
+        assert!(child.wait().await?.success());
+        assert!(connect(&name).is_err(), "the original listener must actually be retired");
+        return Ok(());
+    }
+    let mut early = if matches!(case, History::PrebindPeer) {
+        let mut peer = connect(&name)?;
+        peer.write_all(&boot[16..48]).await?;
+        // A causal pre-BIND cut, with no timing delay: a real peer has supplied
+        // its proof, but the helper cannot authenticate or publish a receipt
+        // before the acquired child PID is bound by the controller.
+        std::future::poll_fn(|cx| {
+            let mut byte = [0u8; 1];
+            let mut buffer = tokio::io::ReadBuf::new(&mut byte);
+            assert!(matches!(std::pin::Pin::new(&mut peer).poll_read(cx, &mut buffer), std::task::Poll::Pending));
+            std::task::Poll::Ready(())
+        }).await;
+        Some(peer)
+    } else { None };
     let mut binding=b"BIND".to_vec();binding.extend_from_slice(&expected.to_be_bytes());
     send(&mut input,&binding).await?;
-    let mut peer = connect(&name)?;
+    let mut peer = match early.take() { Some(peer) => peer, None => connect(&name)? };
+    if matches!(case, History::StopBeforeProof) {
+        send(&mut input, b"STOP").await?;
+        assert!(child.wait().await?.success());
+        closed(&mut peer).await?;
+        return Ok(());
+    }
     if matches!(case, History::WrongPid | History::WrongProof) {
         if matches!(case, History::WrongProof) {
             let mut wrong = boot[16..48].to_vec();
@@ -126,7 +157,7 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
         assert!(!child.wait().await?.success());
         return Ok(());
     }
-    peer.write_all(&boot[16..48]).await?;
+    if !matches!(case, History::PrebindPeer) { peer.write_all(&boot[16..48]).await?; }
     let mut proof = [0; 32];
     peer.read_exact(&mut proof).await?;
     assert_eq!(proof, boot[48..]);
@@ -142,7 +173,7 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
     peer.read_exact(&mut received).await?;
     assert_eq!(received, data);
     match case {
-        History::Roundtrip(_) => {
+        History::Roundtrip(_) | History::PrebindPeer => {
             peer.write_all(&data).await?;
             assert_eq!(packet(&mut output).await?, data);
         }
@@ -150,14 +181,18 @@ async fn exercise(child: &mut Child, case: History) -> io::Result<()> {
             peer.write_u32(20).await?;
             peer.write_all(b"partial").await?;
         }
-        History::StalledPeer | History::StalledController => {
+        History::StalledPeer | History::StalledController | History::StopStalledOutput => {
             // A full physical response cannot fit in the controller stdout pipe.
             // Do not consume it. Progress must still observe either endpoint loss.
             peer.write_all(&frame(FRAME)).await?;
         }
         _ => unreachable!(),
     }
-    if matches!(case, History::StalledController) {
+    if matches!(case, History::StopStalledOutput) {
+        send(&mut input, b"STOP").await?;
+        assert!(child.wait().await?.success());
+        closed(&mut peer).await?;
+    } else if matches!(case, History::StalledController) {
         drop(input);
         child.wait().await?;
         closed(&mut peer).await?;
@@ -224,6 +259,7 @@ fn histories(cases: &[History]) {
 
 #[test]
 fn actual_local_carrier_histories() {
+    let _serial = SERIAL.lock().unwrap();
     histories(&[History::Roundtrip(FRAME)]);
     let baseline = handles();
     histories(&[
@@ -235,6 +271,10 @@ fn actual_local_carrier_histories() {
         History::PartialPeer,
         History::StalledPeer,
         History::StalledController,
+        History::StopBeforeBind,
+        History::StopBeforeProof,
+        History::StopStalledOutput,
+        History::PrebindPeer,
         History::Roundtrip(5),
     ]);
     assert!(
@@ -242,3 +282,21 @@ fn actual_local_carrier_histories() {
         "descriptor or process handle leak across helper lifetimes"
     );
 }
+
+// Each branch has its own exact native producer ID. The aggregate test above
+// also retains the original cumulative process/descriptor leak guarantee.
+macro_rules! witness {
+    ($name:ident, $case:expr) => { #[test] fn $name() { let _serial = SERIAL.lock().unwrap(); histories(&[$case]); } };
+}
+witness!(native_local_full_frame_roundtrip, History::Roundtrip(FRAME));
+witness!(native_local_wrong_pid, History::WrongPid);
+witness!(native_local_wrong_proof, History::WrongProof);
+witness!(native_local_oversize_before_body, History::Oversize);
+witness!(native_local_partial_controller, History::PartialController);
+witness!(native_local_partial_peer, History::PartialPeer);
+witness!(native_local_stalled_peer, History::StalledPeer);
+witness!(native_local_stalled_controller, History::StalledController);
+witness!(native_local_stop_before_bind_retires_listener, History::StopBeforeBind);
+witness!(native_local_stop_before_proof_retires_peer, History::StopBeforeProof);
+witness!(native_local_stop_bypasses_blocked_output, History::StopStalledOutput);
+witness!(native_local_prebind_peer_waits_for_exact_pid, History::PrebindPeer);

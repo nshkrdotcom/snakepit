@@ -24,7 +24,6 @@ defmodule Snakepit.Worker.Lifecycle.Provider do
   these callbacks with only an exit status. No provider is silently substituted.
   """
   alias Snakepit.Core.Error
-  alias Snakepit.Worker.Observation
   @callback reconcile(term()) :: :ok | {:error, Error.t()}
   @callback persist_intent(map(), term()) :: :ok | {:error, Error.t()}
   @callback inspect(map(), term()) :: {:ok, :absent | {:present, term()}} | {:error, Error.t()}
@@ -93,6 +92,8 @@ defmodule Snakepit.Worker.Lifecycle do
       type: :worker
     }
 
+  defp now, do: System.monotonic_time(:millisecond)
+
   defdelegate launch_proof(server), to: Snakepit.Worker.Custodian
   defdelegate attach(server, endpoint, identity), to: Snakepit.Worker.Custodian
   defdelegate retire(server, reason), to: Snakepit.Worker.Custodian
@@ -108,7 +109,7 @@ defmodule Snakepit.Worker.Lifecycle do
     shutdown_timeout = Keyword.get(opts, :shutdown_timeout_ms, 10_000)
 
     with true <- is_integer(shutdown_timeout) and shutdown_timeout in 1..60_000,
-         {:ok, tasks} <- Task.Supervisor.start_link(),
+         {:ok, tasks} <- Task.Supervisor.start_link(max_children: 1),
          :ok <- provider_call(provider, :persist_intent, [intent, options]) do
       manager =
         case Keyword.get(opts, :manager) do
@@ -124,6 +125,9 @@ defmodule Snakepit.Worker.Lifecycle do
         launch_secret: nil,
         tasks: tasks,
         task: nil,
+        task_result: nil,
+        attachment: nil,
+        pending_reclaim: nil,
         endpoint: nil,
         endpoint_monitor: nil,
         identity: nil,
@@ -131,7 +135,7 @@ defmodule Snakepit.Worker.Lifecycle do
         phase: :quarantined,
         capacity_owned: true,
         authority_valid: true,
-        telemetry_sink: Keyword.get(opts, :telemetry_sink),
+        telemetry_sink: Observation.open(Keyword.get(opts, :telemetry_sink)),
         reason: nil,
         last_error: nil,
         shutdown_timeout_ms: shutdown_timeout
@@ -236,43 +240,37 @@ defmodule Snakepit.Worker.Lifecycle do
 
   def handle_call(:authority_lost, _from, state) do
     if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
-    # A previously accepted OS command cannot be cancelled by killing its controller.
-    if state.task, do: Task.shutdown(state.task, :brutal_kill)
-
-    {:reply, :ok,
-     %{
-       state
-       | authority_valid: false,
-         phase: :quarantined,
-         task: nil,
-         last_error: Error.new(:store_authority_lost)
-     }}
+    # Withdrawal closes authority, not an accepted operation's physical owner.
+    # Its exact task remains charged until DOWN and its original evidence is
+    # retained; killing a controller is never a reclamation receipt.
+    {:reply, :ok, %{state | authority_valid: false, phase: :quarantined,
+      last_error: Error.new(:store_authority_lost)}}
   end
 
-  def handle_call(
-        {:attach, endpoint, identity},
-        {endpoint, _},
-        %{phase: :running, authority_valid: true, endpoint: nil, receipt: {:known, receipt}} =
-          state
-      ) do
-    with true <-
-           Map.get(identity, :launch_verified) == true and Provider.authority?(state.options),
-         {:ok, {:present, ^receipt}} <-
-           provider_call(state.provider, :inspect, [state.intent, state.options]) do
-      {:reply, :ok,
-       %{
-         state
-         | endpoint: endpoint,
-           endpoint_monitor: Process.monitor(endpoint),
-           identity: Map.delete(identity, :launch_verified),
-           launch_secret: nil
-       }}
+  def handle_call({:attach, endpoint, identity}, from, state),
+    do: handle_call({:attach, endpoint, identity, now() + 10_000}, from, state)
+
+  def handle_call({:attach, endpoint, identity, end_at}, {endpoint, _} = from,
+      %{phase: :running, authority_valid: true, endpoint: nil, task: nil,
+        receipt: {:known, receipt}} = state) when is_integer(end_at) do
+    if Map.get(identity, :launch_verified) == true and now() < end_at do
+      provider = state.provider
+      intent = state.intent
+      options = state.options
+      task = Task.Supervisor.async_nolink(state.tasks, fn ->
+        verified = Provider.authority?(options) and
+          provider_call(provider, :inspect, [intent, options]) == {:ok, {:present, receipt}}
+        {:attachment, verified}
+      end)
+      timer = Process.send_after(self(), {:attachment_deadline, task.ref}, max(0, end_at - now()))
+      attachment = %{from: from, endpoint: endpoint, identity: identity, deadline: end_at,
+        receipt: state.receipt, expired: false, timer: timer}
+      {:noreply, %{state | task: task, task_result: nil, attachment: attachment}}
     else
-      _ -> {:reply, {:error, Error.new(:owned_peer_unverified)}, state}
+      {:reply, {:error, Error.new(:owned_peer_unverified)}, state}
     end
   end
-
-  def handle_call({:attach, _, _}, _from, state),
+  def handle_call({:attach, _, _, _}, _from, state),
     do: {:reply, {:error, Error.new(:not_running)}, state}
 
   def handle_call({:retire, reason}, {caller, _}, state) do
@@ -285,41 +283,51 @@ defmodule Snakepit.Worker.Lifecycle do
   end
 
   @impl true
-  def handle_info({ref, {:reclamation, receipt, result}}, %{task: %{ref: ref}} = state) do
-    Process.demonitor(ref, [:flush])
-    state = %{state | receipt: receipt, task: nil}
+  def handle_info({ref, result}, %{task: %{ref: ref}} = state),
+    do: {:noreply, %{state | task_result: result}}
 
-    case result do
-      {:ok, :gone} ->
-        {:noreply,
-         %{state | phase: :gone, capacity_owned: false, launch_secret: nil, last_error: nil}}
+  def handle_info({:attachment_deadline, ref}, %{task: %{ref: ref}, attachment: attachment} = state)
+      when not is_nil(attachment) do
+    if attachment.from, do: GenServer.reply(attachment.from, {:error, Error.new(:owned_peer_unverified)})
+    {:noreply, %{state | attachment: %{attachment | from: nil, expired: true}}}
+  end
 
+  def handle_info({:DOWN, ref, :process, pid, reason},
+      %{task: %{ref: ref, pid: pid}, attachment: attachment} = state) when not is_nil(attachment) do
+    Process.cancel_timer(attachment.timer)
+    live = reason == :normal and state.task_result == {:attachment, true} and
+      not attachment.expired and now() < attachment.deadline and state.authority_valid and
+      state.phase == :running and state.endpoint == nil and state.receipt == attachment.receipt and
+      Process.alive?(attachment.endpoint) and state.pending_reclaim == nil
+    next = %{state | task: nil, task_result: nil, attachment: nil}
+    next = if live do
+      if attachment.from, do: GenServer.reply(attachment.from, :ok)
+      %{next | endpoint: attachment.endpoint, endpoint_monitor: Process.monitor(attachment.endpoint),
+        identity: Map.delete(attachment.identity, :launch_verified), launch_secret: nil}
+    else
+      if attachment.from, do: GenServer.reply(attachment.from, {:error, Error.new(:owned_peer_unverified)})
+      next
+    end
+    if next.pending_reclaim != nil do
+      pending = next.pending_reclaim
+      {:noreply, reclaim(%{next | pending_reclaim: nil}, pending)}
+    else {:noreply, next} end
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, reason}, %{task: %{ref: ref, pid: pid}} = state) do
+    result = state.task_result
+    next = %{state | task: nil, task_result: nil}
+    case {reason, result} do
+      {:normal, {:reclamation, receipt, {:ok, :gone}}} ->
+        {:noreply, %{next | receipt: receipt, phase: :gone, capacity_owned: false,
+          launch_secret: nil, last_error: nil}}
+      {:normal, {:reclamation, receipt, failure}} ->
+        {:noreply, %{next | receipt: receipt, phase: :quarantined,
+          last_error: failure(failure, :invalid_reclamation_evidence)}}
       _ ->
-        {:noreply,
-         %{
-           state
-           | phase: :quarantined,
-             last_error: failure(result, :invalid_reclamation_evidence)
-         }}
+        {:noreply, %{next | phase: :quarantined, last_error: Error.new(:reclamation_task_down)}}
     end
   end
-
-  def handle_info({ref, _}, %{task: %{ref: ref}} = state) do
-    Process.demonitor(ref, [:flush])
-
-    {:noreply,
-     %{
-       state
-       | phase: :quarantined,
-         task: nil,
-         last_error: Error.new(:invalid_reclamation_evidence)
-     }}
-  end
-
-  def handle_info({:DOWN, ref, :process, _, _}, %{task: %{ref: ref}} = state),
-    do:
-      {:noreply,
-       %{state | phase: :quarantined, task: nil, last_error: Error.new(:reclamation_task_down)}}
 
   def handle_info({:DOWN, ref, :process, _, reason}, %{endpoint_monitor: ref} = state),
     do: {:noreply, reclaim(state, {:endpoint_down, reason})}
@@ -334,14 +342,15 @@ defmodule Snakepit.Worker.Lifecycle do
 
   defp reclaim(%{authority_valid: false} = state, _), do: state
   defp reclaim(%{phase: :gone} = state, _), do: state
-  defp reclaim(%{task: task} = state, _) when not is_nil(task), do: state
+  defp reclaim(%{task: task} = state, reason) when not is_nil(task),
+    do: %{state | pending_reclaim: state.pending_reclaim || reason}
 
   defp reclaim(state, reason) do
     if Provider.authority?(state.options) do
       if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
       task = cleanup_task(state, reason)
       Observation.emit(state.telemetry_sink, [:snakepit, :lifecycle, :reclaiming], %{}, %{})
-      %{state | task: task, phase: :reclaiming, reason: reason, last_error: nil}
+      %{state | task: task, task_result: nil, phase: :reclaiming, reason: reason, last_error: nil}
     else
       if state.endpoint, do: send(state.endpoint, {:snakepit_custody_lost, self()})
 
@@ -426,6 +435,7 @@ defmodule Snakepit.Worker.Lifecycle do
       Process.exit(state.tasks, :shutdown)
     end
 
+    Observation.close(state.telemetry_sink)
     :ok
   end
 end

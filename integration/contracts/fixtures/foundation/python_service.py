@@ -32,7 +32,7 @@ def main() -> None:
         original = TLSServer.__init__
         def observed(self, selected, end):
             original(self, selected, end)
-            worker = _PipeWorker() if os.name == "nt" else None
+            worker = _PipeWorker(end) if os.name == "nt" else None
             reader = os.open(os.devnull, os.O_RDONLY)
             blocked_reader = None
             if config["observe"] == "blocked":
