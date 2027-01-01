@@ -322,90 +322,10 @@ defmodule Snakepit.Qualification.Services do
     Command.run!(program, args, cwd, env, ctx.logs, timeout_ms)
   end
 
-  def credentials(ctx, root) do
-    File.mkdir!(root)
-    File.chmod!(root, 0o700)
+  def credentials(ctx, root, profile \\ :native) do
     openssl = ctx.host["tools"]["openssl"]
     run = fn args -> native_command!(ctx, openssl, args, root, ctx.env, 60_000) end
-
-    run.([
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=foundation-private-test-ca",
-      "-keyout",
-      "ca.key",
-      "-out",
-      "ca.pem"
-    ])
-
-    for {name, identity} <- [
-          {"service", "foundation.service.invalid"},
-          {"controller", "foundation.controller.invalid"},
-          {"other", "other.controller.invalid"}
-        ] do
-      File.write!(
-        Path.join(root, name <> ".ext"),
-        "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:" <>
-          identity <> "\n"
-      )
-
-      run.([
-        "req",
-        "-new",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-subj",
-        "/CN=" <> identity,
-        "-keyout",
-        name <> ".key",
-        "-out",
-        name <> ".csr"
-      ])
-
-      run.([
-        "x509",
-        "-req",
-        "-in",
-        name <> ".csr",
-        "-CA",
-        "ca.pem",
-        "-CAkey",
-        "ca.key",
-        "-set_serial",
-        Integer.to_string(Enum.find_index(~w(service controller other), &(&1 == name)) + 1),
-        "-days",
-        "1",
-        "-extfile",
-        name <> ".ext",
-        "-out",
-        name <> ".pem"
-      ])
-
-      run.(["x509", "-in", name <> ".pem", "-outform", "DER", "-out", name <> ".der"])
-
-      run.([
-        "pkcs8",
-        "-topk8",
-        "-nocrypt",
-        "-in",
-        name <> ".key",
-        "-outform",
-        "DER",
-        "-out",
-        name <> ".key.der"
-      ])
-    end
-
-    run.(["x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der"])
-    for p <- Path.wildcard(Path.join(root, "*.key*")), do: File.chmod!(p, 0o600)
-    root
+    Snakepit.Qualification.Certificates.issue!(root, profile, run)
   end
 
   @native_tls ~w(mutual_authentication_and_buffered_plaintext identity_alpn_and_untrusted_chain_refuse candidate_limit_and_original_readiness partial_frame_and_nonreading_write_preserve_end preexpired_operations_do_not_write_a_prefix stale_socket_and_close_do_not_wait_for_peer wrong_role_is_refused_before_acquisition)

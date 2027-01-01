@@ -19,8 +19,7 @@ one session. Protocol settlement never proves cessation of an external effect.
 The transport retains ownership of unresolved OS operations until their real
 completion. A copied or forked runtime is not a new authorized session.
 
-Run source tests from the repository root with
-`python3.13 -B tools/qualify_python_sdk.py --output /absolute/output.json --target x86_64-unknown-linux-gnu --openssl /absolute/path/to/openssl`, substituting the actual native target and installed tool paths. Shared cross-language frame vectors
+From the checkout's `integration/contracts` project run `mix test --include slow test/python_tls_test.exs` for the Python TLS adapter. The native foundation gate supplies fresh credentials and records the full Python SDK inventory. Shared cross-language frame vectors
 are in the repository `contracts` directory and ship in the source distribution.
 Installed-package qualification is coordinated by `mix snakepit.packages` in the
 repository `integration/contracts` project; package creation alone is insufficient.

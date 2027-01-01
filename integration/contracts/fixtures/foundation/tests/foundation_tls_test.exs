@@ -72,8 +72,10 @@ defmodule Foundation.TLSTest do
     end
     # The native Python suite contains actual partial-prefix/body, nonreading
     # writer, TLS WANT/buffer and platform pipe-worker ownership assertions.
+    credentials = S.credentials(ctx, Path.join(ctx.root, "transport-python-pki"), :python)
+    on_exit(fn -> File.rm_rf!(credentials) end)
     output = Path.join(ctx.root, "transport-python.json")
-    Command.run!(ctx.host["tools"]["python"], ["-B", "tools/qualify_python_sdk.py", "--output", output, "--target", ctx.target, "--openssl", ctx.host["tools"]["openssl"]], @root, ctx.env, ctx.logs)
+    Command.run!(ctx.host["tools"]["python"], ["-B", "tools/qualify_python_sdk.py", "--output", output, "--target", ctx.target, "--credentials", credentials, "--openssl", ctx.host["tools"]["openssl"]], @root, ctx.env, ctx.logs)
     report = Files.read_json(output)
     assert report["state"] == "executed_passed" and report["skipped"] == 0
     assert Enum.any?(report["case_ids"], &String.contains?(&1, "test_transport_deadlines"))

@@ -42,25 +42,24 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--target", required=True)
-    parser.add_argument("--openssl", type=Path)
+    parser.add_argument("--openssl", required=True, type=Path)
+    parser.add_argument("--credentials", required=True, type=Path)
     args = parser.parse_args()
     if args.output.exists() or args.output.with_suffix(".log").exists():
         raise SystemExit("qualification keeps every prior round; choose a fresh output path")
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "python/src"))
     sys.path.insert(0, str(root / "python/tests"))
-    from test_tls import TLSNative
-    from tls_fixture import find_openssl
-    openssl = str(args.openssl) if args.openssl else find_openssl()
-    if openssl is None or not Path(openssl).is_absolute() or not Path(openssl).is_file():
-        raise SystemExit("TLS fixtures require an explicit or discoverable actual OpenSSL executable")
-    TLSNative.openssl = openssl
+    from tls_native import TLSNative
+    TLSNative.root = args.credentials
+    openssl = str(args.openssl)
     openssl_version = subprocess.run([openssl, "version"], check=True, capture_output=True, text=True, timeout=10).stdout.strip()
     target, machine = native_machine()
     native_os = machine["os"]
     if sys.version_info < (3, 13) or target != args.target:
         raise SystemExit("actual Python version/native target does not meet the selected coordinate")
     suite = unittest.defaultTestLoader.discover(str(root / "python/tests"))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TLSNative))
     def names(value):
         for test in value:
             if isinstance(test, unittest.TestSuite):

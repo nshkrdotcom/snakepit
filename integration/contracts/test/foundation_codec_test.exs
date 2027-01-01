@@ -2,7 +2,27 @@ defmodule Foundation.CodecTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Frame, Value}
 
+  test "guest trace keeps the core shape and narrows its transport fields" do
+    trace = fn schema ->
+      path = Path.expand("../../../contracts/pit-#{schema}.schema.json", __DIR__)
+      JSON.decode!(File.read!(path))["$defs"]["Trace"] |> Map.delete("description")
+    end
+
+    assert trace.("guest") ==
+             update_in(
+               trace.("core"),
+               ["properties"],
+               &Map.merge(&1, %{
+                 "trace_flags" => %{"const" => "00"},
+                 "tracestate" => %{"type" => "null"},
+                 "metadata" => %{"$ref" => "pit-core.schema.json#/$defs/MapValue"}
+               })
+             )
+  end
+
   test "all authoritative vectors run through the production Frame parser" do
+    assert :ok = Mix.Tasks.Snakepit.Frames.run(["--check"])
+
     corpus =
       File.read!(Path.expand("../../../contracts/frame-vectors.json", __DIR__)) |> JSON.decode!()
 
