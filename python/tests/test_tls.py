@@ -7,51 +7,27 @@ scoped to the actual host, never another architecture.
 from dataclasses import replace
 from pathlib import Path
 import queue
-import os
 import selectors
-import shutil
 import socket
 import ssl
-import subprocess
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+from tls_fixture import issue_certificates
 from snakepit_guest.transport import (ALPN, DeadlineExpired, SocketIO, TLSCredentials,
     TransportConfig, _context, _tls, read_exact, write_all)
 
 
-def find_openssl():
-    if command := shutil.which("openssl"):
-        return command
-    if os.name == "nt" and (git := shutil.which("git")):
-        bundled = Path(git).resolve().parent.parent / "usr/bin/openssl.exe"
-        if bundled.is_file():
-            return str(bundled)
-
-
 class TLSNative(unittest.TestCase):
-    openssl = find_openssl()
+    openssl = None
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="snakepit-tls-")
         self.root = Path(self.directory.name)
         self.addCleanup(self.directory.cleanup)
-        self.assertIsNotNone(self.openssl, "actual TLS fixture requires an available OpenSSL executable")
-        def run(*args):
-            subprocess.run([self.openssl, *args], cwd=self.root, check=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
-        run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", "/CN=snakepit-private-fixture-ca", "-keyout", "ca.key", "-out", "ca.pem")
-        for serial, name in enumerate(("service", "controller"), 1):
-            (self.root / (name + ".ext")).write_text(
-                "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
-                "extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:" + name + ".invalid\n")
-            run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name + ".invalid",
-                "-keyout", name + ".key", "-out", name + ".csr")
-            run("x509", "-req", "-in", name + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-                "-set_serial", str(serial), "-days", "1", "-extfile", name + ".ext", "-out", name + ".pem")
+        issue_certificates(self.root, self.openssl)
         self.opened = []
         self.addCleanup(self.retire)
     def retire(self):

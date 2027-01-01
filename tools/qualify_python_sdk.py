@@ -50,7 +50,8 @@ def main() -> int:
     sys.path.insert(0, str(root / "python/src"))
     sys.path.insert(0, str(root / "python/tests"))
     from test_tls import TLSNative
-    openssl = str(args.openssl) if args.openssl else TLSNative.openssl
+    from tls_fixture import find_openssl
+    openssl = str(args.openssl) if args.openssl else find_openssl()
     if openssl is None or not Path(openssl).is_absolute() or not Path(openssl).is_file():
         raise SystemExit("TLS fixtures require an explicit or discoverable actual OpenSSL executable")
     TLSNative.openssl = openssl
