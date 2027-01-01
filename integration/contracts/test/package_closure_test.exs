@@ -17,8 +17,8 @@ defmodule Snakepit.PackageClosureTest do
   defp temporary do
     path =
       Path.join(
-        System.tmp_dir!(),
-        "snake-package-#{System.unique_integer([:positive, :monotonic])}"
+        Path.expand(System.tmp_dir!()),
+        "snake-package-#{Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)}"
       )
 
     File.mkdir!(path)
@@ -52,9 +52,14 @@ defmodule Snakepit.PackageClosureTest do
           fn name ->
             value =
               cond do
-                name == "hex_version" -> "2.8.0"
-                name in ~w(cargo mix python) -> Path.join(System.tmp_dir!(), "unused-" <> name)
-                true -> "fixture-unused"
+                name == "hex_version" ->
+                  "2.8.0"
+
+                name in ~w(cargo mix python) ->
+                  Path.join(Path.expand(System.tmp_dir!()), "unused-" <> name)
+
+                true ->
+                  "fixture-unused"
               end
 
             {name, value}

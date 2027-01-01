@@ -3,13 +3,19 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
   alias Snakepit.Qualification.{ServiceCapacity, ServiceOwner}
 
   defp python! do
-    name = if match?({:win32, _}, :os.type()), do: "python.exe", else: "python3.13"
-    path = System.find_executable(name) || flunk("Python 3.13 required for service qualification")
-    # Resolve the selection before pinning and copying the actual image.
-    case File.read_link(path) do
-      {:ok, target} -> Path.expand(target, Path.dirname(path))
-      {:error, _} -> path
-    end
+    path =
+      System.find_executable("python3.13") ||
+        flunk("Python 3.13 required for service qualification")
+
+    # Launchers may be regular files. Ask the selected runtime for its real image.
+    {exe, 0} =
+      System.cmd(path, [
+        "-I",
+        "-c",
+        "import os,sys; assert sys.version_info[:2] == (3,13); print(os.path.realpath(sys.executable))"
+      ])
+
+    Path.expand(String.trim(exe))
   end
 
   defp fixture!(barrier_port \\ nil) do
@@ -17,7 +23,7 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
 
     directory =
       Path.join(
-        System.tmp_dir!(),
+        Path.expand(System.tmp_dir!()),
         "pit-service-owner-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
       )
 
@@ -44,7 +50,7 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
 
     root =
       Path.join(
-        System.tmp_dir!(),
+        Path.expand(System.tmp_dir!()),
         "pit-service-image-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
       )
 

@@ -2,29 +2,18 @@ defmodule Snakepit.Qualification.Packages.Command do
   @moduledoc false
   alias Snakepit.Qualification.Packages.Files, as: F
   @max_output 8_388_608
-  def launcher(executable, args, platform \\ :os.type()) do
-    if match?({:win32, _}, platform) and
-         String.downcase(Path.extname(executable)) in [".bat", ".cmd"] do
-      # Mix is distributed as a command script on native Windows. All variable
-      # data goes in pinned files; command-script arguments are finite file paths
-      # and flags, never an interpolated language program or shell metacharacter.
-      for argument <- [executable | args] do
+
+  # ERTS handles Windows batch files. Reject command expansion in their inputs.
+  defp check_arguments!(program, args) do
+    if match?({:win32, _}, :os.type()) and
+         String.downcase(Path.extname(program)) in [".bat", ".cmd"] do
+      for argument <- [program | args] do
         if String.contains?(argument, ["\"", "%", "!", "^", "&", "|", "<", ">", "\r", "\n"]),
           do:
             F.fail(
               "Windows command-script argument needs a metacharacter-free path or file input"
             )
       end
-
-      command = "\"" <> Enum.map_join([executable | args], " ", &("\"" <> &1 <> "\"")) <> "\""
-
-      shell =
-        System.find_executable("cmd.exe") ||
-          F.fail("native Windows command processor unavailable")
-
-      {shell, ["/D", "/S", "/C", command]}
-    else
-      {executable, args}
     end
   end
 
@@ -32,7 +21,7 @@ defmodule Snakepit.Qualification.Packages.Command do
     do: run!(program, args, cwd, env || ctx.env, ctx.logs, timeout)
 
   def run!(program, args, cwd, env, logs, timeout \\ 1_800_000) do
-    {exe, argv} = launcher(program, args)
+    check_arguments!(program, args)
     digest = F.sha(F.read(program))
 
     environment =
@@ -42,12 +31,12 @@ defmodule Snakepit.Qualification.Packages.Command do
     deadline = System.monotonic_time(:millisecond) + timeout
 
     port =
-      Port.open({:spawn_executable, exe}, [
+      Port.open({:spawn_executable, program}, [
         :binary,
         :use_stdio,
         :exit_status,
         :hide,
-        args: argv,
+        args: args,
         cd: cwd,
         env: environment
       ])
