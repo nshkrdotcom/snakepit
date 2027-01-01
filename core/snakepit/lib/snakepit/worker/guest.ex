@@ -457,6 +457,14 @@ defmodule Snakepit.Worker.Guest do
   end
 
   def handle_info(
+        {port, {:exit_status, _}} = receipt,
+        %{carrier_retirement: %{resource: {Carrier.LocalPort, %{port: port}}, pid: pid}} = shell
+      ) do
+    send(pid, receipt)
+    {:noreply, shell}
+  end
+
+  def handle_info(
         {:carrier_retired, pid, result},
         %{carrier_retirement: %{pid: pid} = entry} = shell
       ),
@@ -916,7 +924,9 @@ defmodule Snakepit.Worker.Guest do
         send(owner, {:carrier_retired, self(), result})
       end)
 
-    handoff = Carrier.handoff(module, state, pid)
+    # Peer EOF can queue exit_status here before close starts. Keep the relay
+    # connected to this owner until exit and forward its receipt to the waiter.
+    handoff = if module == Carrier.LocalPort, do: :ok, else: Carrier.handoff(module, state, pid)
     send(pid, {:carrier_retire, token, handoff})
 
     %{

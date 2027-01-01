@@ -625,54 +625,46 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(s, _), do: s
 
   defp grant(s, owner, token, request, deadline) do
-    {monitor, s} = caller_watch(s, owner)
-    {timer, s} = timer(s, deadline)
+    with native when native in [:ok, :refresh] <- Authority.grant(s.now, deadline, s.lease),
+         guest when guest in [:ok, :refresh] <- guest_grant(s.guest_grant, s.now, deadline) do
+      {monitor, s} = caller_watch(s, owner)
+      {timer, s} = timer(s, deadline)
 
-    caller = %{
-      owner: owner,
-      token: token,
-      request: request,
-      deadline: deadline,
-      monitor: monitor,
-      timer: timer,
-      dispatched: false,
-      stage: :preparing,
-      definition: nil,
-      operation: nil
-    }
+      caller = %{
+        owner: owner,
+        token: token,
+        request: request,
+        deadline: deadline,
+        monitor: monitor,
+        timer: timer,
+        dispatched: false,
+        stage: :preparing,
+        definition: nil,
+        operation: nil
+      }
 
-    maintenance =
-      (s.lease != nil and
-         (s.packet != nil or s.lease.pending or MapSet.member?(s.reading, :stdout))) or
-        (s.guest_grant != nil and (s.guest_grant.pending or s.guest_grant.due))
+      maintenance =
+        (s.lease != nil and
+           (s.packet != nil or s.lease.pending or MapSet.member?(s.reading, :stdout))) or
+          (s.guest_grant != nil and (s.guest_grant.pending or s.guest_grant.due))
 
-    decision =
       cond do
-        not GuestSession.usable?(s.guest_grant, s.now, deadline) and
-            s.guest_grant.mode != "managed_lease" ->
-          {:error, Error.new(:grant_expired)}
-
-        maintenance ->
-          :refresh
-
-        not GuestSession.usable?(s.guest_grant, s.now, deadline) ->
-          :refresh
-
-        true ->
-          Authority.grant(s.now, deadline, s.lease)
+        maintenance -> %{s | refreshing: caller}
+        native == :refresh or guest == :refresh -> renew_native(%{s | refreshing: caller})
+        true -> prepare(%{s | active: caller}, request, owner)
       end
-
-    case decision do
-      :ok ->
-        prepare(%{s | active: caller}, request, owner)
-
-      :refresh ->
-        next = %{s | refreshing: caller}
-        if maintenance, do: next, else: renew_native(next)
-
-      {:error, error} ->
-        finish_call(%{s | active: caller}, Outcome.rejected(request, error))
+    else
+      {:error, error} -> reject(s, token, request, error)
     end
+  end
+
+  defp guest_grant(%{mode: "managed_lease"} = grant, now, deadline),
+    do: Authority.grant(now, deadline, grant)
+
+  defp guest_grant(grant, now, deadline) do
+    if GuestSession.usable?(grant, now, deadline),
+      do: :ok,
+      else: {:error, Error.new(:grant_expired)}
   end
 
   defp prepared(next, result) do

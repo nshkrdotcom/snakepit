@@ -172,7 +172,7 @@ defmodule Snakepit.Core.Authority do
     needed = deadline + lease.reserve
 
     cond do
-      needed < lease.until -> :ok
+      needed < min(lease.until, lease.hard) -> :ok
       needed < min(lease.hard, now + lease.ttl) -> :refresh
       true -> {:error, Error.new(:insufficient_lease)}
     end

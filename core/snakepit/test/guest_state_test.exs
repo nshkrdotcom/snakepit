@@ -62,6 +62,22 @@ defmodule Snakepit.Worker.Guest.StateTest do
     {state, token}
   end
 
+  test "an impossible budget is refused before renewal, even during maintenance" do
+    short = %{Fixture.grant(1000) | until: 999}
+    token = make_ref()
+
+    for {lease, guest} <- [{nil, short}, {%{short | pending: true}, Fixture.grant()}] do
+      state = %{base() | phase: :ready, lease: lease, guest_grant: guest}
+      {next, effects} = step(state, {:offer, self(), token, request(), 1001, true})
+
+      assert {:deliver, ^token, %{status: :rejected, error: %{code: :insufficient_lease}}} =
+               List.keyfind(effects, :deliver, 0)
+
+      assert next.refreshing == nil and next.active == nil
+      assert next.lease == lease and next.guest_grant == guest
+    end
+  end
+
   test "captured stdout invalidates a local session" do
     sub = make_ref()
 
