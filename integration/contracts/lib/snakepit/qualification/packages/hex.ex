@@ -159,14 +159,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
 
       projection = projection!(ctx, package, stage, generated)
 
-      selected_env = [
-        {"MIX_ENV", "package"},
-        {"SUB_DEPENDENCIES", "packages"},
-        {"SUB_NATIVE_MODE", "none"}
-      ]
-
-      keys = Enum.map(selected_env, &elem(&1, 0))
-      env = selected_env ++ Enum.reject(ctx.env, &(elem(&1, 0) in keys))
+      env = List.keystore(ctx.env, "MIX_ENV", 0, {"MIX_ENV", "package"})
 
       tarball =
         Path.join([
@@ -238,16 +231,34 @@ defmodule Snakepit.Qualification.Packages.Hex do
     """
 
     File.write!(Path.join(root, "mix.exs"), source)
+
+    if "sub" in selected do
+      mode =
+        case graph["native_mode"] do
+          "source" -> :source
+          "prebuilt" -> :prebuilt
+          "none" -> :none
+        end
+
+      variant = if ctx.native["variant"] == "lean", do: :lean, else: :full
+      store = Path.join(root, "native-installations")
+      File.mkdir_p!(Path.join(root, "config"))
+
+      File.write!(
+        Path.join(root, "config/config.exs"),
+        """
+        import Config
+        config :sub, native: #{inspect(mode)}, native_variant: #{inspect(variant)}, native_install_root: #{inspect(store)}
+        """
+      )
+    end
+
     host_inputs = Generated.stage!(ctx.host_inputs, root, graph, ctx.native)
 
     selected_env = [
       {"MIX_ENV", "package"},
-      {"SUB_DEPENDENCIES", "packages"},
-      {"SUB_NATIVE_MODE", graph["native_mode"]},
-      {"SUB_TARGET", ctx.native["target"]},
-      {"SUB_OFFLINE", "1"},
+      {"CARGO_NET_OFFLINE", "true"},
       {"CARGO_TARGET_DIR", Path.join(root, "native-target")},
-      {"SUB_NATIVE_INSTALL_ROOT", Path.join(root, "native-installations")},
       {"HEX_OFFLINE", "1"}
     ]
 
@@ -273,6 +284,19 @@ defmodule Snakepit.Qualification.Packages.Hex do
           ["compile", "--no-optional-deps", "--warnings-as-errors"]
         ],
         do: Command.package!(ctx, ctx.tools["mix"], args, root, env)
+
+    if "sub" in selected and graph["native_mode"] != "none" do
+      for product <- ["subd", "subd_ind"] do
+        receipt =
+          Files.read_json(
+            Path.join(root, "_build/package/lib/sub/priv/installed-#{product}.json")
+          )
+
+        unless receipt["target"] == ctx.native["target"] and
+                 receipt["variant"] == ctx.native["variant"],
+               do: Files.fail("detached native selection mismatch for #{product}")
+      end
+    end
 
     probe = """
     deps = Mix.Dep.load_on_environment([]) |> Enum.map(fn d -> %{app: Atom.to_string(d.app), path: d.opts[:dest], scm: inspect(d.scm)} end)
