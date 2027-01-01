@@ -82,27 +82,6 @@ fn pair() -> (Tls, Tls) {
         .expect("original handshake worker must retire");
     (client.unwrap(), server)
 }
-fn client_with_alpn(config: &TlsConfig, alpn: &[u8], deadline: Instant) -> io::Result<Tls> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| invalid())?
-        .with_root_certificates(roots(config)?)
-        .with_client_auth_cert(certificates(config)?, key(config)?)
-        .map_err(|_| invalid())?;
-    tls.alpn_protocols = vec![alpn.to_vec()];
-    tls.enable_early_data = false;
-    let connection = ClientConnection::new(
-        Arc::new(tls),
-        ServerName::try_from(config.peer_name.clone()).map_err(|_| invalid())?,
-    )
-    .map_err(|_| invalid())?;
-    let stream = TcpStream::connect_timeout(
-        &SocketAddr::new(numeric(&config.address, false)?, config.port),
-        remaining(deadline)?,
-    )?;
-    Tls::handshake(Connection::Client(connection), stream, config, deadline)
-}
 fn dispose(result: io::Result<Tls>, deadline: Instant) {
     if let Ok(mut peer) = result {
         let _ = peer.retire(deadline);
@@ -211,7 +190,7 @@ fn native_tls_identity_alpn_and_untrusted_chain_refuse() {
             client_config.trust_roots_der = vec![fixture("other.der")];
         }
         let client = if attack == "alpn" {
-            client_with_alpn(&client_config, b"snakepit-guest/3", deadline)
+            Tls::dial_with_alpn(&client_config, deadline, b"snakepit-guest/3")
         } else {
             Tls::dial(&client_config, deadline)
         };
@@ -251,7 +230,8 @@ fn native_tls_candidate_limit_and_original_readiness() {
     })));
     for expected in 1..=4 {
         assert!(
-            client_with_alpn(&config(TlsRole::Dial, selected_port), b"wrong/1", deadline).is_err()
+            Tls::dial_with_alpn(&config(TlsRole::Dial, selected_port), deadline, b"wrong/1")
+                .is_err()
         );
         assert_eq!(
             events.recv_timeout(remaining(deadline).unwrap()).unwrap(),

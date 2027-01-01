@@ -15,6 +15,18 @@ use std::{
     time::Instant,
 };
 
+const ALPN: &[u8] = b"snakepit-guest/4";
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // Pin the same provider as the Sub agent regardless of the embedding process.
+    #[expect(
+        deprecated,
+        reason = "The supported ring profile uses classical key exchange"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    Arc::new(provider)
+}
+
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
@@ -111,7 +123,7 @@ impl Tls {
         }
         remaining(end)?;
         if value.connection.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
-            || value.connection.alpn_protocol() != Some(b"snakepit-guest/4".as_slice())
+            || value.connection.alpn_protocol() != Some(ALPN)
         {
             return Err(permission());
         }
@@ -134,19 +146,22 @@ impl Tls {
         Ok(value)
     }
     pub(crate) fn dial(config: &TlsConfig, end: Instant) -> io::Result<Self> {
+        Self::dial_with_alpn(config, end, ALPN)
+    }
+
+    fn dial_with_alpn(config: &TlsConfig, end: Instant, alpn: &[u8]) -> io::Result<Self> {
         if config.role != TlsRole::Dial || config.port == 0 {
             return Err(invalid());
         }
         let host = numeric(&config.address, false)?;
         let name = ServerName::try_from(config.peer_name.clone()).map_err(|_| invalid())?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut tls = ClientConfig::builder_with_provider(provider)
+        let mut tls = ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| invalid())?
             .with_root_certificates(roots(config)?)
             .with_client_auth_cert(certificates(config)?, key(config)?)
             .map_err(|_| invalid())?;
-        tls.alpn_protocols = vec![b"snakepit-guest/4".to_vec()];
+        tls.alpn_protocols = vec![alpn.to_vec()];
         tls.enable_early_data = false;
         let stream =
             TcpStream::connect_timeout(&SocketAddr::new(host, config.port), remaining(end)?)?;
@@ -205,7 +220,7 @@ impl Listener {
         if config.role != TlsRole::Accept || config.expected_peer_leaf_sha256.is_none() {
             return Err(invalid());
         }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = provider();
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots(config)?),
             Arc::clone(&provider),
@@ -218,7 +233,7 @@ impl Listener {
             .with_client_cert_verifier(verifier)
             .with_single_cert(certificates(config)?, key(config)?)
             .map_err(|_| invalid())?;
-        tls.alpn_protocols = vec![b"snakepit-guest/4".to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.max_early_data_size = 0;
         remaining(_end)?;
         let socket = TcpListener::bind(SocketAddr::new(
