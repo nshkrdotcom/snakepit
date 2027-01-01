@@ -261,6 +261,9 @@ impl Listener {
             match listener.accept() {
                 Ok((stream, _)) => {
                     self.count += 1;
+                    // Winsock inherits the listener mode. DeadlineTcp uses
+                    // blocking streams with the remaining budget per syscall.
+                    stream.set_nonblocking(false)?;
                     let connection =
                         ServerConnection::new(Arc::clone(&self.tls)).map_err(|_| invalid())?;
                     return Tls::handshake(

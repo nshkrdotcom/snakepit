@@ -149,6 +149,7 @@ impl DeadlineIo for Pipe {
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::os::windows::io::AsRawHandle;
     use std::{
         fs::File,
         sync::{
@@ -158,13 +159,7 @@ mod win {
         },
         thread::{self, JoinHandle},
     };
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::{
-            Threading::{GetCurrentThreadId, OpenThread, THREAD_SYNCHRONIZE, THREAD_TERMINATE},
-            IO::CancelSynchronousIo,
-        },
-    };
+    use windows_sys::Win32::System::IO::CancelSynchronousIo;
     enum Command {
         Read(u64, Vec<u8>),
         Write(u64, Vec<u8>),
@@ -189,7 +184,6 @@ mod win {
         commands: SyncSender<Command>,
         completions: Receiver<Completion>,
         join: Option<JoinHandle<()>>,
-        thread_handle: usize,
         retired: Arc<AtomicBool>,
         generation: u64,
         #[cfg(test)]
@@ -207,7 +201,6 @@ mod win {
             }
         }
         fn normalize(read: &File, write: Option<&File>) -> io::Result<()> {
-            use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
             for file in std::iter::once(read).chain(write) {
                 // SAFETY: exact owned file handles are live; no descendant may
@@ -246,20 +239,8 @@ mod win {
                         let _ = entered.send(());
                         let _ = release.recv();
                     }
-                    // SAFETY: the handle names this exact live worker thread. It is
-                    // retained by the driver until actual join, never a reused ID.
-                    let handle = unsafe {
-                        OpenThread(
-                            THREAD_TERMINATE | THREAD_SYNCHRONIZE,
-                            0,
-                            GetCurrentThreadId(),
-                        )
-                    };
-                    let _ = started.send(handle as usize);
+                    let _ = started.send(());
                     let (mut read, mut write) = (read, write);
-                    if handle.is_null() {
-                        return;
-                    }
                     while let Ok(cmd) = rx.recv() {
                         if stop.load(Ordering::Acquire) {
                             break;
@@ -330,42 +311,23 @@ mod win {
                 commands: tx,
                 completions: result,
                 join: Some(join),
-                thread_handle: 0,
                 retired,
                 generation: 0,
                 #[cfg(test)]
                 cancelled,
             };
-            match ready.recv_timeout(
-                end.checked_duration_since(Instant::now())
-                    .unwrap_or_default(),
-            ) {
-                Ok(handle) if handle != 0 && Instant::now() < end => state.thread_handle = handle,
-                observed => {
-                    // Deadline closes startup admission before any command can
-                    // run. Keep the exact join and the readiness receiver so a
-                    // late OpenThread result remains owned, never detached.
-                    state.retired.store(true, Ordering::Release);
-                    if let Ok(handle) = observed {
-                        state.thread_handle = handle;
-                    }
-                    #[cfg(test)]
-                    if let Some(notify) = state.cancelled.as_ref() {
-                        let _ = notify.send((0, 0));
-                    }
-                    let joined = state.finish();
-                    if let Ok(handle) = ready.try_recv() {
-                        // SAFETY: readiness owns this one late OpenThread
-                        // result, and finish has observed actual worker join.
-                        if handle != 0 {
-                            unsafe {
-                                CloseHandle(handle as _);
-                            }
-                        }
-                    }
-                    joined?;
-                    return Err(io::ErrorKind::TimedOut.into());
+            if ready
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .is_err()
+                || Instant::now() >= end
+            {
+                state.retired.store(true, Ordering::Release);
+                #[cfg(test)]
+                if let Some(notify) = state.cancelled.as_ref() {
+                    let _ = notify.send((0, 0));
                 }
+                state.finish()?;
+                return Err(io::ErrorKind::TimedOut.into());
             }
             Ok(state)
         }
@@ -410,8 +372,9 @@ mod win {
                 Ok(result) => self.accept_completion(result, end),
                 Err(_) => {
                     self.retired.store(true, Ordering::Release);
-                    // SAFETY: exact worker handle remains live until finish.
-                    let accepted = unsafe { CancelSynchronousIo(self.thread_handle as _) };
+                    let worker = self.join.as_ref().expect("active pipe owns its worker");
+                    // SAFETY: JoinHandle owns this exact thread until finish joins it.
+                    let accepted = unsafe { CancelSynchronousIo(worker.as_raw_handle() as _) };
                     #[cfg(test)]
                     if let Some(notify) = self.cancelled.as_ref() {
                         let error = if accepted == 0 {
@@ -456,20 +419,10 @@ mod win {
         fn finish(&mut self) -> io::Result<()> {
             self.retired.store(true, Ordering::Release);
             let _ = self.commands.try_send(Command::Close);
-            let joined = if let Some(join) = self.join.take() {
-                join.join()
-                    .map_err(|_| io::Error::from(io::ErrorKind::Other))
-            } else {
-                Ok(())
-            };
-            if self.thread_handle != 0 {
-                // SAFETY: worker joined; this retained handle is owned once.
-                unsafe {
-                    CloseHandle(self.thread_handle as _);
-                }
-                self.thread_handle = 0;
+            if let Some(join) = self.join.take() {
+                join.join().map_err(|_| io::ErrorKind::Other)?;
             }
-            joined
+            Ok(())
         }
     }
     impl DeadlineIo for Pipe {
@@ -500,7 +453,7 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::{
             Foundation::{
                 GetHandleInformation, SetHandleInformation, ERROR_NOT_FOUND, HANDLE_FLAG_INHERIT,
@@ -518,6 +471,14 @@ mod win {
         fn live(handle: usize) -> bool {
             let mut flags = 0;
             (unsafe { GetHandleInformation(handle as _, &mut flags) }) != 0
+        }
+        // Handle values can be reused immediately by concurrent workers.
+        // Only the original peer witnesses that its final reader has closed.
+        fn assert_reader_closed(mut writer: File) {
+            assert_eq!(
+                writer.write_all(b"x").unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
         }
         fn cancellation_history(before_entry: bool) {
             let (reader, mut writer) = pair();
@@ -543,7 +504,7 @@ mod win {
             )
             .unwrap();
             let retired = Arc::clone(&pipe.retired);
-            let thread_handle = pipe.thread_handle;
+            let thread_handle = pipe.join.as_ref().unwrap().as_raw_handle() as usize;
             let caller = thread::spawn(move || {
                 let result = pipe.read(&mut [0u8; 1], Instant::now() + Duration::from_millis(200));
                 assert!(result_tx.send((result.map_err(|e| e.kind()), pipe)).is_ok());
@@ -580,8 +541,7 @@ mod win {
                 result_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert_eq!(result.unwrap_err(), io::ErrorKind::TimedOut);
             caller.join().unwrap();
-            assert!(!live(raw));
-            assert!(!live(thread_handle));
+            assert_reader_closed(writer);
             assert!(retired_pipe.join.is_none());
             let generation = retired_pipe.generation;
             assert_eq!(
@@ -602,7 +562,7 @@ mod win {
             cancellation_history(true);
         }
         #[test]
-        fn startup_deadline_retains_original_files_and_late_thread_handle_until_join() {
+        fn startup_deadline_retains_original_files_until_worker_join() {
             let (reader, writer) = pair();
             let raw = reader.as_raw_handle() as usize;
             let (started_tx, started_rx) = mpsc::sync_channel(1);
@@ -646,18 +606,15 @@ mod win {
                 Err(io::ErrorKind::TimedOut)
             );
             caller.join().unwrap();
-            assert!(!live(raw));
-            drop(writer);
+            assert_reader_closed(writer);
         }
         #[test]
         fn expired_startup_refuses_before_worker_allocation() {
             let (reader, writer) = pair();
-            let raw = reader.as_raw_handle() as usize;
             assert!(
                 matches!(Pipe::new(reader,None,Instant::now()),Err(e) if e.kind()==io::ErrorKind::TimedOut)
             );
-            assert!(!live(raw));
-            drop(writer);
+            assert_reader_closed(writer);
         }
         #[test]
         fn completed_read_observed_after_original_end_retires_exact_worker() {
@@ -665,7 +622,7 @@ mod win {
             let raw = reader.as_raw_handle() as usize;
             let mut pipe =
                 Pipe::new(reader, None, Instant::now() + Duration::from_secs(2)).unwrap();
-            let thread_handle = pipe.thread_handle;
+            let thread_handle = pipe.join.as_ref().unwrap().as_raw_handle() as usize;
             pipe.generation = 1;
             pipe.commands.send(Command::Read(1, vec![0; 1])).unwrap();
             writer.write_all(b"x").unwrap();
@@ -681,8 +638,7 @@ mod win {
                 Err(error) if error.kind()==io::ErrorKind::TimedOut));
             assert!(pipe.retired.load(Ordering::Acquire));
             assert!(pipe.join.is_none());
-            assert!(!live(raw));
-            assert!(!live(thread_handle));
+            assert_reader_closed(writer);
             assert_eq!(
                 pipe.read(&mut [0u8; 1], Instant::now() + Duration::from_secs(1))
                     .unwrap_err()
@@ -694,7 +650,6 @@ mod win {
         #[test]
         fn replacement_uses_same_worker_and_clears_inheritance_before_dispatch() {
             let (first, old_writer) = pair();
-            let old_raw = first.as_raw_handle() as usize;
             let (new_reader, new_writer) = pair();
             // Independent channels are enough for replacement ownership; only
             // the new reader is touched, and it is never waited for here.
@@ -706,18 +661,16 @@ mod win {
                 0
             );
             let mut pipe = Pipe::new(first, None, Instant::now() + Duration::from_secs(1)).unwrap();
-            let original_worker = pipe.thread_handle;
+            let original_worker = pipe.join.as_ref().unwrap().thread().id();
             pipe.replace(new_reader, None, Instant::now() + Duration::from_secs(1))
                 .unwrap();
-            assert_eq!(pipe.thread_handle, original_worker);
-            assert!(!live(old_raw));
+            assert_eq!(pipe.join.as_ref().unwrap().thread().id(), original_worker);
+            assert_reader_closed(old_writer);
             let mut flags = 0;
             assert_ne!(unsafe { GetHandleInformation(new_raw as _, &mut flags) }, 0);
             assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
             pipe.retire(Instant::now()).unwrap();
-            assert!(!live(new_raw));
-            drop(old_writer);
-            drop(new_writer);
+            assert_reader_closed(new_writer);
         }
     }
 }
