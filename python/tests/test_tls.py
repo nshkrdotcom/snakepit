@@ -22,15 +22,25 @@ from snakepit_guest.transport import (ALPN, DeadlineExpired, SocketIO, TLSCreden
     TransportConfig, _context, _tls, read_exact, write_all)
 
 
+def find_openssl():
+    if command := shutil.which("openssl"):
+        return command
+    if os.name == "nt" and (git := shutil.which("git")):
+        bundled = Path(git).resolve().parent.parent / "usr/bin/openssl.exe"
+        if bundled.is_file():
+            return str(bundled)
+
+
 class TLSNative(unittest.TestCase):
+    openssl = find_openssl()
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="snakepit-tls-")
         self.root = Path(self.directory.name)
         self.addCleanup(self.directory.cleanup)
-        openssl = os.environ.get("SNAKEPIT_TEST_OPENSSL") or shutil.which("openssl")
-        self.assertIsNotNone(openssl, "actual TLS fixture requires an available OpenSSL executable")
+        self.assertIsNotNone(self.openssl, "actual TLS fixture requires an available OpenSSL executable")
         def run(*args):
-            subprocess.run([openssl, *args], cwd=self.root, check=True,
+            subprocess.run([self.openssl, *args], cwd=self.root, check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
         run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=snakepit-private-fixture-ca", "-keyout", "ca.key", "-out", "ca.pem")

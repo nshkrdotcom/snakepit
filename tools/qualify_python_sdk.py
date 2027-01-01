@@ -6,7 +6,6 @@ import io
 import json
 from pathlib import Path
 import os
-import shutil
 import subprocess
 import sys
 import unittest
@@ -48,17 +47,18 @@ def main() -> int:
     if args.output.exists() or args.output.with_suffix(".log").exists():
         raise SystemExit("qualification keeps every prior round; choose a fresh output path")
     root = Path(__file__).resolve().parents[1]
-    openssl = str(args.openssl) if args.openssl else shutil.which("openssl")
+    sys.path.insert(0, str(root / "python/src"))
+    sys.path.insert(0, str(root / "python/tests"))
+    from test_tls import TLSNative
+    openssl = str(args.openssl) if args.openssl else TLSNative.openssl
     if openssl is None or not Path(openssl).is_absolute() or not Path(openssl).is_file():
         raise SystemExit("TLS fixtures require an explicit or discoverable actual OpenSSL executable")
-    os.environ["SNAKEPIT_TEST_OPENSSL"] = openssl
+    TLSNative.openssl = openssl
     openssl_version = subprocess.run([openssl, "version"], check=True, capture_output=True, text=True, timeout=10).stdout.strip()
     target, machine = native_machine()
     native_os = machine["os"]
     if sys.version_info < (3, 13) or target != args.target:
         raise SystemExit("actual Python version/native target does not meet the selected coordinate")
-    sys.path.insert(0, str(root / "python/src"))
-    sys.path.insert(0, str(root / "python/tests"))
     suite = unittest.defaultTestLoader.discover(str(root / "python/tests"))
     def names(value):
         for test in value:
