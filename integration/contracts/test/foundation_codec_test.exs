@@ -1,7 +1,6 @@
 defmodule Foundation.CodecTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Frame, Value}
-  @tag foundation_witness: "Q16.codec.corpus"
   test "all authoritative vectors run through the production Frame parser" do
     corpus = File.read!(Path.expand("../../../contracts/frame-vectors.json", __DIR__)) |> JSON.decode!()
     requests = Map.new(corpus["vectors"], &{&1["name"], &1["metadata"]})
@@ -17,7 +16,6 @@ defmodule Foundation.CodecTest do
     end
     assert length(corpus["vectors"]) >= 65
   end
-  @tag foundation_witness: "Q16.codec.aggregate"
   test "neutral bigint and cumulative node/byte boundaries remain distinct" do
     wide = Integer.pow(2, 256)
     assert {:ok, encoded} = Value.encode(wide)
@@ -28,7 +26,6 @@ defmodule Foundation.CodecTest do
     invalid_count = <<9::32, "PG3", 0, 7, 4_294_967_295::32>>
     assert :error = Frame.decode(invalid_count)
   end
-  @tag foundation_witness: "Q16.codec.coalesced"
   test "coalesced frames retain complete boundaries and finite drain budget" do
     message = %{"type" => "string", "value" => String.duplicate("x", 90)}
     frame = Frame.encode(message)

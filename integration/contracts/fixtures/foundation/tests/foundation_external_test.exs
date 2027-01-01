@@ -53,12 +53,9 @@ defmodule Foundation.ExternalTest do
       GenServer.stop(endpoint)
     after S.cleanup(service) end
   end
-  @tag foundation_witness: "Q20.external.python"
   test "installed Python SDK serves copied semantics over actual mTLS without Sub", %{services: ctx}, do: positive(ctx, :python)
-  @tag foundation_witness: "Q20.external.rust"
   test "extracted Rust SDK serves copied semantics over actual mTLS without Sub", %{services: ctx}, do: positive(ctx, :rust)
 
-  @tag foundation_witness: "Q20.external.no_kill"
   test "late terminal delivery refines only retained metadata and Endpoint has no external kill right", %{services: ctx} do
     for language <- [:python, :rust] do
       service = S.start(ctx, language)
@@ -121,7 +118,6 @@ defmodule Foundation.ExternalTest do
     end
   end
 
-  @tag foundation_witness: "Q20.external.one_shot"
   test "fresh processes refuse second serving after failed cleanup, expiry, transport loss and partial factory failure", %{services: ctx} do
     for language <- [:python, :rust], cause <- [:unresolved, :expiry, :transport, :factory] do
       options = case cause do

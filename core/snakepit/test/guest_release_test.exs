@@ -153,9 +153,9 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
         )
 
       assert map_size(done.handles) == 32 - count
-      assert %{delivery_status: :completed, execution_status: :completed} = done.last_outcome
+      assert %{delivery_status: :completed, execution_status: :completed} = done.recent_attempt
       assert Enum.any?(effects, &match?({:deliver, _, %Outcome{status: :completed, value: nil}}, &1))
-      refute Map.has_key?(done.last_outcome, :value)
+      refute Map.has_key?(done.recent_attempt, :value)
     end
   end
 

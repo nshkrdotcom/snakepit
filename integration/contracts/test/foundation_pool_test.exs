@@ -11,7 +11,6 @@ defmodule Foundation.PoolTest do
   use ExUnit.Case, async: true
   alias Snakepit.Worker.Endpoint
   alias Foundation.Support, as: F
-  @tag foundation_witness: "Q15.debt.original"
   test "new current domain preserves old physical obligation while copied current work remains eligible" do
     [old, fresh] = Enum.map(1..2, fn _ -> F.id() end)
     incarnations = start_supervised!({Agent, fn -> [old, fresh] end})
@@ -26,7 +25,6 @@ defmodule Foundation.PoolTest do
     assert Endpoint.status(endpoint).unresolved_cleanup_count == 1
     assert length(F.history(book)) == 2
   end
-  @tag foundation_witness: "Q15.debt.third_domain"
   test "current plus one unresolved domain refuses third before provider creation" do
     identities = Enum.map(1..3, fn _ -> F.id() end)
     incarnations = start_supervised!({Agent, fn -> identities end})
@@ -39,7 +37,6 @@ defmodule Foundation.PoolTest do
     assert Agent.get(incarnations, & &1) == [List.last(identities)]
     assert length(F.history(book)) == 2
   end
-  @tag foundation_witness: "Q15.debt.independent"
   test "one uncertain member does not consume a separately owned sibling's capacity" do
     {lost, lost_book} = F.endpoint()
     {sibling, sibling_book} = F.endpoint()
@@ -60,7 +57,6 @@ defmodule Foundation.PoolTest do
     {endpoint, book, original, identities}
   end
 
-  @tag foundation_witness: "Q15.debt.reclamation_authority"
   test "wrong fence, current principal, missing verifier and insufficient receipt retain original debt" do
     principal = start_supervised!({Agent, fn -> Snakepit.Core.Principal.local() end}, id: make_ref())
     parent = self()
@@ -88,7 +84,6 @@ defmodule Foundation.PoolTest do
     assert Endpoint.status(without_verifier).unresolved_cleanup_count == 1
   end
 
-  @tag foundation_witness: "Q15.debt.exact_release"
   test "sufficient original release permits a third incarnation while preserving current uncertainty" do
     verifier = fn original, evidence, subject ->
       if subject == Snakepit.Core.Principal.local() and evidence["fence"] == original.fence and
@@ -110,7 +105,6 @@ defmodule Foundation.PoolTest do
     assert length(F.history(book)) == 2
   end
 
-  @tag foundation_witness: "Q15.debt.blocked_verifier"
   test "verifier timeout retains one charged task and inlet until actual late completion" do
     parent = self()
     verifier = fn original, _, subject ->

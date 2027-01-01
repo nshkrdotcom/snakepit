@@ -1,9 +1,9 @@
 defmodule Snakepit.Qualification.Packages.Cargo do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Files, NativeScope}
+  alias Snakepit.Qualification.Packages.{Files, Command}
   @names ~w(snakepit-wire snakepit-guest snakebridge-guest)
   defp machine(ctx, args, directory) do
-    NativeScope.run!(ctx, ctx.tools["cargo"], args, directory)
+    Command.package!(ctx, ctx.tools["cargo"], args, directory)
   end
   defp q(s), do: JSON.encode!(s)
   defp value(v) when is_binary(v) or is_number(v) or is_boolean(v), do: JSON.encode!(v)
@@ -99,11 +99,11 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     end)
     File.write!(Path.join(root,"Cargo.toml"),table("workspace",[{"resolver","2"},{"members",@names}]))
     args=["--manifest-path",Path.join(root,"Cargo.toml")]
-    NativeScope.run!(ctx, ctx.tools["cargo"],["generate-lockfile"]++args++["--offline"],root,ctx.env)
+    Command.package!(ctx, ctx.tools["cargo"],["generate-lockfile"]++args++["--offline"],root,ctx.env)
     {staged,_}=machine(ctx,["metadata"]++args++["--offline","--no-deps","--format-version=1"],root)
     compare_metadata!(selected,Files.json(staged)["packages"])
     build=Path.join(ctx.output,"cargo-build")
-    NativeScope.run!(ctx, ctx.tools["cargo"],["package"]++args++["--workspace","--registry","crates-io","--offline","--no-verify","--target-dir",build],root,ctx.env)
+    Command.package!(ctx, ctx.tools["cargo"],["package"]++args++["--workspace","--registry","crates-io","--offline","--no-verify","--target-dir",build],root,ctx.env)
     provenance = Path.join(ctx.output, "preparation")
     File.mkdir_p!(provenance)
     lock = Path.join(provenance, "cargo-workspace.lock")
@@ -192,9 +192,9 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     patches=Enum.map(artifacts,fn a -> table("patch.crates-io."<>q(a["name"]),[{"path",a["root"]}]) end)
     File.write!(Path.join(root,"Cargo.toml"),[table("package",[{"name",if(tls?,do: "package_tls_consumer",else: "package_local_consumer")},{"version","0.0.0"},{"edition","2021"}]),deps,patches])
     Files.copy_files!(ctx.fixtures,Path.join(root,"src"),["lib.rs"])
-    NativeScope.run!(ctx, ctx.tools["cargo"],["generate-lockfile","--offline"],root,ctx.env)
+    Command.package!(ctx, ctx.tools["cargo"],["generate-lockfile","--offline"],root,ctx.env)
     commands = for task<-~w(build test) do
-      {_, receipt} = NativeScope.run!(ctx, ctx.tools["cargo"],[task,"--frozen"],root,ctx.env)
+      {_, receipt} = Command.package!(ctx, ctx.tools["cargo"],[task,"--frozen"],root,ctx.env)
       receipt
     end
     {raw, metadata_command}=machine(ctx,["metadata","--frozen","--format-version=1"],root)

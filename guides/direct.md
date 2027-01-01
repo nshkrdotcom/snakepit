@@ -11,3 +11,8 @@ For verified Local Direct managed stdio only, the installed guest transport may 
 An external PG3 service is installed through `Snakepit.Binding.Guest` behind Endpoint, with an explicit authenticated principal and host admission policy. Its SDK factory runs after authentication. It does not create Sub handles or grant Endpoint external process control.
 
 The complete twelve-configuration linked matrix and target-native renewal joins are still ordinary implementation/qualification work in this candidate. See [verification](verification.md); no unsupported result counts as a positive cell.
+
+For a directly started attached Guest, call `Snakepit.Worker.Endpoint.prepare_options/1`
+once in the stable host. Retain that value across restarts. A child specification
+performs this step for supervised workers. The prepared capability fixes the
+authority and worker. Replacing it cannot reconcile an old connection.

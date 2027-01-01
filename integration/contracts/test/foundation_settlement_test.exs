@@ -2,7 +2,19 @@ defmodule Foundation.SettlementTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Attempt, Outcome}
   alias Foundation.Support, as: F
-  @tag foundation_witness: "Q12.settlement.effect_loss"
+  test "loss on either side of dispatch settles once and cannot reopen delivery" do
+    request = F.request()
+    initial = Attempt.new(request)
+    {denied, _} = Attempt.step(initial, :authority_down)
+    assert denied.outcome.status == :rejected
+    {sent, [:dispatch]} = Attempt.step(initial, :dispatch)
+    {lost, _} = Attempt.step(sent, :authority_down)
+    assert lost.outcome.status == :unknown
+    for settled <- [denied, lost], event <- [:dispatch, :deadline, {:reply, Outcome.completed(request, 1)}] do
+      assert {^settled, []} = Attempt.step(settled, event)
+    end
+  end
+
   test "real fixture effect precedes dropped terminal and cannot cause infrastructure replay" do
     {endpoint, book} = F.endpoint()
     request = F.request("drop", "one marker")
@@ -13,7 +25,6 @@ defmodule Foundation.SettlementTest do
     assert %Outcome{status: :rejected} = Snakepit.Worker.Endpoint.invoke(endpoint, F.request())
     assert length(F.history(book)) == 1
   end
-  @tag foundation_witness: "Q12.settlement.late_metadata"
   test "late metadata refines once without changing immutable caller result or releasing debt" do
     request = F.request()
     caller = Outcome.unknown(request, :deadline_exceeded)
@@ -33,7 +44,6 @@ defmodule Foundation.SettlementTest do
     assert {:fault, :conflicting_terminal, ^refined} = Attempt.refine(refined, correlation,
       Outcome.completed(request, 43), :crypto.hash(:sha256, "canonical-fixture-terminal-43"))
   end
-  @tag foundation_witness: "Q12.settlement.invalid_terminal"
   test "stale correlation cannot refine; completed error remains completed" do
     request = F.request()
     correlation = %{call_id: F.id(), delivery_seq: "1", fence: F.fence()}

@@ -12,11 +12,7 @@ defmodule Mix.Tasks.Snakepit.Packages do
       "verify" -> Packages.verify(Keyword.fetch!(opts,:artifacts),Keyword.get(opts,:graph,"all"),Keyword.fetch!(opts,:output),Keyword.get(opts,:host_inputs))
       "check-result" -> Packages.check_result(Keyword.fetch!(opts,:artifacts),Keyword.fetch!(opts,:results),Keyword.fetch!(opts,:repositories))
     end end
-    result = if command in ["prepare", "verify"],
-      do: Snakepit.Qualification.Packages.Operation.run!("packages " <> command, work),
-      else: work.()
-    # This read-only join is consumed by the finite Foundation producers.
-    # Keep its exact source/result commitments and all thirteen graph names.
+    result = work.()
     public = if command == "check-result", do: result,
       else: Map.take(result,~w(schema state selection input_sha256))
     Mix.shell().info(JSON.encode!(public))

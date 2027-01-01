@@ -14,7 +14,6 @@ defmodule Foundation.AdmissionTest do
     end
   end
 
-  @tag foundation_witness: "Q10.admission.neutral"
   test "invoke-only Core backend requires no guest or custody package" do
     journal = start_supervised!({Agent, fn -> [] end})
     request = F.request("echo", [nil, 42])
@@ -27,7 +26,6 @@ defmodule Foundation.AdmissionTest do
     assert Agent.get(journal, & &1) == [request.attempt_id]
   end
 
-  @tag foundation_witness: "Q10.admission.endpoint"
   test "attached final authority rejects unmet constraints before a foreign marker" do
     {endpoint, book} = F.endpoint()
     request = F.request("echo", "copied")
@@ -42,7 +40,6 @@ defmodule Foundation.AdmissionTest do
     end
   end
 
-  @tag foundation_witness: "Q10.admission.authority"
   test "common final law checks owner, inlet, scope, lifetime and exact approved fence" do
     request = F.request()
     {selection, evidence} = F.admission(request)
@@ -56,7 +53,6 @@ defmodule Foundation.AdmissionTest do
     assert {:error, _} = Admission.final(request, selection, evidence, {:error, :denied}, 0)
   end
 
-  @tag foundation_witness: "Q10.admission.provider"
   test "distinct installed provider retains original evidence and exact independent canonical commitment" do
     record = %{"provider" => "fixture.owner", "owner_id" => "owner-A",
       "generation" => String.duplicate("7", 32), "obligation_id" => String.duplicate("a", 32)}

@@ -46,6 +46,9 @@ defmodule Snakepit.Worker.Endpoint do
   @doc """
   Start the supervised authority and wait at most its original readiness budget.
 
+  For an attached Guest, call prepare_options/1 once in the stable host and
+  reuse those options on every restart. child_spec/1 does this for supervision.
+
   A returned PID identifies the live authority, including an unready authority
   whose connection effect is still retiring. Readiness is advertised separately
   by describe/status and subscriptions. Expiry never replaces or hides that
@@ -53,11 +56,18 @@ defmodule Snakepit.Worker.Endpoint do
   """
   def start_link(opts) do
     budget = if Keyword.keyword?(opts), do: Keyword.get(opts, :start_timeout, 10_000), else: nil
-    if not valid_limit?(budget, 1, 3_600_000) do
-      {:error, Error.new(:invalid_config)}
+    if valid_limit?(budget, 1, 3_600_000) and
+         (opts[:binding] != Snakepit.Binding.Guest or
+            match?(%Connections.Prepared{}, opts[:connection_owner])) do
+      limit = now() + min(10_000, budget)
+      {original, opts} = Keyword.pop(opts, :original_end, limit)
+      start_endpoint(prepare_options(opts), min(limit, original))
     else
-    deadline = min(now() + min(10_000, budget), Keyword.get(opts, :original_end, now() + min(10_000, budget)))
-    opts = opts |> Keyword.delete(:original_end) |> prepare_options()
+      {:error, Error.new(:invalid_config)}
+    end
+  end
+
+  defp start_endpoint(opts, deadline) do
     case GenServer.start_link(__MODULE__, {opts, deadline},
            Keyword.take(opts, [:name]) |> Keyword.put(:timeout, max(1, deadline - now()))) do
       {:ok, pid} = started ->
@@ -66,7 +76,6 @@ defmodule Snakepit.Worker.Endpoint do
         catch :exit, _ -> :unready end
         if Process.alive?(pid), do: started, else: {:error, :startup_owner_down}
       error -> error
-    end
     end
   end
 
@@ -1120,35 +1129,29 @@ defmodule Snakepit.Worker.Endpoint do
 
   defp deployment_check(request, action, subject, prepared, state) do
     ordinary = action in [:invoke, :warmup]
-    direct = is_nil(prepared.definition)
-
-    cond do
-      {ordinary, direct, state.admission_mode} == {true, true, :contract_bound} ->
-        {:error, Error.new(:admission_denied)}
-
-      not direct and state.admission_mode != :contract_bound ->
-        {:error, Error.new(:admission_denied)}
-
-      {state.admission_policy, ordinary, direct} == {:local_catalog, true, false} ->
-        Admission.local(
-          request,
-          Requirements.fence(description(state)),
-          Admission.access(subject, prepared),
-          state.catalog
-        )
-
-      state.admission_mode == :constrained_service and not ordinary ->
-        {:error, Error.new(:admission_denied)}
-
-      true ->
-        authorize_deployment(request, subject, prepared, state)
-    end
-  end
-
-  defp authorize_deployment(request, subject, prepared, state) do
+    bound = not is_nil(prepared.definition)
     authority = Requirements.fence(description(state))
     access = Admission.access(subject, prepared)
 
+    cond do
+      bound and state.admission_mode != :contract_bound ->
+        {:error, Error.new(:admission_denied)}
+
+      ordinary and not bound and state.admission_mode == :contract_bound ->
+        {:error, Error.new(:admission_denied)}
+
+      ordinary and bound and state.admission_policy == :local_catalog ->
+        Admission.local(request, authority, access, state.catalog)
+
+      not ordinary and state.admission_mode == :constrained_service ->
+        {:error, Error.new(:admission_denied)}
+
+      true ->
+        authorize_deployment(request, authority, access, state)
+    end
+  end
+
+  defp authorize_deployment(request, authority, access, state) do
     with policy when is_function(policy, 3) <- state.admission_policy,
          {:ok, evidence, grant} <- policy.(request, authority, access) do
       Admission.check(request, authority, access, evidence, grant)

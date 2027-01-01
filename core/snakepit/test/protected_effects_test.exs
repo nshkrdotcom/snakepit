@@ -102,7 +102,6 @@ defmodule Snakepit.ProtectedEffectsTest do
     end
   end
 
-  @tag foundation_witness: "Q15.effects.preparation"
   test "carrier preparation and late retirement preserve protected progress and one acquisition" do
     profile = %{id: "prepared", release: String.duplicate("a", 64),
       digest: String.duplicate("b", 64), catalog: nil, observer: self(),
@@ -132,7 +131,6 @@ defmodule Snakepit.ProtectedEffectsTest do
     refute_received :unexpected_acquisition
   end
 
-  @tag foundation_witness: "Q15.effects.diagnostic"
   test "blocked diagnostic callback has one charged worker and no notification queue" do
     observer = self()
     sink = fn event, _, metadata ->
@@ -207,7 +205,6 @@ defmodule Snakepit.ProtectedEffectsTest do
     end
   end
 
-  @tag foundation_witness: "Q15.effects.startup_validation"
   test "an arbitrary binding validator is charged outside control and cannot acquire after expiry" do
     registry = start_supervised!({Registry, keys: :unique, name: __MODULE__.ValidationRegistry})
     assert is_pid(registry)
@@ -255,7 +252,6 @@ defmodule Snakepit.ProtectedEffectsTest do
       admission_mode: :trusted_dynamic, admission_policy: fn _, _, _ -> {:error, :refused} end})
   end
 
-  @tag foundation_witness: "Q15.effects.close"
   test "control-close result and deadline never release a live close worker" do
     endpoint = endpoint()
     assert {:ok, subscription, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
@@ -279,7 +275,6 @@ defmodule Snakepit.ProtectedEffectsTest do
     assert debt > 0
   end
 
-  @tag foundation_witness: "Q15.effects.startup"
   test "startup expiry leaves one visible charged owner and late peer never becomes ready" do
     registry = start_supervised!({Registry, keys: :unique, name: __MODULE__.Registry})
     assert is_pid(registry)
@@ -321,7 +316,6 @@ defmodule Snakepit.ProtectedEffectsTest do
       pending_effects: %{connect: 0}, startup: %{deadline: ^original, expired: true}} = Endpoint.status(endpoint)
   end
 
-  @tag foundation_witness: "Q15.effects.reconnect"
   test "late reconnect disposal failure retains its candidate identity after actual task DOWN" do
     endpoint = endpoint()
     assert {:ok, subscription, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
@@ -394,12 +388,10 @@ defmodule Snakepit.ProtectedEffectsTest do
     def retirement(state), do: state.resource
   end
 
-  @tag foundation_witness: "Q15.effects.endpoint_generation_retirement"
   test "Endpoint death inside open retains original socket and refuses the same-scope successor until both owners retire" do
     generation_open_cut(:ok)
   end
 
-  @tag foundation_witness: "Q15.effects.endpoint_generation_disposal"
   test "Endpoint death and actual Session DOWN cannot clear an unresolved original disposal" do
     for disposal <- [:unresolved, :raise], do: generation_open_cut(disposal)
   end
@@ -483,5 +475,21 @@ defmodule Snakepit.ProtectedEffectsTest do
       {:snakepit_eligibility, ^subscription, %{observed_seq: next}} when next > sequence -> :ok
       {:snakepit_eligibility, ^subscription, _} -> await_publication(subscription, sequence, deadline)
     after max(0, deadline - System.monotonic_time(:millisecond)) -> flunk("missing actual close-worker DOWN publication") end
+  end
+
+  test "attached startup requires the original host capability" do
+    alias Snakepit.Worker.Endpoint
+    options = [id: "attached", authority_id: "host", binding: Snakepit.Binding.Guest]
+    assert {:error, %{code: :invalid_config}} = Endpoint.start_link(options)
+    prepared = Endpoint.prepare_options(options)
+    owner = prepared[:connection_owner]
+    assert owner == Endpoint.prepare_options(prepared)[:connection_owner]
+    changed = %{owner | scope: {"host", "different"}}
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    assert {:error, :original_connection_generation_unresolved} =
+             Endpoint.Connections.claim(changed, deadline)
+    assert_raise ArgumentError, fn ->
+      Endpoint.prepare_options(Keyword.put(prepared, :id, "different"))
+    end
   end
 end

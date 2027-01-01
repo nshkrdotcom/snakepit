@@ -61,7 +61,6 @@ defmodule Snakepit.Worker.Guest.State do
       carrier_preparation: nil,
       carrier_owned: false,
       final: nil,
-      last_outcome: nil,
       recent_attempt: nil,
       recent_packet: nil,
       startup_deadline: now + 10_000,
@@ -1393,18 +1392,14 @@ defmodule Snakepit.Worker.Guest.State do
       fence: packet["body"]["fence"]}
     digest = if outcome.status == :completed and s.reply, do: terminal_digest(s.reply)
     evidence = Attempt.evidence(caller.request, Map.get(caller, :definition), correlation, outcome, digest)
-    %{s | recent_attempt: evidence, recent_packet: packet,
-      last_outcome: Map.take(evidence, [:delivery_status, :execution_status, :result_validity,
-        :resource_safety, :knowledge_revision, :terminal_digest])}
+    %{s | recent_attempt: evidence, recent_packet: packet}
   end
 
   defp refine_recent(%{recent_attempt: nil} = s, _), do: s
   defp refine_recent(s, receipt) do
     case Attempt.refine(s.recent_attempt, s.recent_attempt.correlation, receipt, terminal_digest(s.reply)) do
       {:refined, evidence, metadata} ->
-        emit(%{s | recent_attempt: evidence,
-          last_outcome: Map.take(evidence, [:delivery_status, :execution_status, :result_validity,
-            :resource_safety, :knowledge_revision, :terminal_digest])}, {:evidence, metadata})
+        emit(%{s | recent_attempt: evidence}, {:evidence, metadata})
       {:fault, reason, _} -> fail(s, reason)
       _ -> s
     end
@@ -1423,7 +1418,7 @@ defmodule Snakepit.Worker.Guest.State do
     remembered = remember_call(s, caller, outcome)
     next = %{clear_active(remembered) | packet: nil, output: ""}
     next = deliver(next, caller.token, outcome)
-    if retirement, do: retire(next, retirement), else: complete(next)
+    if retirement, do: retire(next, retirement), else: resume_idle(next)
   end
 
   defp deliver(s, token, outcome),
@@ -1434,8 +1429,9 @@ defmodule Snakepit.Worker.Guest.State do
   defp return_to_caller(s),
     do: emit(%{s | returning: nil}, {:call_return, s.returning})
 
-  defp complete(s) do
-    next = %{clear_active(s) | packet: nil, output: ""}
+  defp complete(s), do: resume_idle(%{clear_active(s) | packet: nil, output: ""})
+
+  defp resume_idle(next) do
     if (next.lease && next.lease.due) || (next.guest_grant && next.guest_grant.due),
       do: renew_guest(next), else: maybe_release(next)
   end

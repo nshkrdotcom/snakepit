@@ -3,7 +3,7 @@ defmodule Snakepit.Qualification.Codecs do
   import Bitwise
   alias Snakepit.Core.Frame
   alias Snakepit.Qualification.{Packages, Services}
-  alias Packages.{Files, NativeScope}
+  alias Packages.{Files, Command}
   @root Path.expand("../../../../..", __DIR__)
   @mutations 512
   @shrink_limit 64
@@ -15,9 +15,9 @@ defmodule Snakepit.Qualification.Codecs do
     File.mkdir_p!(target)
     File.cp!(Path.join(wire["root"], "examples/frame_probe.rs"), Path.join(target, "frame_probe.rs"))
     env = [{"CARGO_HOME", Path.join(ctx.root, "cargo-home")}, {"RUSTC", host["tools"]["rustc"]} | ctx.env]
-    {_, build} = NativeScope.run!(host["tools"]["cargo"], ["build", "--frozen", "--bin", "frame_probe",
+    {_, build} = Command.run!(host["tools"]["cargo"], ["build", "--frozen", "--bin", "frame_probe",
       "--target", ctx.target, "--target-dir", Path.join(ctx.root, "rust-default")],
-      Path.join(ctx.root, "rust-consumer"), env, ctx.logs, host["tools"]["python"], scope_helper())
+      Path.join(ctx.root, "rust-consumer"), env, ctx.logs)
     rust = Path.join([ctx.root, "rust-default", ctx.target, "debug",
       "frame_probe" <> if(match?({:win32, _}, :os.type()), do: ".exe", else: "")])
     python_probe = Path.join(ctx.root, "python-frame-probe.py")
@@ -70,13 +70,12 @@ defmodule Snakepit.Qualification.Codecs do
 
   defp probe!(rows, input, ctx) do
     end_at = Map.get(ctx, :probe_end, System.monotonic_time(:millisecond)+60_000)
-    {one, _} = NativeScope.run!(ctx.rust_probe, [input], ctx.root, ctx.env, ctx.logs,
-      ctx.host["tools"]["python"], scope_helper(), 60_000, deadline: end_at)
-    {two, _} = NativeScope.run!(ctx.python, ["-I", "-B", ctx.python_probe, "--probe", input], ctx.root, ctx.env, ctx.logs,
-      ctx.host["tools"]["python"], scope_helper(), 60_000, deadline: end_at)
+    {one, _} = Command.run!(ctx.rust_probe, [input], ctx.root, ctx.env, ctx.logs,
+      max(0, end_at - System.monotonic_time(:millisecond)))
+    {two, _} = Command.run!(ctx.python, ["-I", "-B", ctx.python_probe, "--probe", input], ctx.root, ctx.env, ctx.logs,
+      max(0, end_at - System.monotonic_time(:millisecond)))
     Enum.zip(validate_probe!(one, rows), validate_probe!(two, rows))
   end
-  defp scope_helper, do: Path.expand("../../../qualification/packages/fixtures/native_scope.py", __DIR__)
 
   def validate_probe!(output, rows) do
     replies = String.split(output, "\n", trim: true) |> Enum.map(&Files.json/1)

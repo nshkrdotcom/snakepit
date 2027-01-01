@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.Packages.Runner do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Files, NativeScope}
+  alias Snakepit.Qualification.Packages.{Files, Command}
 
   def prepare!(ctx) do
     owner = Path.join([ctx.repositories,"snakepit","integration","contracts"])
@@ -24,8 +24,8 @@ defmodule Snakepit.Qualification.Packages.Runner do
     env = [{"MIX_ENV","package"},{"MIX_BUILD_PATH",Path.join(ctx.output,"coordinator-build")},
       {"MIX_DEPS_PATH",Path.join(ctx.output,"coordinator-deps")} |
       Enum.reject(ctx.env,fn {k,_} -> k in ["MIX_ENV","MIX_BUILD_PATH","MIX_DEPS_PATH"] end)]
-    NativeScope.run!(ctx, ctx.tools["mix"],["deps.get"],root,env)
-    NativeScope.run!(ctx, ctx.tools["mix"],["compile","--warnings-as-errors"],root,env)
+    Command.package!(ctx, ctx.tools["mix"],["deps.get"],root,env)
+    Command.package!(ctx, ctx.tools["mix"],["compile","--warnings-as-errors"],root,env)
     unless File.regular?(Path.join(root,"mix.lock")), do: Files.fail("real coordinator dependency lock missing")
     %{"root"=>root,"inventory"=>Files.inventory(root),"state"=>"compiled_tool_source_projection"}
   end

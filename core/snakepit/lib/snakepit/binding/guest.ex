@@ -17,15 +17,8 @@ defmodule Snakepit.Binding.Guest do
   end
   def validate_options(_), do: {:error, Error.new(:invalid_guest_binding)}
   @impl true
-  def connect(options) do
-    end_at = System.monotonic_time(:millisecond) + 10_000
-    with {:ok, options} <- validate_options(options) do
-      prepared = Snakepit.Worker.Endpoint.Connections.prepare(binding: __MODULE__,
-        id: options.profile.id, authority_id: options.authority_id)
-      with {:ok, generation} <- Snakepit.Worker.Endpoint.Connections.claim(prepared[:connection_owner], end_at),
-        do: connect_for(options, self(), end_at, generation)
-    end
-  end
+  def connect(_options), do: {:error, Error.new(:invalid_guest_binding)}
+
   @doc false
   def connect_for(options, owner, end_at, generation) when is_pid(owner) and is_integer(end_at) do
     with {:ok, options} <- validate_options(options),

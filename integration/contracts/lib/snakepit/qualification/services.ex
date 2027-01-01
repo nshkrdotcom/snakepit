@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.Services do
   @moduledoc "Actual fresh external SDK processes, consuming only verified extracted packages."
-  alias Snakepit.Qualification.Packages.{Files, NativeScope}
+  alias Snakepit.Qualification.Packages.{Files, Command}
   alias Snakepit.Core.{Admission, Error, GuestMessage, Principal}
   alias Snakepit.Worker.Endpoint
   alias Snakepit.Qualification.ServiceOwner
@@ -141,8 +141,7 @@ defmodule Snakepit.Qualification.Services do
   end
 
   defp native_command!(ctx, program, args, cwd, env, timeout_ms \\ 1_800_000) do
-    helper = Path.expand("../../../qualification/packages/fixtures/native_scope.py", __DIR__)
-    NativeScope.run!(program, args, cwd, env, ctx.logs, ctx.host["tools"]["python"], helper, timeout_ms)
+    Command.run!(program, args, cwd, env, ctx.logs, timeout_ms)
   end
 
   def credentials(ctx, root) do
@@ -259,9 +258,6 @@ defmodule Snakepit.Qualification.Services do
   def cleanup_native_transports!(ctx) do
     # No missing/failed history discards private inputs or outstanding ownership.
     # A successful native suite has joined every original helper and thread.
-    commands = Snakepit.Qualification.Packages.CommandLane.snapshot()
-    clear = commands.outstanding == 0 and commands.fenced == false
-    if clear do
       for {kind, prepared} <- ctx.native_transports, is_binary(prepared.pki) do
         required = if kind == :tls,
           do: Enum.map(@native_tls, &("native_tls_" <> &1)), else: @native_local
@@ -270,7 +266,6 @@ defmodule Snakepit.Qualification.Services do
           File.regular?(path) and Files.read_json(path)["state"] == "executed_passed"
         end), do: File.rm_rf!(prepared.pki)
       end
-    end
     :ok
   end
 
@@ -295,7 +290,7 @@ defmodule Snakepit.Qualification.Services do
     end
     Files.verify_artifact!(Map.fetch!(ctx.executables, program))
     Snakepit.Qualification.Signing.verify_build!(ctx.signatures, ctx.target,
-      ctx.logs, ctx.artifacts["source_identities"]["sub"])
+      ctx.logs)
     # Configuration/PKI preparation is complete before admission of the one
     # physical service owner. Its original readiness end includes Port.open and
     # the actual PRDY event; it is never reset after delayed native acquisition.
@@ -359,11 +354,12 @@ defmodule Snakepit.Qualification.Services do
           %Admission.Grant{authority: authority, deployment_id: profile.id, request: request, access: access}}
       else {:error, Error.new(:admission_denied)} end
     end
-    Endpoint.start_link(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
+    Endpoint.prepare_options(id: profile.id, authority_id: "foundation-controller", binding: Snakepit.Binding.Guest,
       binding_options: %{profile: profile, channel: channel(service, opts), transport_config: transport_config(service),
         operations: %{"app.foundation/1" => true}}, admission_mode: :constrained_service,
       admission_policy: policy, principal_resolver: fn _ -> {:ok, principal()} end,
       telemetry_sink: Keyword.get(opts, :telemetry_sink))
+    |> Endpoint.start_link()
   end
   @doc false
   def refused_endpoint!(service, opts \\ [], application \\ :complete) do

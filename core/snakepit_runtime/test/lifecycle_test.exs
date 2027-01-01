@@ -179,7 +179,6 @@ defmodule Snakepit.Worker.LifecycleTest do
     assert {:present, _} = Agent.get(store, & &1.workload)
   end
 
-  @tag foundation_witness: "Q15.effects.lifecycle_shutdown"
   test "orderly cleanup expiry retains the original worker and fences a replacement controller" do
     store =
       start_supervised!(
@@ -229,7 +228,6 @@ defmodule Snakepit.Worker.LifecycleTest do
     refute_received :launched
   end
 
-  @tag foundation_witness: "Q15.effects.lifecycle_startup"
   test "blocked persistence leaves startup control responsive and expires without late launch" do
     registry = start_supervised!({Registry, keys: :unique, name: __MODULE__.StartupRegistry})
     assert is_pid(registry)
@@ -264,7 +262,6 @@ defmodule Snakepit.Worker.LifecycleTest do
     refute_received :launched
   end
 
-  @tag foundation_witness: "Q15.effects.lifecycle_authority"
   test "authority loss does not free a blocked reclamation worker or accept its late proof" do
     store = start_supervised!({Agent, fn -> %{workload: :absent, proof: true, block_reclaim: true} end})
     lifecycle = start_supervised!({Lifecycle, provider: Provider, intent: %{id: "authority-held"},
@@ -287,7 +284,6 @@ defmodule Snakepit.Worker.LifecycleTest do
       pending_effect: nil, effect_charged: false} = Lifecycle.status(lifecycle)
   end
 
-  @tag foundation_witness: "Q15.effects.lifecycle_root_authority"
   test "original Runtime root loss during authority lookup prevents the next cleanup effect" do
     store = start_supervised!({Agent, fn -> %{workload: :absent, proof: true, hold_authority: false} end})
     root = spawn(fn -> receive do :finish -> :ok end end)

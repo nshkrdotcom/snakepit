@@ -1,7 +1,7 @@
 defmodule Snakepit.Qualification.Packages.Hex do
   @moduledoc false
   import Bitwise
-  alias Snakepit.Qualification.Packages.{Files, NativeScope, Generated, Native}
+  alias Snakepit.Qualification.Packages.{Files, Command, Generated, Native}
 
   defp normalize(m) when is_map(m), do: Map.new(m, fn {k,v} -> {to_string(k), normalize(v)} end)
   defp normalize(xs) when is_list(xs), do: Enum.map(xs, &normalize/1)
@@ -105,7 +105,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
       env = selected_env ++ Enum.reject(ctx.env, &(elem(&1, 0) in keys))
       tarball = Path.join([ctx.output,"packages",package["name"]<>"-"<>package["version"]<>".tar"])
       File.mkdir_p!(Path.dirname(tarball))
-      NativeScope.run!(ctx, ctx.tools["mix"],["hex.build","--output",tarball],stage,env)
+      Command.package!(ctx, ctx.tools["mix"],["hex.build","--output",tarball],stage,env)
       dest = Path.join([ctx.output,"extracted","hex",package["name"]])
       readback = unpack!(tarball,dest)
       validate_metadata!(readback["metadata"],package,Enum.map(packages,& &1["name"]))
@@ -164,7 +164,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
       env
     end
     for args <- [["deps.get"],["deps.compile"],["compile","--no-optional-deps","--warnings-as-errors"]],
-      do: NativeScope.run!(ctx, ctx.tools["mix"],args,root,env)
+      do: Command.package!(ctx, ctx.tools["mix"],args,root,env)
     probe = """
     deps = Mix.Dep.load_on_environment([]) |> Enum.map(fn d -> %{app: Atom.to_string(d.app), path: d.opts[:dest], scm: inspect(d.scm)} end)
     owners = Path.wildcard("_build/package/lib/*/ebin/*.app") |> Enum.flat_map(fn file ->
@@ -175,7 +175,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
     """
     probe_path = Path.join(root, "resolved_packages.exs")
     File.write!(probe_path, probe)
-    {out,_} = NativeScope.run!(ctx, ctx.tools["mix"],["run","--no-start","--no-compile","--no-deps-check",probe_path],root,env)
+    {out,_} = Command.package!(ctx, ctx.tools["mix"],["run","--no-start","--no-compile","--no-deps-check",probe_path],root,env)
     rows = String.split(out,"\n") |> Enum.filter(&String.starts_with?(&1,"FOUNDATION_JSON="))
     unless length(rows) == 1, do: Files.fail("detached Mix observation missing")
     facts = hd(rows) |> String.replace_prefix("FOUNDATION_JSON=","") |> Files.json()
@@ -201,7 +201,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
       {invocation, nil}
     end
     args = ["run","--no-start","--no-deps-check",witness["artifact"]["path"]] ++ graph["args"] ++ invocation
-    {witness_output, witness_command} = NativeScope.run!(ctx, ctx.tools["mix"],args,root,env)
+    {witness_output, witness_command} = Command.package!(ctx, ctx.tools["mix"],args,root,env)
     witness_result = witness_result!(witness_output, graph["name"])
     Files.verify_artifact!(witness["artifact"])
     if public_slice_sha256 do

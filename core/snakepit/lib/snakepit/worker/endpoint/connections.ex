@@ -20,17 +20,8 @@ defmodule Snakepit.Worker.Endpoint.Connections do
       prepared = case Keyword.get(options, :connection_owner) do
         %Prepared{scope: ^scope} = prepared -> prepared
         nil ->
-          # Repeated direct calls in the same stable host reuse the original
-          # owner as well. Supervised/Runtime restarts carry the prepared value.
-          key = {__MODULE__, scope}
-          case Process.get(key) do
-            nil ->
-              {:ok, owner} = GenServer.start(__MODULE__, self())
-              prepared = %Prepared{owner: owner, creator: self(), scope: scope}
-              Process.put(key, prepared)
-              prepared
-            prepared -> prepared
-          end
+          {:ok, owner} = GenServer.start(__MODULE__, {self(), scope})
+          %Prepared{owner: owner, creator: self(), scope: scope}
         _ -> raise ArgumentError, "original Endpoint connection scope differs"
       end
       Keyword.put(options, :connection_owner, prepared)
@@ -42,7 +33,7 @@ defmodule Snakepit.Worker.Endpoint.Connections do
   def claim(nil, _), do: {:ok, nil}
   def claim(%Prepared{} = prepared, deadline) do
     with true <- Process.alive?(prepared.owner) and Process.alive?(prepared.creator),
-         {:ok, token} <- call(prepared.owner, {:claim, self(), deadline}, deadline) do
+         {:ok, token} <- call(prepared.owner, {:claim, self(), prepared.creator, prepared.scope, deadline}, deadline) do
       {:ok, %{owner: prepared.owner, token: token, endpoint: self(), creator: prepared.creator}}
     else _ -> {:error, :original_connection_generation_unresolved} end
   end
@@ -71,19 +62,20 @@ defmodule Snakepit.Worker.Endpoint.Connections do
   defp now, do: System.monotonic_time(:millisecond)
 
   @impl true
-  def init(creator), do: {:ok, %{creator: creator, creator_monitor: Process.monitor(creator),
+  def init({creator, scope}), do: {:ok, %{scope: scope, creator: creator, creator_monitor: Process.monitor(creator),
     creator_down: false, endpoint: nil, sessions: %{}}}
 
   @impl true
-  def handle_call({:claim, endpoint, deadline}, {endpoint, _}, state) do
+  def handle_call({:claim, endpoint, creator, scope, deadline}, {endpoint, _},
+        %{creator: creator, scope: scope} = state) do
     live = not state.creator_down and Process.alive?(state.creator) and
       Process.alive?(endpoint) and now() < deadline
     cond do
       live and match?(%{pid: ^endpoint, down: false}, state.endpoint) ->
         {:reply, {:ok, state.endpoint.token}, state}
       live and state.endpoint == nil and map_size(state.sessions) == 0 ->
-      token = make_ref()
-      entry = %{pid: endpoint, monitor: Process.monitor(endpoint), token: token, down: false}
+        token = make_ref()
+        entry = %{pid: endpoint, monitor: Process.monitor(endpoint), token: token, down: false}
         {:reply, {:ok, token}, %{state | endpoint: entry}}
       true -> {:reply, {:error, :original_connection_generation_unresolved}, state}
     end

@@ -13,7 +13,6 @@ defmodule Contract.DirectTest do
     %{book: book, runs: runs, a: start("a", book), b: start("b", book)}
   end
 
-  @tag foundation_witness: "Q10.property.P1", foundation_property: %{family: "Pit.P1", max_runs: 100, history_min: 1, history_max: 20}
   property "P1 histories preserve routing, values, certainty and correlation", ctx do
     leaf =
       one_of([
@@ -73,7 +72,6 @@ defmodule Contract.DirectTest do
     assert Agent.get(ctx.runs, & &1) == 100
   end
 
-  @tag foundation_witness: "Q10.property.P2", foundation_property: %{family: "Pit.P2", max_runs: 20, contenders_min: 1, contenders_max: 4}
   property "P2 either worker may stall without serializing its sibling", ctx do
     check all(
             {first, count, value} <- tuple({boolean(), integer(1..4), integer(-100..100)}),
@@ -101,7 +99,6 @@ defmodule Contract.DirectTest do
     assert Agent.get(ctx.runs, & &1) == 20
   end
 
-  @tag foundation_witness: "Q10.property.stale_context"
   test "P2 a stale context cannot follow a reused name", %{a: old, book: book} do
     stop_supervised!({:host, "a"})
     fresh = start("a", book)

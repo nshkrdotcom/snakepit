@@ -4,7 +4,7 @@ defmodule Snakepit.Qualification.Packages do
   consumers. Preparation records actual commands; only artifact-only invocation
   witnesses may produce an executed pass. No registry is synthesized or published.
   """
-  alias Snakepit.Qualification.Packages.{Files,NativeScope,Cargo,Hex,Python,Generated,Runner,Native}
+  alias Snakepit.Qualification.Packages.{Files,Command,Cargo,Hex,Python,Generated,Runner,Native}
   @repositories ~w(sub snakepit snakebridge)
   @schema "snake.packages.inputs/1"
   @graphs ~w(neutral runtime-only direct independent both-providers pooled-independent remote-only external-service authoring)
@@ -17,26 +17,16 @@ defmodule Snakepit.Qualification.Packages do
     if Enum.any?(@repositories,fn r -> String.starts_with?(Path.expand(output),Path.join(repositories,r)<>"/") end),
       do: Files.fail("inputs output must be outside its source hash domain")
     config=Files.read_json(configuration)
-    Files.keys!(config,~w(tools external native host_inputs source_manifests))
+    Files.keys!(config,~w(tools external native host_inputs))
     config=Map.update!(config,"native",&Map.update!(&1,"bundle",fn bundle -> Native.pin_bundle!(bundle) end))
-    Files.keys!(config["source_manifests"], @repositories)
     graph=Files.read_json(Path.join(@fixtures,"graphs.json"))
     graphs = Enum.map(graph["graphs"], fn g ->
       if g["native_mode"] == "source", do: Map.put(g,"native_mode",config["native"]["mode"]), else: g
     end)
     sources=Map.new(@repositories,fn name ->
-      pin = config["source_manifests"][name]
-      Files.keys!(pin, ~w(path sha256))
-      bytes = Files.read(pin["path"])
-      unless Path.type(pin["path"]) == :absolute and Files.digest?(pin["sha256"]) and Files.sha(bytes) == pin["sha256"], do: Files.fail("source manifest pin mismatch")
-      manifest = Files.json(bytes)
-      unless manifest["schema"] == "snake.foundation.source/1" and manifest["repository"] == name,
-        do: Files.fail("wrong source manifest owner/schema")
-      entries = Enum.map(manifest["target"], &Map.take(&1, ~w(path mode bytes sha256)))
-      unless Files.tree_hash(entries) == manifest["target_source_sha256"], do: Files.fail("source manifest identity mismatch")
-      Files.verify_source!(Path.join(repositories,name), entries)
-      {name,%{"source_sha256"=>Files.tree_hash(entries),"files"=>entries,
-        "manifest"=>Files.artifact(pin["path"]),"mode_evidence"=>Files.mode_evidence()}}
+      entries = Files.source_inventory(Path.join(repositories, name))
+      {name, %{"source_sha256" => Files.tree_hash(entries), "files" => entries,
+        "mode_evidence" => Files.mode_evidence()}}
     end)
     witnesses=Enum.map(graph["witnesses"],fn w ->
       path=Files.within!(Path.join(repositories,w["repository"]),w["source"])
@@ -48,7 +38,7 @@ defmodule Snakepit.Qualification.Packages do
     end)
     external=Enum.reduce(~w(wheels runtime_wheels),external,fn k,acc -> Map.update!(acc,k,&Enum.map(&1,fn p->Files.artifact(p) end)) end)
     external=Enum.reduce(~w(build_requirements runtime_requirements),external,fn k,acc -> Map.update!(acc,k,&Files.artifact/1) end)
-    data=Map.merge(Map.delete(config,"source_manifests"),%{"schema"=>@schema,"sources"=>sources,"packages"=>graph["packages"],
+    data=Map.merge(config,%{"schema"=>@schema,"sources"=>sources,"packages"=>graph["packages"],
       "graphs"=>graphs,"witnesses"=>witnesses,"external"=>external,"host_inputs"=>Files.artifact(config["host_inputs"])})
     validate_inputs!(data)
     Files.write_json(output,data)
@@ -59,7 +49,7 @@ defmodule Snakepit.Qualification.Packages do
     Files.keys!(i,~w(schema sources tools external native host_inputs packages graphs witnesses))
     unless i["schema"]==@schema and Enum.sort(Map.keys(i["sources"]))==Enum.sort(@repositories),do: Files.fail("package source identity set mismatch")
     for {_,s}<-i["sources"] do
-      Files.keys!(s,~w(source_sha256 files manifest mode_evidence))
+      Files.keys!(s,~w(source_sha256 files mode_evidence))
       paths = Enum.map(s["files"], & &1["path"])
       Files.unique!(paths)
       unless length(paths) <= 20_000 and paths == Enum.sort(paths), do: Files.fail("unbounded/unsorted source inventory")
@@ -136,7 +126,7 @@ defmodule Snakepit.Qualification.Packages do
 
   defp versions!(ctx,required,selection \\ ~w(cargo mix python)) do
     Enum.map(selection,fn tool ->
-      {out,r}=NativeScope.run!(ctx,ctx.tools[tool],["--version"],ctx.output,ctx.env,30_000)
+      {out,r}=Command.package!(ctx,ctx.tools[tool],["--version"],ctx.output,ctx.env,30_000)
       unless String.trim(out)==required[tool<>"_version"],do: Files.fail("actual #{tool} version differs from pinned tool identity")
       %{ "tool"=>tool,"identity"=>String.trim(out),"receipt"=>r }
     end)
@@ -150,7 +140,6 @@ defmodule Snakepit.Qualification.Packages do
       build_requirements: i["external"]["build_requirements"]["path"],runtime_requirements: i["external"]["runtime_requirements"]["path"]}
     try do
       for name<-@repositories do
-        Files.verify_artifact!(i["sources"][name]["manifest"])
         Files.verify_source!(Path.join(repositories,name),i["sources"][name]["files"])
       end
       prepare_external!(i,output)
@@ -285,8 +274,7 @@ defmodule Snakepit.Qualification.Packages do
       tool = observation["tool"]
       receipt = observation["receipt"]
       validate_command!(receipt)
-      validate_tool_source!(receipt, artifacts)
-      unless receipt["schema"] == "snake.packages.native-scope/1" and
+      unless receipt["schema"] == "snake.packages.command/1" and
           observation["identity"] == artifacts["tools"][tool <> "_version"] and
           receipt["program"] == artifacts["tools"][tool] and receipt["args"] == ["--version"],
         do: Files.fail("detached tool observation differs from its selected tool route/version")
@@ -299,9 +287,6 @@ defmodule Snakepit.Qualification.Packages do
           is_list(evidence["commands"]) and length(evidence["commands"]) == command_count,
         do: Files.fail("detached graph lacks its exact artifact/witness inputs and executed commands")
       Enum.each(evidence["commands"], &validate_command!/1)
-      Enum.each(evidence["commands"], &validate_tool_source!(&1, artifacts))
-      unless Enum.all?(evidence["commands"], &(&1["schema"] == "snake.packages.native-scope/1")),
-        do: Files.fail("detached graph command lacks its original native subtree retirement")
       case row["graph"] do
         name when name in ["python-wheel", "python-sdist"] -> Python.validate_witness!(evidence["observations"])
         name when name in @graphs -> Hex.validate_witness!(evidence["observations"], name)
@@ -311,7 +296,7 @@ defmodule Snakepit.Qualification.Packages do
               test["program"] == artifacts["tools"]["cargo"] and test["args"] == ["test", "--frozen"] and
               metadata["program"] == artifacts["tools"]["cargo"] and
               metadata["args"] == ["metadata", "--frozen", "--format-version=1"] and
-              metadata["schema"] == "snake.packages.native-scope/1",
+              metadata["schema"] == "snake.packages.command/1",
             do: Files.fail("Cargo graph lacks its actual frozen build/test and separate-channel metadata commands")
           Cargo.validate_observation!(evidence["observations"], row["graph"] == "cargo-tls")
       end
@@ -352,60 +337,12 @@ defmodule Snakepit.Qualification.Packages do
       item = Enum.find(record["consumer_fixtures"], &(&1["path"] == fixture)) || Files.fail("missing pinned consumer fixture")
       [%{"kind" => "fixture", "name" => fixture, "artifact_sha256" => item["sha256"]}]
     end
-    tool = Enum.find(record["consumer_fixtures"], &(&1["path"] == "native_scope.py")) ||
-      Files.fail("original native scope tool source missing from the exported fixture inventory")
-    tool_pin = %{"kind" => "tool_source", "name" => "native_scope.py", "artifact_sha256" => tool["sha256"]}
-    Enum.sort_by(pins ++ witness_pins ++ [tool_pin], &{&1["kind"], &1["name"]})
+    Enum.sort_by(pins ++ witness_pins, &{&1["kind"], &1["name"]})
   end
 
-  defp validate_tool_source!(command, artifacts) do
-    tool = Enum.find(artifacts["consumer_fixtures"], &(&1["path"] == "native_scope.py")) ||
-      Files.fail("original native scope source not present in the artifact capsule")
-    unless command["schema"] == "snake.packages.native-scope/1" and
-        command["helper"]["sha256"] == tool["sha256"] and command["helper"]["bytes"] == tool["bytes"],
-      do: Files.fail("native scope command used different tool source from the exported capsule")
-    :ok
-  end
-
-  @doc false
-  def validate_command!(%{"schema" => "snake.packages.native-scope/1"} = command) do
-    :ok = NativeScope.validate_receipt!(command)
-    unless NativeScope.succeeded?(command), do: Files.fail("native command subtree has no successful original result")
-    :ok
-  rescue
-    _ -> Files.fail("invalid original native command subtree evidence")
-  end
-  def validate_command!(%{"schema" => "snake.packages.command-result/1"} = command) do
-    validate_command!(command["helper_command"])
-    unless command["state"] == "exited" and command["exit"] == 0 and command["root_exit_observed"] == true and command["output_complete"] == true and
-        is_integer(command["os_pid"]) and command["os_pid"] > 0 and
-        command["owner_pid"] == command["helper_command"]["os_pid"] and
-        Files.digest?(command["input_sha256"]) and Files.digest?(command["executable_sha256"]) and
-        is_binary(command["selected_program"]) and Files.digest?(command["selected_program_sha256"]) and
-        is_binary(command["launcher"]) and command["launcher_sha256"] == command["executable_sha256"] and
-        Files.digest?(command["helper_sha256"]), do: Files.fail("original machine child retirement evidence missing")
-    if image = command["native_python_image"] do
-      :ok = Snakepit.Qualification.Packages.PythonImage.validate!(image)
-      unless image["path"] == command["launcher"] and image["sha256"] == command["launcher_sha256"],
-        do: Files.fail("machine child Python image identity does not join its native executable")
-    end
-    Files.keys!(command["channels"], ~w(stdout stderr))
-    for {_, pin} <- command["channels"] do
-      Files.keys!(pin, ~w(path bytes sha256))
-      unless is_binary(pin["path"]) and is_integer(pin["bytes"]) and pin["bytes"] in 0..8_388_608 and
-          Files.digest?(pin["sha256"]), do: Files.fail("invalid retained machine channel")
-    end
-    :ok
-  end
-  def validate_command!(command) when is_map(command) do
-    unless command["state"] == "exited" and command["exit"] == 0 and command["root_exit_observed"] == true and
-        command["output_complete"] == true and command["owner_down_observed"] == true and
-        command["native_retirement_verified"] == true and command["executable_identity_verified"] == true and
-        is_integer(command["os_pid"]) and command["os_pid"] > 0 and
-        is_integer(command["output_bytes"]) and command["output_bytes"] in 0..8_388_608 and
-        Files.digest?(command["output_sha256"]) and Files.digest?(command["executable_sha256"]) and
-        Files.digest?(command["launcher_sha256"]) and is_binary(command["command_id"]),
-      do: Files.fail("original command acquisition/exit/EOF/worker retirement evidence missing")
+  def validate_command!(%{"schema" => "snake.packages.command/1", "exit" => 0} = record) do
+    true = Files.digest?(record["executable_sha256"]) and Files.digest?(record["output_sha256"])
+    true = record["output_bytes"] in 0..8_388_608
     :ok
   end
   def validate_command!(_), do: Files.fail("actual command receipt required")

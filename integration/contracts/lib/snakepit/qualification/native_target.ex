@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.NativeTarget do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Command, Files, NativeScope}
+  alias Snakepit.Qualification.Packages.{Command, Files}
   @script Path.expand("../../../fixtures/foundation/native_target.ps1", __DIR__)
 
   def target!(cwd, logs, env, python), do: observation!(cwd, logs, env, python) |> classify!()
@@ -34,13 +34,12 @@ defmodule Snakepit.Qualification.NativeTarget do
 
   def classify!(_), do: raise(ArgumentError, "emulated or unsupported native process")
 
-  defp windows!(cwd, logs, env, python) do
+  defp windows!(cwd, logs, env, _python) do
     script = Files.read(@script, 16_384)
     tool = System.find_executable("powershell.exe") || raise ArgumentError, "native Windows PowerShell required"
     pid = System.pid() |> String.to_integer()
-    helper = Path.expand("../../../qualification/packages/fixtures/native_scope.py", __DIR__)
-    {output, receipt} = NativeScope.run!(Path.expand(tool), ["-NoProfile", "-NonInteractive", "-File", @script,
-      "-OwnerPid", Integer.to_string(pid)], cwd, env, logs, python, helper, 10_000)
+    {output, receipt} = Command.run!(Path.expand(tool), ["-NoProfile", "-NonInteractive", "-File", @script,
+      "-OwnerPid", Integer.to_string(pid)], cwd, env, logs, 10_000)
     true = byte_size(output) <= 16_384
     evidence = Files.json(output)
     Files.keys!(evidence, ~w(schema owner_pid process_machine native_machine))
@@ -55,8 +54,6 @@ defmodule Snakepit.Qualification.NativeTarget do
     <<127, "ELF", class, endian, _::binary-size(10), _type::little-16,
       machine::little-16, _::binary>> = File.open!("/proc/self/exe", [:read, :binary], &IO.binread(&1, 64))
     tool = System.find_executable("uname") || raise ArgumentError, "native uname required"
-    # This fixed native uname probe has no child-producing operation. Build,
-    # PowerShell/Add-Type, signing and consumer commands use NativeScope.
     {output, receipt} = Command.run!(Path.expand(tool), ["-m"], cwd, env, logs, 2_000)
     true = byte_size(output) <= 4096
     release = File.read!("/proc/sys/kernel/osrelease")

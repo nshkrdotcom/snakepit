@@ -7,7 +7,6 @@ defmodule Foundation.RenewalTest do
     %{mode: "managed_lease", until: 30_000, hard: 60_000, reserve: 500, ttl: 30_000,
       sequence: 1, renewal_origin: 5000, timer: make_ref(), renew_timer: make_ref(), pending: false, due: false}
   end
-  @tag foundation_witness: "Q19.renewal.original"
   test "managed renewal is anchored to original send and decreases the hard horizon" do
     fence = F.fence()
     request = %{"fence" => fence, "renewal_seq" => "1"}
@@ -32,7 +31,6 @@ defmodule Foundation.RenewalTest do
     State.step(state, {:input, event, Enum.map(1..64, fn _ -> make_ref() end),
       %{packet: F.id(), write: <<3::128>>, scope: F.id()}}, now)
   end
-  @tag foundation_witness: "Q19.renewal.serial"
   test "current application work delays guest renewal while custody proof can progress" do
     state = %{ready() | active: %{request: F.request(), deadline: 15_000}}
     {waiting, effects} = step(state, {:timer, state.guest_grant.renew_timer}, 5000)
@@ -43,7 +41,6 @@ defmodule Foundation.RenewalTest do
     refute Enum.any?(effects, &match?({:encode, _, %{"method" => "renew"}}, &1))
     assert proved.lease == nil
   end
-  @tag foundation_witness: "Q19.renewal.separate_native"
   test "Remote Direct native proof is status of the original owner, never a fabricated lease" do
     state = ready()
     {waiting, [{:custody, token, :status, 30_000, _}]} = step(state, {:timer, state.guest_grant.renew_timer}, 5000)
@@ -59,13 +56,11 @@ if System.get_env("SNAKEPIT_NATIVE_QUALIFICATION") == "1" do
   defmodule Foundation.NativeRenewalTest do
     use ExUnit.Case, async: true
     @moduletag timeout: 90_000
-    @tag foundation_witness: "Q19.native.python"
     test "Python handler remains entered across a matching native protected proof" do
       assert %{"state" => "executed_passed", "language" => "python"} =
         Snakepit.Qualification.NativeRenewal.run(Foundation.Support.host(), "python",
           Path.join(System.fetch_env!("SNAKEPIT_FOUNDATION_OUTPUT"), "native-python"))
     end
-    @tag foundation_witness: "Q19.native.rust"
     test "Rust handler remains entered across a matching native protected proof" do
       assert %{"state" => "executed_passed", "language" => "rust"} =
         Snakepit.Qualification.NativeRenewal.run(Foundation.Support.host(), "rust",

@@ -11,7 +11,6 @@ defmodule Foundation.RecoveryTest do
     reply = put_in(reply, ["body", "session_grant", "mode"], "fixed")
     {request, reply}
   end
-  @tag foundation_witness: "Q18.recovery.fixed"
   test "delayed Hello receipt uses first-send origin, never receipt time" do
     {request, reply} = fixed()
     assert {:ok, grant} = GuestSession.admit(reply, request, 100, 20_000, nil)
@@ -21,7 +20,6 @@ defmodule Foundation.RecoveryTest do
     assert {:error, _} = GuestSession.admit(reply, request, 100, 30_000, nil)
     assert {:error, _} = GuestSession.renew(grant, %{}, %{}, 20_000)
   end
-  @tag foundation_witness: "Q18.recovery.no_adoption"
   test "same incarnation after uncertainty cannot be rebound as a healthy connection" do
     {endpoint, book} = F.endpoint()
     assert %Outcome{status: :unknown} = Snakepit.Worker.Endpoint.invoke(endpoint, F.request("drop"))
@@ -29,7 +27,6 @@ defmodule Foundation.RecoveryTest do
     assert Snakepit.Worker.Endpoint.status(endpoint).unresolved_cleanup_count == 1
     assert length(F.history(book)) == 1
   end
-  @tag foundation_witness: "Q18.recovery.process"
   test "source SDK runners retain explicit real-process one-use witnesses" do
     # This assertion binds the coordinator's separate actual native-process SDK
     # commands to the declared source, rather than labeling this BEAM test a fork.

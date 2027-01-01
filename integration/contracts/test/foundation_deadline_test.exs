@@ -2,7 +2,6 @@ defmodule Foundation.DeadlineTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Attempt, Authority, Outcome}
   alias Foundation.Support, as: F
-  @tag foundation_witness: "Q13.deadline.original"
   test "supplied-time admission and publication consume the original end" do
     request = F.request()
     assert F.settle(request, {:reply, Outcome.completed(request, 7)}, 99, 100).status == :completed
@@ -13,7 +12,6 @@ defmodule Foundation.DeadlineTest do
     {before, _} = Attempt.step(Attempt.new(request), :deadline)
     assert before.outcome.status == :rejected
   end
-  @tag foundation_witness: "Q13.deadline.caller"
   test "caller death after actual effect retires admission without claiming target cessation" do
     {endpoint, book} = F.endpoint()
     {:ok, token, ^endpoint, _} = Snakepit.Worker.Endpoint.subscribe(endpoint, self())
@@ -32,7 +30,6 @@ defmodule Foundation.DeadlineTest do
     send(foreign, {:foundation_release, 9})
     refute_received {:unexpected_delivery, _}
   end
-  @tag foundation_witness: "Q13.deadline.transport"
   test "accepted delivery and timeout have no cessation implication" do
     request = F.request()
     {sent, [:dispatch]} = Attempt.step(Attempt.new(request), :dispatch)

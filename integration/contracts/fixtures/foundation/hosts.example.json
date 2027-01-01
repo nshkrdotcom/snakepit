@@ -10,15 +10,5 @@
     "openssl": "/approved/openssl/bin/openssl"
   },
   "packages": null,
-  "fixture_inputs": null,
-  "repository": {
-    "root": "/absolute/verified/source/snakepit",
-    "head": "44b62e58442f6665330ded0e17f746c59cc0ff9b",
-    "source_manifest": {
-      "path": "/absolute/verified/source/SOURCE_MANIFEST.json",
-      "bytes": null,
-      "sha256": null
-    },
-    "source_sha256": null
-  }
+  "fixture_inputs": null
 }

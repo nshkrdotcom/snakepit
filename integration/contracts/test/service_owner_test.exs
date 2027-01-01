@@ -31,7 +31,7 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
   end
 
   test "the selected copied environment runs as the original service process" do
-    alias Snakepit.Qualification.Packages.{CommandLane, NativeScope}
+    alias Snakepit.Qualification.Packages.Command
     python = System.find_executable(if(match?({:win32, _}, :os.type()), do: "python.exe", else: "python3.13")) ||
       flunk("actual Python3.13 is required for the native service identity witness")
     root = Path.join(System.tmp_dir!(), "pit-service-image-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
@@ -39,14 +39,13 @@ defmodule Snakepit.Qualification.ServiceOwnerTest do
     on_exit(fn ->
       # An unsuccessful fixture keeps the actual original audit and objects.
       # Neither test failure nor directory removal supplies their retirement.
-      if CommandLane.snapshot().outstanding == 0 and ServiceCapacity.report()["charged"] == 0,
+      if ServiceCapacity.report()["charged"] == 0,
         do: File.rm_rf!(root)
     end)
     venv = Path.join(root, "venv")
-    helper = Path.expand("../qualification/packages/fixtures/native_scope.py", __DIR__)
-    {_, preparation} = NativeScope.run!(python, ["-m", "venv", "--without-pip", "--copies", venv],
-      root, [], Path.join(root, "commands"), python, helper, 30_000)
-    assert NativeScope.succeeded?(preparation)
+    {_, preparation} = Command.run!(python, ["-m", "venv", "--without-pip", "--copies", venv],
+      root, [], Path.join(root, "commands"), 30_000)
+    assert preparation["exit"] == 0
     interpreter = Path.join(venv, if(match?({:win32, _}, :os.type()), do: "Scripts/python.exe", else: "bin/python"))
     assert File.lstat!(interpreter).type == :regular
     directory = Path.join(root, "service"); File.mkdir!(directory)

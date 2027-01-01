@@ -168,7 +168,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     for value <- ["copied", nil] do
       {state, receipt, active} = terminal_read(value)
       {known, effects} = step(state, receipt, 999)
-      evidence = known.last_outcome
+      evidence = known.recent_attempt
       assert %{delivery_status: :completed, execution_status: :completed, knowledge_revision: 0} = evidence
       refute Map.has_key?(evidence, :value)
       [{:deliver, _, outcome}] = Enum.filter(effects, &match?({:deliver, _, _}, &1))
@@ -202,7 +202,7 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
           known,
           fn event, current ->
             {next, effects} = step(current, event, 1001)
-            assert next.last_outcome == evidence
+            assert next.recent_attempt == evidence
             refute Enum.any?(effects, &match?({:deliver, _, _}, &1))
             next
           end
@@ -216,8 +216,8 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     {state, receipt, active} = terminal_read("copied")
     {next, effects} = step(state, receipt, active.deadline)
 
-    assert %{delivery_status: :unknown, execution_status: :completed, result_validity: :valid, knowledge_revision: 1} = next.last_outcome
-    refute Map.has_key?(next.last_outcome, :value)
+    assert %{delivery_status: :unknown, execution_status: :completed, result_validity: :valid, knowledge_revision: 1} = next.recent_attempt
+    refute Map.has_key?(next.recent_attempt, :value)
 
     assert [{:deliver, token, %Outcome{status: :unknown}}] =
              Enum.filter(effects, &match?({:deliver, _, _}, &1))

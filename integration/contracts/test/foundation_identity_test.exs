@@ -2,7 +2,6 @@ defmodule Foundation.IdentityTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Frame, GuestMessage, GuestSession}
   alias Foundation.Support, as: F
-  @tag foundation_witness: "Q11.identity.fence"
   test "full fence has exact neutral projection and immutable domain identity" do
     fence = F.fence()
     assert GuestMessage.fence?(fence)
@@ -11,7 +10,6 @@ defmodule Foundation.IdentityTest do
     refute GuestMessage.fence?(Map.put(fence, "provider_session_id", F.id()))
     refute GuestMessage.fence?(%{fence | "custody_ref" => %{"provider" => "fixture", "identity_sha256" => "short"}})
   end
-  @tag foundation_witness: "Q11.identity.sequence"
   test "grammar rejects protocol3 and noncanonical sequence before any driver effect" do
     hello = F.hello_packet()
     assert {:ok, ^hello} = Frame.decode(Frame.encode(hello), linked: true)
@@ -21,7 +19,6 @@ defmodule Foundation.IdentityTest do
     end
     assert :error = Frame.decode(Frame.encode(hello), linked: false)
   end
-  @tag foundation_witness: "Q11.identity.commitment"
   test "Hello reply must preserve authority, profile, principal and release independently" do
     corpus = File.read!(Path.expand("../../../contracts/frame-vectors.json", __DIR__)) |> JSON.decode!()
     request = Enum.find(corpus["vectors"], &(&1["name"] == "hello_linked_request"))["metadata"]

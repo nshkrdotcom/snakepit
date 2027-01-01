@@ -271,7 +271,6 @@ defmodule Snakepit.CompositionTest do
              []
   end
 
-  @tag foundation_witness: "Q15.effects.runtime_topology_restart"
   test "Registry and boot loss each retire the exact old tree before one new composition" do
     registry = __MODULE__.RestartRegistry
     root = start_supervised!({Snakepit.Runtime,
@@ -308,7 +307,6 @@ defmodule Snakepit.CompositionTest do
     end
   end
 
-  @tag foundation_witness: "Q15.effects.runtime_reconciliation"
   test "blocked store reconciliation retains its original worker while independent topology becomes available" do
     registry = __MODULE__.HeldRegistry
     observer = self()
@@ -362,7 +360,6 @@ defmodule Snakepit.CompositionTest do
     refute_received :unexpected_held_store_acquisition
   end
 
-  @tag foundation_witness: "Q15.effects.runtime_root_restart"
   test "root replacement reuses the original held store slot instead of creating another callback" do
     registry = __MODULE__.RootRestartRegistry
     observer = self()
@@ -406,7 +403,6 @@ defmodule Snakepit.CompositionTest do
     refute_received {:reconciliation_entered, _}
   end
 
-  @tag foundation_witness: "Q15.effects.runtime_cross_lane"
   test "a new root cannot reconcile a store while its old launch callback is still entered" do
     registry = __MODULE__.LaunchRestartRegistry
     store = start_supervised!({Agent, fn -> %{workload: :absent} end})
@@ -454,7 +450,6 @@ defmodule Snakepit.CompositionTest do
     refute_received :unexpected_cross_lane_reclaim
   end
 
-  @tag foundation_witness: "Q15.effects.runtime_connection_generation"
   test "root Registry and boot replacements keep the original attached Session charge while a sibling progresses" do
     alias Snakepit.Worker.Endpoint
     alias Snakepit.Worker.Endpoint.Connections

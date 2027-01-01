@@ -32,7 +32,6 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     executor_options: [observer: self()])
   defp no_effect, do: {:error, Snakepit.Core.Error.new(:refused, "", %{"observation" => "not_started"})}
 
-  @tag foundation_witness: "Q15.effects.pool_subscription"
   test "held subscription cannot block control or a sibling and early updates need the actual token" do
     slow = target("slow")
     fast = target("fast")
@@ -57,7 +56,6 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     TestSignals.await(lane.pid, &(&1.rows == %{}))
   end
 
-  @tag foundation_witness: "Q15.effects.pool_subscription_retirement"
   test "a returned message, original expiry and Pool restart do not free a live callback" do
     target = target("held")
     child = spec([target])
@@ -99,7 +97,6 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     TestSignals.await(lane.pid, &(&1.rows == %{}))
   end
 
-  @tag foundation_witness: "Q15.effects.pool_invalid_peer"
   test "invalid peer cleanup is charged until its original callback actually exits" do
     target = target("invalid")
     pool = start_supervised!(spec([target]))

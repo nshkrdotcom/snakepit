@@ -1,6 +1,6 @@
 defmodule Snakepit.Qualification.Packages.Python do
   @moduledoc false
-  alias Snakepit.Qualification.Packages.{Files,NativeScope}
+  alias Snakepit.Qualification.Packages.{Files,Command}
 
   defp python(root), do: Path.join(root,if(match?({:win32,_},:os.type()),do: "Scripts/python.exe",else: "bin/python"))
   @doc false
@@ -8,16 +8,16 @@ defmodule Snakepit.Qualification.Packages.Python do
     root=Path.join(ctx.output,name)
     # Command owns and pins an actual executable, so the default POSIX venv
     # symlink must never be selected as its interpreter route.
-    NativeScope.run!(ctx, ctx.tools["python"],["-m","venv","--copies",root],ctx.output,ctx.env)
+    Command.package!(ctx, ctx.tools["python"],["-m","venv","--copies",root],ctx.output,ctx.env)
     python(root)
   end
   defp install(ctx, executable, requirements, wheels, cwd) do
-    NativeScope.run!(ctx, executable,["-m","pip","install","--no-index","--find-links",wheels,
+    Command.package!(ctx, executable,["-m","pip","install","--no-index","--find-links",wheels,
       "--require-hashes","-r",requirements],cwd,ctx.env)
   end
   defp package_info(ctx, interpreter, wheel, cwd) do
     validator = Path.join(ctx.fixtures, "wheel_metadata.py")
-    {out,_}=NativeScope.run!(ctx, interpreter,["-I",validator,wheel],cwd,ctx.env)
+    {out,_}=Command.package!(ctx, interpreter,["-I",validator,wheel],cwd,ctx.env)
     Files.json(String.trim(out))
   end
   def prepare(ctx, packages) do
@@ -27,13 +27,13 @@ defmodule Snakepit.Qualification.Packages.Python do
     end)
     builder=create_environment!(ctx,"python-builder")
     install(ctx,builder,ctx.build_requirements,wheels,ctx.output)
-    {version,_}=NativeScope.run!(ctx, builder,["-I","-c","import sys; sys.version_info >= (3,13) or sys.exit('Python >=3.13 is required'); print(sys.version)"],ctx.output,ctx.env)
+    {version,_}=Command.package!(ctx, builder,["-I","-c","import sys; sys.version_info >= (3,13) or sys.exit('Python >=3.13 is required'); print(sys.version)"],ctx.output,ctx.env)
     artifacts=Enum.map(packages,fn p ->
       source=Files.within!(Path.join(ctx.repositories,p["repository"]),p["source"])
       stage=Path.join([ctx.output,"python-source",p["name"]]);File.mkdir_p!(stage)
       Files.copy_source!(source,stage)
       dist=Path.join(ctx.output,"python-dist-"<>p["name"]);File.mkdir!(dist)
-      NativeScope.run!(ctx, builder,["-m","build","--sdist","--wheel","--no-isolation","--outdir",dist],stage,ctx.env)
+      Command.package!(ctx, builder,["-m","build","--sdist","--wheel","--no-isolation","--outdir",dist],stage,ctx.env)
       [sdist]=Path.wildcard(Path.join(dist,"*.tar.gz"));[wheel]=Path.wildcard(Path.join(dist,"*.whl"))
       info=package_info(ctx,builder,wheel,ctx.output)
       unless info["name"]==p["name"] and info["version"]=="2.0.0" and info["requires_python"] == ">=3.13",do: Files.fail("Python SDK metadata mismatch")
@@ -46,7 +46,7 @@ defmodule Snakepit.Qualification.Packages.Python do
       rebuilt=Path.join(ctx.output,"python-sdist-wheel-"<>p["name"]);File.mkdir!(rebuilt)
       second=create_environment!(ctx,"python-sdist-builder-"<>p["name"])
       install(ctx,second,ctx.build_requirements,wheels,ctx.output)
-      NativeScope.run!(ctx, second,["-m","build","--wheel","--no-isolation","--outdir",rebuilt],sdroot,ctx.env)
+      Command.package!(ctx, second,["-m","build","--wheel","--no-isolation","--outdir",rebuilt],sdroot,ctx.env)
       [rebuilt_wheel]=Path.wildcard(Path.join(rebuilt,"*.whl"))
       unless package_info(ctx,second,rebuilt_wheel,ctx.output)==info,do: Files.fail("sdist-built wheel metadata mismatch")
       File.cp!(wheel,Path.join(wheels,Path.basename(wheel)))
@@ -69,7 +69,7 @@ defmodule Snakepit.Qualification.Packages.Python do
     install(ctx,runtime,requirements,wheels,ctx.output)
     witness=Enum.find(ctx.witnesses,&(&1["name"]=="python"))||Files.fail("missing installed Python witness")
     Files.verify_artifact!(witness["artifact"])
-    {output, command} = NativeScope.run!(ctx, runtime,["-I",witness["artifact"]["path"],"--prefix",Path.dirname(Path.dirname(runtime))],ctx.output,ctx.env)
+    {output, command} = Command.package!(ctx, runtime,["-I",witness["artifact"]["path"],"--prefix",Path.dirname(Path.dirname(runtime))],ctx.output,ctx.env)
     observations = witness_result!(output)
     Enum.each(artifacts,&Files.verify_inventory!(&1["root"],&1["inventory"]))
     %{"graph"=>label,"state"=>"executed_passed","witness_sha256"=>witness["artifact"]["sha256"],

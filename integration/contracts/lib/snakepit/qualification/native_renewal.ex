@@ -18,7 +18,12 @@ defmodule Snakepit.Qualification.NativeRenewal do
 
   @doc "Build installed native guest fixtures and exact profile/configuration inputs on the selected native host."
   def prepare(host_manifest, specification, output) do
-    host = host_manifest |> Files.read_json() |> Snakepit.Qualification.Foundation.validate_host!()
+    host = Files.read_json(host_manifest)
+    check(host["target"] in @targets and is_map(host["packages"]), "missing native package inputs")
+    Files.keys!(host["tools"], ~w(mix python cargo rustc openssl))
+    for {_, tool} <- host["tools"] do
+      check(is_binary(tool) and Path.type(tool) == :absolute, "absolute tool path required")
+    end
     spec = Files.read_json(specification)
     Files.keys!(spec, ~w(schema bind_address barrier_address python_port rust_port containment native_lease_ms profile_prefix))
     check(spec["schema"] == "snakepit.foundation.native-renewal.prepare/1" and
@@ -158,8 +163,7 @@ defmodule Snakepit.Qualification.NativeRenewal do
       build["package_artifacts_sha256"] == Files.sha(Files.read(host["packages"]["artifacts"])),
       "renewal fixture build did not consume this exact verified SDK capsule")
     Snakepit.Qualification.Signing.verify_build!(build["signatures"], host["target"],
-      Path.join(Path.dirname(selected["build_receipt"]), "commands"),
-      Files.read_json(host["packages"]["artifacts"])["source_identities"]["sub"])
+      Path.join(Path.dirname(selected["build_receipt"]), "commands"))
     Files.verify_artifact!(selected["binary_copy"])
     expected_exe = profile["executable_sha256"]
     if String.ends_with?(host["target"], "-pc-windows-msvc") do

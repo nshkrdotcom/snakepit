@@ -29,7 +29,6 @@ defmodule Foundation.TLSTest do
     after max(0, end_at - S.now()) -> flunk("actual close receipt was not observed") end
   end
 
-  @tag foundation_witness: "Q17.transport.mtls"
   test "actual IPv4 and IPv6 routes authenticate a separate DNS certificate identity", %{services: ctx} do
     for language <- [:python, :rust], address <- ["127.0.0.1", "::1"] do
       service = S.start(%{ctx | inputs: %{ctx.inputs | "address" => address}}, language)
@@ -42,7 +41,6 @@ defmodule Foundation.TLSTest do
       after S.cleanup(service) end
     end
   end
-  @tag foundation_witness: "Q17.transport.identity"
   test "valid CA with wrong authorized identity and malformed routes have positive zero-effect evidence", %{services: ctx} do
     for language <- [:python, :rust], attack <- [:controller, :service] do
       service = S.start(ctx, language)
@@ -62,7 +60,6 @@ defmodule Foundation.TLSTest do
     end
     assert {:ok, _, "0000:0000:0000:0000:0000:0000:0000:0001"} = Snakepit.Carrier.TLS.numeric("::1")
   end
-  @tag foundation_witness: "Q17.transport.deadline"
   test "missing or saturated one-shot observation cannot report ready or construct a workload", %{services: ctx} do
     for observer <- ["missing", "blocked"] do
       service = S.start(ctx, :rust, observer: observer)
@@ -81,47 +78,36 @@ defmodule Foundation.TLSTest do
     assert report["state"] == "executed_passed" and report["skipped"] == 0
     assert Enum.any?(report["case_ids"], &String.contains?(&1, "test_transport_deadlines"))
   end
-  @tag foundation_witness: "Q17.rust.mtls_buffered"
   test "native Rust TLS mutual_authentication_and_buffered_plaintext", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "mutual_authentication_and_buffered_plaintext")
   end
-  @tag foundation_witness: "Q17.rust.identity_alpn_chain"
   test "native Rust TLS identity_alpn_and_untrusted_chain_refuse", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "identity_alpn_and_untrusted_chain_refuse")
   end
-  @tag foundation_witness: "Q17.rust.candidate_capacity"
   test "native Rust TLS candidate_limit_and_original_readiness", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "candidate_limit_and_original_readiness")
   end
-  @tag foundation_witness: "Q17.rust.partial_write_deadline"
   test "native Rust TLS partial_frame_and_nonreading_write_preserve_end", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "partial_frame_and_nonreading_write_preserve_end")
   end
-  @tag foundation_witness: "Q17.rust.preexpired"
   test "native Rust TLS preexpired_operations_do_not_write_a_prefix", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "preexpired_operations_do_not_write_a_prefix")
   end
-  @tag foundation_witness: "Q17.rust.stale_sibling"
   test "native Rust TLS stale_socket_and_close_do_not_wait_for_peer", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "stale_socket_and_close_do_not_wait_for_peer")
   end
-  @tag foundation_witness: "Q17.rust.role_before_acquisition"
   test "native Rust TLS wrong_role_is_refused_before_acquisition", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_tls!(ctx, "wrong_role_is_refused_before_acquisition")
   end
-  @tag foundation_witness: "Q17.transport.local"
   test "the real target-native local relay authenticates its child and retains cancellation ownership", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_local!(ctx, "actual_local_carrier_histories")
   end
-  @tag foundation_witness: "Q17.local.cancellation_cuts"
   test "native local cancellation joins original helpers at preparation proof write reply and completion cuts", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_local!(ctx, "native_local_cancellation_cuts")
   end
-  @tag foundation_witness: "Q17.local.independent_sibling"
   test "a held native local request cannot prevent an independently authenticated sibling", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_local!(ctx, "native_local_independent_sibling")
   end
-  @tag foundation_witness: "Q17.local.frame_bounds"
   test "native local peer length is refused before its withheld body at Hello and selected limits", %{services: ctx} do
     assert %{"state" => "executed_passed"} = S.native_local!(ctx, "native_local_frame_bounds")
   end
@@ -160,7 +146,6 @@ defmodule Foundation.TLSTest do
       active: false, mode: :binary, packet: 4, packet_size: 8_388_608] |> Keyword.merge(changes)
   end
 
-  @tag foundation_witness: "Q17.otp.prebind"
   test "actual OTP accept resources precede bind and application bytes wait for the original peer", %{services: ctx} do
     alias Snakepit.Carrier.TLS
     {carrier, port, pki, end_at} = otp_carrier(ctx)
@@ -196,7 +181,6 @@ defmodule Foundation.TLSTest do
     assert {:error, :carrier_already_bound} = TLS.bind(bound, %{custody_ref: nil, attached: true})
   end
 
-  @tag foundation_witness: "Q17.otp.alpn_version_certificate"
   test "actual OTP accept refuses old ALPN, TLS version, missing certificate and wrong controller identity", %{services: ctx} do
     alias Snakepit.Carrier.TLS
     {carrier, port, pki, end_at} = otp_carrier(ctx)
@@ -225,7 +209,6 @@ defmodule Foundation.TLSTest do
     assert :ok = Snakepit.Carrier.retire(TLS, bound)
   end
 
-  @tag foundation_witness: "Q17.otp.handshake_deadline"
   test "a real stalled TLS candidate closes at the original handshake end before peer release", %{services: ctx} do
     alias Snakepit.Carrier.TLS
     {carrier, port, _, end_at} = otp_carrier(ctx)
@@ -244,7 +227,6 @@ defmodule Foundation.TLSTest do
     after :gen_tcp.close(raw) end
   end
 
-  @tag foundation_witness: "Q17.otp.frame_admission"
   test "OTP rejects an oversized outer length before the original peer releases any body", %{services: ctx} do
     alias Snakepit.Carrier.TLS
     for limit <- [32_768, 256, 65_536] do
