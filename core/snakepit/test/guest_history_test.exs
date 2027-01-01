@@ -111,6 +111,10 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       spec: %{}
     }
 
+    terminal_read(request, operation, definition, value)
+  end
+
+  defp terminal_read(request, operation, definition, value) do
     active = %{
       caller(:invoking)
       | request: request,
@@ -172,6 +176,33 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         }}}
 
     {state, event, active}
+  end
+
+  test "read ACK before scope confirmation never starts another frame" do
+    alias Snakepit.Core.Scope
+    fence = Fixture.fence()
+
+    scope =
+      Scope.to_map(%Scope{
+        authority_id: fence["authority_id"],
+        authority_epoch: fence["authority_epoch"],
+        domain_id: "worker",
+        domain_epoch: fence["domain_epoch"],
+        id: id("5"),
+        owner_id: "owner"
+      })
+
+    op = %Operation{namespace: "snakepit.resource", name: "open_scope", payload: scope}
+    {s, result, caller} = terminal_read(%{request() | operation: op}, op, nil, scope)
+    {s, effects} = step(s, result)
+    assert Enum.any?(effects, &match?({:publication, _, _, _, _, _}, &1))
+    [{ack, %{command: {:ack, :stdout, cursor}}}] = Map.to_list(s.pending)
+    {s, _} = step(s, {:custody, {:result, ack, :ack, %{channel: :stdout, cursor: cursor}}}, 2)
+    assert s.pending == %{}
+    assert s.active.stage == :publication
+    {s, effects} = step(s, {:confirm, caller.token, self(), self(), true}, 3)
+    assert s.active == nil
+    assert {:call_return, caller.token} in effects
   end
 
   test "terminal assessment precedes later deadline, owner death and custody loss" do

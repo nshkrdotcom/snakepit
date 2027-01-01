@@ -1007,9 +1007,11 @@ defmodule Snakepit.Worker.Guest.State do
         %{s | input: rest}
 
       {:ok, [reply], ""} ->
+        s = %{s | input: "", reply: reply}
+
         case GuestMessage.reply(reply, expected) do
           {:ok, body} ->
-            terminal(%{s | input: "", reply: reply}, body)
+            terminal(s, body)
 
           {:refused, fence, "not_dispatched", error} when fence == s.session ->
             refused(s, error)
@@ -1265,6 +1267,9 @@ defmodule Snakepit.Worker.Guest.State do
   defp deliver_terminal(next, active, action, outcome) do
     if Authority.publication?(action, outcome) do
       next = put_in(next.active.stage, :publication)
+      # A read ACK can arrive before the caller confirms publication. The
+      # reply is already complete, so that ACK must not request another frame.
+      next = %{next | packet: nil}
 
       emit(
         next,
