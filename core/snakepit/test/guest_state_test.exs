@@ -13,7 +13,12 @@ defmodule Snakepit.Worker.Guest.StateTest do
         hello: Fixture.hello()
       },
       0
-    ) |> Map.merge(%{guest_grant: Fixture.grant(), selected_limits: GuestMessage.limits()})
+    )
+    |> Map.merge(%{
+      acquire: make_ref(),
+      guest_grant: Fixture.grant(),
+      selected_limits: GuestMessage.limits()
+    })
   end
 
   defp step(state, event, time \\ 1) do
@@ -32,7 +37,11 @@ defmodule Snakepit.Worker.Guest.StateTest do
       trace: %Trace{trace_id: String.duplicate("3", 32), span_id: String.duplicate("4", 16)},
       budget_ms: 1000,
       operation: %Invocation{
-        ref: OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"),
+        ref:
+          OperationRef.new(
+            "operation",
+            "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+          ),
         input: %{"value" => nil}
       }
     }
@@ -112,7 +121,6 @@ defmodule Snakepit.Worker.Guest.StateTest do
       else
         assert next.phase == :ready and MapSet.member?(next.eof, :stderr)
       end
-
     end
   end
 
@@ -207,7 +215,13 @@ defmodule Snakepit.Worker.Guest.StateTest do
       expiry: make_ref()
     }
 
-    packet = GuestMessage.request("renew", String.duplicate("a", 32), %{"fence" => Fixture.fence(), "renewal_seq" => "1"}, 1)
+    packet =
+      GuestMessage.request(
+        "renew",
+        String.duplicate("a", 32),
+        %{"fence" => Fixture.fence(), "renewal_seq" => "1"},
+        1
+      )
 
     state = %{
       base()

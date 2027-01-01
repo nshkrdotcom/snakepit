@@ -75,22 +75,49 @@ defmodule Snakepit.Sub.Independent.ProtocolTest do
     read = %{channel: :stdout, cursor: 0, next_cursor: 2, data: "xx", eof?: false, gap: nil}
     assert :error = Custody.result({:read, :stdout, 0, 1}, {:ok, read}, facts)
   end
+
   test "custody-only status retains absent native streams without inventing captured outputs" do
     identity = %{id: <<1::128>>, incarnation: <<2::128>>}
-    status = %{id: identity.id, incarnation: identity.incarnation, freshness: :authoritative, streams: %{}}
-    assert {:ok, %{stdout: nil, stderr: nil, interaction: :custody_only}} = Custody.facts(status, identity, :custody_only)
+
+    status = %{
+      id: identity.id,
+      incarnation: identity.incarnation,
+      freshness: :authoritative,
+      streams: %{}
+    }
+
+    assert {:ok, %{stdout: nil, stderr: nil, interaction: :custody_only}} =
+             Custody.facts(status, identity, :custody_only)
+
     assert :error = Custody.facts(status, identity, :managed)
     assert :error = Custody.facts(status, identity, :hybrid)
-    captured = put_in(status, [:streams], %{"stdout" => %{"next" => "0", "ack" => "0"}, "stderr" => %{"next" => "0", "ack" => "0"}})
-    assert :error = Custody.facts(captured, identity, :custody_only)
-    assert {:ok, %{stdout: %{next: 0}, stderr: %{next: 0}}} = Custody.facts(captured, identity, :hybrid)
-  end
 
+    captured =
+      put_in(status, [:streams], %{
+        "stdout" => %{"next" => "0", "ack" => "0"},
+        "stderr" => %{"next" => "0", "ack" => "0"}
+      })
+
+    assert :error = Custody.facts(captured, identity, :custody_only)
+
+    assert {:ok, %{stdout: %{next: 0}, stderr: %{next: 0}}} =
+             Custody.facts(captured, identity, :hybrid)
+  end
 
   test "native truncation is exactly a terminal zero-advance receipt" do
     for channel <- [:stdout, :stderr], reason <- [:drain_timeout, :read_failure] do
       command = {:read, channel, 0, 100}
-      read = %{channel: channel, cursor: 0, next_cursor: 0, data: "", eof?: true, gap: nil, truncation: reason}
+
+      read = %{
+        channel: channel,
+        cursor: 0,
+        next_cursor: 0,
+        data: "",
+        eof?: true,
+        gap: nil,
+        truncation: reason
+      }
+
       assert {:ok, :read, ^read} = Custody.result(command, {:ok, read}, %{})
       assert :error = Custody.result(command, {:ok, %{read | eof?: false}}, %{})
       assert :error = Custody.result(command, {:ok, %{read | next_cursor: 1}}, %{})

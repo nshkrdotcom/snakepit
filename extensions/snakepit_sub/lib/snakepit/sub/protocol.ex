@@ -117,7 +117,10 @@ defmodule Snakepit.Sub.Protocol do
 
   @doc false
   def facts(status, identity, interaction \\ :managed)
-  def facts(status, identity, interaction) when is_map(status) and is_map(identity) and interaction in [:managed, :hybrid, :custody_only] do
+
+  def facts(status, identity, interaction)
+      when is_map(status) and is_map(identity) and
+             interaction in [:managed, :hybrid, :custody_only] do
     status = plain(status)
 
     with true <- status[:id] == identity[:id] and status[:incarnation] == identity[:incarnation],
@@ -128,7 +131,8 @@ defmodule Snakepit.Sub.Protocol do
        %{
          identity: Map.put(identity, :attachment_epoch, status[:attachment_epoch]),
          interaction: interaction,
-         custody_ref: identity[:custody_ref], original_identity: identity[:original_identity],
+         custody_ref: identity[:custody_ref],
+         original_identity: identity[:original_identity],
          canonical_identity: identity[:canonical_identity],
          freshness: status.freshness,
          containment_actual: status[:containment_actual],
@@ -160,6 +164,7 @@ defmodule Snakepit.Sub.Protocol do
   def facts(_, _, _), do: :error
 
   defp stream(nil, :custody_only), do: {:ok, nil}
+
   defp stream(map, interaction) when is_map(map) and interaction in [:managed, :hybrid] do
     with {:ok, next} <- cursor(map["next"]), {:ok, ack} <- cursor(map["ack"]) do
       {:ok, %{next: next, ack: ack, evidence: map}}
@@ -288,7 +293,8 @@ defmodule Snakepit.Sub.Protocol do
   def result(_, _, _), do: :error
 
   defp status_result(status, %{identity: identity} = current) do
-    with {:ok, facts} <- facts(status, identity, Map.get(current, :interaction, :managed)), do: {:ok, :status, facts}
+    with {:ok, facts} <- facts(status, identity, Map.get(current, :interaction, :managed)),
+         do: {:ok, :status, facts}
   end
 
   defp status_result(_, _), do: :error

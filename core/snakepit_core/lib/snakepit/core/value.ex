@@ -119,6 +119,9 @@ defmodule Snakepit.Core.Value do
 
   defp walk(%Handle{}, _, _, %{slots: true}), do: invalid("Slot handle count exceeds limit")
 
+  defp walk(value, _, _, %{slots: true}) when is_integer(value),
+    do: invalid("Integer outside i64/u64 range")
+
   defp walk(value, depth, state, limits) when is_integer(value) do
     # Bound the work before conversion; sign is part of the 4096 byte limit.
     if abs(value) < @integer_limit do

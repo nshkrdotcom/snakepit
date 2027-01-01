@@ -6,12 +6,29 @@ defmodule Snakepit.Worker.OwnedTest do
   defp fixture_policy do
     fn request, authority, access ->
       alias Snakepit.Core.{Admission, Principal}
-      approved = (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo)) or
-        (access.dispatch.namespace == "snakepit.resource" and access.dispatch.name in ~w(open_scope close_scope release_handles))
+
+      approved =
+        (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo)) or
+          (access.dispatch.namespace == "snakepit.resource" and
+             access.dispatch.name in ~w(open_scope close_scope release_handles))
+
       if access.principal == Principal.local() and approved do
-        {:ok, %Admission.Evidence{authority: authority, deployment_id: "approved-fixture", bindings: %{}, isolation: :external},
-          %Admission.Grant{authority: authority, deployment_id: "approved-fixture", request: request, access: access}}
-      else {:error, Snakepit.Core.Error.new(:admission_denied)} end
+        {:ok,
+         %Admission.Evidence{
+           authority: authority,
+           deployment_id: "approved-fixture",
+           bindings: %{},
+           isolation: :external
+         },
+         %Admission.Grant{
+           authority: authority,
+           deployment_id: "approved-fixture",
+           request: request,
+           access: access
+         }}
+      else
+        {:error, Snakepit.Core.Error.new(:admission_denied)}
+      end
     end
   end
 
@@ -106,22 +123,23 @@ defmodule Snakepit.Worker.OwnedTest do
     custodian = {:via, Registry, {registry, :custodian}}
     endpoint = {:via, Registry, {registry, :endpoint}}
 
-    start_supervised!(
-      {Owned,
-       provider: Provider,
-       intent: %{id: "owned-slot"},
-       provider_options: [store: store, test: self()],
-       custodian_name: custodian,
-       endpoint: [
-         name: endpoint,
-         authority_id: "application",
-         id: "owned-worker",
-         admission_mode: :trusted_dynamic,
-         admission_policy: fixture_policy(),
-         binding: Binding,
-         binding_options: [store: store, test: self()]
-       ]}
-    )
+    supervisor =
+      start_supervised!(
+        {Owned,
+         provider: Provider,
+         intent: %{id: "owned-slot"},
+         provider_options: [store: store, test: self()],
+         custodian_name: custodian,
+         endpoint: [
+           name: endpoint,
+           authority_id: "application",
+           id: "owned-worker",
+           admission_mode: :trusted_dynamic,
+           admission_policy: fixture_policy(),
+           binding: Binding,
+           binding_options: [store: store, test: self()]
+         ]}
+      )
 
     assert_receive {:launched, "incarnation-1"}
     assert_receive {:connected, "incarnation-1"}
@@ -135,6 +153,7 @@ defmodule Snakepit.Worker.OwnedTest do
     assert_receive {:proved_gone, "incarnation-1"}
     assert_receive {:launched, "incarnation-2"}
     assert_receive {:connected, "incarnation-2"}
+    Supervisor.which_children(supervisor)
     after_restart = Endpoint.status(endpoint).identity
     assert after_restart.incarnation_id == "incarnation-2"
     assert after_restart.authority_epoch != before.authority_epoch
@@ -178,6 +197,7 @@ defmodule Snakepit.Worker.OwnedTest do
 
     assert {:endpoint, unavailable, :worker, _} =
              Enum.find(Supervisor.which_children(owned), fn {id, _, _, _} -> id == :endpoint end)
+
     assert is_pid(unavailable) and Process.alive?(unavailable)
     assert %{eligibility: status, startup: %{settled: true}} = Endpoint.status(unavailable)
     assert status in [:unavailable, :quarantined]

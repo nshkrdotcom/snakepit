@@ -3,18 +3,31 @@ defmodule Snakepit.Binding.Guest do
   @behaviour Snakepit.Core.Binding
   alias Snakepit.Core.{Contract, Error, GuestMessage, GuestSession, Request}
   alias Snakepit.Binding.Guest.Session
+
   def validate_options(options) when is_map(options) do
-    allowed = [:profile, :channel, :transport_config, :authority_id, :authority_epoch, :operations]
-    profile = if(is_map(options[:profile]), do: Map.put(options.profile, :channel, options[:channel]))
+    allowed = [
+      :profile,
+      :channel,
+      :transport_config,
+      :authority_id,
+      :authority_epoch,
+      :operations
+    ]
+
+    profile =
+      if(is_map(options[:profile]), do: Map.put(options.profile, :channel, options[:channel]))
+
     if Map.keys(options) -- allowed == [] and is_map(profile) and GuestSession.profile?(profile) and
-         Contract.id?(profile[:id]) and GuestMessage.digest?(profile[:release]) and GuestMessage.digest?(profile[:digest]) and
+         Contract.id?(profile[:id]) and GuestMessage.digest?(profile[:release]) and
+         GuestMessage.digest?(profile[:digest]) and
          Contract.id?(options[:authority_id]) and GuestMessage.nonce?(options[:authority_epoch]) and
          match?({:carrier, Snakepit.Carrier.TLS, %{role: :dial}}, options[:channel]) and
          Snakepit.Carrier.valid?(Snakepit.Carrier.TLS, elem(options.channel, 2)) and
          is_map(Map.get(options, :transport_config, %{})),
-      do: {:ok, Map.put_new(options, :transport_config, %{})},
-      else: {:error, Error.new(:invalid_guest_binding)}
+       do: {:ok, Map.put_new(options, :transport_config, %{})},
+       else: {:error, Error.new(:invalid_guest_binding)}
   end
+
   def validate_options(_), do: {:error, Error.new(:invalid_guest_binding)}
   @impl true
   def connect(_options), do: {:error, Error.new(:invalid_guest_binding)}
@@ -24,26 +37,44 @@ defmodule Snakepit.Binding.Guest do
     with {:ok, options} <- validate_options(options),
          {:ok, pid} <- Snakepit.Worker.Endpoint.Connections.open(generation, options, end_at) do
       monitor = Process.monitor(pid)
-      result = try do
-        Session.ready(pid, end_at)
-      catch :exit, _ -> {:error, Snakepit.Core.Error.new(:startup_expired)} end
+
+      result =
+        try do
+          Session.ready(pid, end_at)
+        catch
+          :exit, _ -> {:error, Snakepit.Core.Error.new(:startup_expired)}
+        end
+
       case result do
         {:ok, hello} ->
           Process.demonitor(monitor, [:flush])
           {:ok, pid, hello}
+
         error ->
           Session.abandon(pid)
           # The charged connection worker retains this original Session and
           # carrier after readiness/caller expiry until actual termination.
-          receive do {:DOWN, ^monitor, :process, ^pid, _} -> error end
+          receive do
+            {:DOWN, ^monitor, :process, ^pid, _} -> error
+          end
       end
     else
-      {:error, %Error{}} = error -> error
-      {:error, reason} when reason in [:original_connection_generation_unresolved,
-        :original_connection_deadline, :original_connection_owner_unavailable] -> {:error, Error.new(reason)}
-      _ -> {:error, Error.new(:carrier_preparation_failed)}
+      {:error, %Error{}} = error ->
+        error
+
+      {:error, reason}
+      when reason in [
+             :original_connection_generation_unresolved,
+             :original_connection_deadline,
+             :original_connection_owner_unavailable
+           ] ->
+        {:error, Error.new(reason)}
+
+      _ ->
+        {:error, Error.new(:carrier_preparation_failed)}
     end
   end
+
   @impl true
   def execute(pid, %Request{} = request), do: Session.execute(pid, request)
   @impl true

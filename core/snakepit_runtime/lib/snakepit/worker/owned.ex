@@ -20,7 +20,8 @@ defmodule Snakepit.Worker.Owned do
   use Supervisor
   alias Snakepit.Worker.{Endpoint, Lifecycle}
 
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, prepare_diagnostics(opts), Keyword.take(opts, [:name]))
+  def start_link(opts),
+    do: Supervisor.start_link(__MODULE__, prepare_diagnostics(opts), Keyword.take(opts, [:name]))
 
   def child_spec(opts) do
     opts = prepare_diagnostics(opts)
@@ -34,7 +35,11 @@ defmodule Snakepit.Worker.Owned do
   end
 
   defp prepare_diagnostics(opts) do
-    opts = Keyword.put_new_lazy(opts, :effect_owner, fn -> Snakepit.Worker.Lifecycle.Effects.new(self()) end)
+    opts =
+      Keyword.put_new_lazy(opts, :effect_owner, fn ->
+        Snakepit.Worker.Lifecycle.Effects.new(self())
+      end)
+
     Keyword.update!(opts, :endpoint, fn endpoint ->
       Endpoint.prepare_options(endpoint)
     end)
@@ -56,7 +61,10 @@ defmodule Snakepit.Worker.Owned do
       telemetry_sink: Keyword.get(Keyword.fetch!(opts, :endpoint), :telemetry_sink)
     ]
 
-    lifecycle = if is_integer(opts[:original_end]), do: Keyword.put(lifecycle, :original_end, opts[:original_end]), else: lifecycle
+    lifecycle =
+      if is_integer(opts[:original_end]),
+        do: Keyword.put(lifecycle, :original_end, opts[:original_end]),
+        else: lifecycle
 
     endpoint =
       opts |> Keyword.fetch!(:endpoint) |> Keyword.put(:ownership, {:owned, custodian_name})

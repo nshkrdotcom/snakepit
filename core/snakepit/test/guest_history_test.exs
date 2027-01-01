@@ -31,7 +31,12 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
         hello: hello
       },
       0
-    ) |> Map.merge(%{guest_grant: Fixture.grant(ttl), selected_limits: GuestMessage.limits()})
+    )
+    |> Map.merge(%{
+      acquire: make_ref(),
+      guest_grant: Fixture.grant(ttl),
+      selected_limits: GuestMessage.limits()
+    })
   end
 
   defp id(char), do: String.duplicate(char, 32)
@@ -89,7 +94,12 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
   end
 
   defp terminal_read(value) do
-    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+    ref =
+      OperationRef.new(
+        "operation",
+        "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+      )
+
     request = %{request() | operation: %Invocation{ref: ref, input: %{"value" => value}}}
     operation = %Operation{namespace: "example", name: "echo", ref: ref, payload: value}
 
@@ -169,7 +179,10 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       {state, receipt, active} = terminal_read(value)
       {known, effects} = step(state, receipt, 999)
       evidence = known.recent_attempt
-      assert %{delivery_status: :completed, execution_status: :completed, knowledge_revision: 0} = evidence
+
+      assert %{delivery_status: :completed, execution_status: :completed, knowledge_revision: 0} =
+               evidence
+
       refute Map.has_key?(evidence, :value)
       [{:deliver, _, outcome}] = Enum.filter(effects, &match?({:deliver, _, _}, &1))
       assert %Outcome{status: :completed} = outcome
@@ -216,7 +229,13 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     {state, receipt, active} = terminal_read("copied")
     {next, effects} = step(state, receipt, active.deadline)
 
-    assert %{delivery_status: :unknown, execution_status: :completed, result_validity: :valid, knowledge_revision: 1} = next.recent_attempt
+    assert %{
+             delivery_status: :unknown,
+             execution_status: :completed,
+             result_validity: :valid,
+             knowledge_revision: 1
+           } = next.recent_attempt
+
     refute Map.has_key?(next.recent_attempt, :value)
 
     assert [{:deliver, token, %Outcome{status: :unknown}}] =
@@ -401,7 +420,12 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
       Map.merge(s.packet, %{
         "kind" => "reply",
         "status" => "ok",
-        "body" => Map.merge(s.packet["body"], %{"lease_ms" => 3000, "grant_remaining_ms" => 3000, "hard_remaining_ms" => 19_998})
+        "body" =>
+          Map.merge(s.packet["body"], %{
+            "lease_ms" => 3000,
+            "grant_remaining_ms" => 3000,
+            "hard_remaining_ms" => 19_998
+          })
       })
 
     bytes = Frame.encode(reply)

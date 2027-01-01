@@ -6,12 +6,29 @@ defmodule Snakepit.Worker.EndpointTest do
   defp fixture_policy do
     fn request, authority, access ->
       alias Snakepit.Core.{Admission, Principal}
-      approved = (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo nested)) or
-        (access.dispatch.namespace == "snakepit.resource" and access.dispatch.name in ~w(open_scope close_scope release_handles))
+
+      approved =
+        (access.dispatch.namespace == "example" and access.dispatch.name in ~w(echo nested)) or
+          (access.dispatch.namespace == "snakepit.resource" and
+             access.dispatch.name in ~w(open_scope close_scope release_handles))
+
       if access.principal == Principal.local() and approved do
-        {:ok, %Admission.Evidence{authority: authority, deployment_id: "approved-fixture", bindings: %{}, isolation: :external},
-          %Admission.Grant{authority: authority, deployment_id: "approved-fixture", request: request, access: access}}
-      else {:error, Snakepit.Core.Error.new(:admission_denied)} end
+        {:ok,
+         %Admission.Evidence{
+           authority: authority,
+           deployment_id: "approved-fixture",
+           bindings: %{},
+           isolation: :external
+         },
+         %Admission.Grant{
+           authority: authority,
+           deployment_id: "approved-fixture",
+           request: request,
+           access: access
+         }}
+      else
+        {:error, Snakepit.Core.Error.new(:admission_denied)}
+      end
     end
   end
 

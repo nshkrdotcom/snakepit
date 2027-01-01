@@ -38,6 +38,7 @@ defmodule Snakepit.Carrier.LocalSocket do
     bootstrap = generate_bootstrap()
     <<name::binary-size(16), _::binary>> = bootstrap
     addr = %{family: :local, path: <<0, "snakepit-", Base.encode16(name, case: :lower)::binary>>}
+
     with true <- available?() and context.deadline > now_ms(),
          {:ok, listener} <- :socket.open(:local, :stream, :default),
          :ok <- bind_and_listen(listener, addr) do
@@ -45,20 +46,40 @@ defmodule Snakepit.Carrier.LocalSocket do
       ref = make_ref()
       gate = :atomics.new(1, signed: false)
       euid = current_euid()
-      {owner, monitor} = spawn_monitor(fn -> run_owner(guest, ref, gate, euid, bootstrap, context.deadline) end)
+
+      {owner, monitor} =
+        spawn_monitor(fn -> run_owner(guest, ref, gate, euid, bootstrap, context.deadline) end)
+
       case :socket.setopt(listener, :otp, :controlling_process, owner) do
         :ok ->
           send(owner, {:reserved, ref, listener})
-          {:ok, %{owner: owner, ref: ref, monitor: monitor, gate: gate, bound: false,
-            deadline: context.deadline, body_limit: 32_768}, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+
+          {:ok,
+           %{
+             owner: owner,
+             ref: ref,
+             monitor: monitor,
+             gate: gate,
+             bound: false,
+             deadline: context.deadline,
+             body_limit: 32_768
+           }, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+
         _ ->
           safe_close(listener)
           send(owner, :close)
-          receive do {:DOWN, ^monitor, :process, ^owner, _} -> :ok end
+
+          receive do
+            {:DOWN, ^monitor, :process, ^owner, _} -> :ok
+          end
+
           {:error, :local_channel_unavailable}
       end
-    else _ -> {:error, :local_channel_unavailable} end
+    else
+      _ -> {:error, :local_channel_unavailable}
+    end
   end
+
   def open(_, _), do: {:error, :local_channel_unavailable}
 
   @impl Snakepit.Carrier
@@ -67,19 +88,30 @@ defmodule Snakepit.Carrier.LocalSocket do
     send(state.owner, {:bind, state.ref, pid})
     {:ok, %{state | bound: true}, %{custody_ref: ref, os_pid: pid, peer: :local_kernel}}
   end
+
   def bind(_, _), do: {:error, :invalid_acquired_peer}
 
   @impl Snakepit.Carrier
   def send_frame(%{owner: owner, ref: ref, bound: true} = state, frame)
       when is_pid(owner) and is_binary(frame) and byte_size(frame) in 1..@packet_limit do
     limit = Map.get(state, :body_limit, 32_768)
+
     cond do
-      not is_integer(limit) or limit not in 5..@frame_limit or byte_size(frame) > limit + 4 -> {:lost, state}
-      not Process.alive?(owner) or now_ms() >= state.deadline -> {:lost, state}
-      :atomics.compare_exchange(state.gate, 1, 0, 1) != :ok -> {:busy, state}
-      true -> send(owner, {:send, ref, frame, state.deadline, limit}); {:accepted, state}
+      not is_integer(limit) or limit not in 5..@frame_limit or byte_size(frame) > limit + 4 ->
+        {:lost, state}
+
+      not Process.alive?(owner) or now_ms() >= state.deadline ->
+        {:lost, state}
+
+      :atomics.compare_exchange(state.gate, 1, 0, 1) != :ok ->
+        {:busy, state}
+
+      true ->
+        send(owner, {:send, ref, frame, state.deadline, limit})
+        {:accepted, state}
     end
   end
+
   def send_frame(state, _), do: {:lost, state}
 
   @impl Snakepit.Carrier
@@ -134,30 +166,51 @@ defmodule Snakepit.Carrier.LocalSocket do
 
   defp run_owner(guest, ref, gate, expected_euid, bootstrap, deadline) do
     mon = Process.monitor(guest)
+
     receive do
       {:reserved, ^ref, listener} ->
         try do
           receive do
             {:bind, ^ref, expected_pid} ->
-              <<_name::binary-size(16), client_secret::binary-size(32), server_secret::binary-size(32)>> = bootstrap
+              <<_name::binary-size(16), client_secret::binary-size(32),
+                server_secret::binary-size(32)>> = bootstrap
+
               case accept_one(listener, mon, deadline) do
                 {:ok, peer} ->
                   safe_close(listener)
+
                   try do
                     with :ok <- verify_peer_cred(peer, expected_pid, expected_euid),
-                         {:ok, buf} <- handshake(peer, client_secret, server_secret, mon, deadline) do
+                         {:ok, buf} <-
+                           handshake(peer, client_secret, server_secret, mon, deadline) do
                       send(guest, {:carrier_socket_frame, ref, "connected"})
                       idle_loop(peer, buf, guest, ref, mon, gate)
                     end
-                  after safe_close(peer) end
-                _ -> :ok
+                  after
+                    safe_close(peer)
+                  end
+
+                _ ->
+                  :ok
               end
-            :close -> :ok
-            {:DOWN, ^mon, :process, _, _} -> :ok
-          after max(0, deadline - now_ms()) -> :ok end
-        after safe_close(listener) end
-      :close -> :ok
-    after max(0, deadline - now_ms()) -> :ok end
+
+            :close ->
+              :ok
+
+            {:DOWN, ^mon, :process, _, _} ->
+              :ok
+          after
+            max(0, deadline - now_ms()) -> :ok
+          end
+        after
+          safe_close(listener)
+        end
+
+      :close ->
+        :ok
+    after
+      max(0, deadline - now_ms()) -> :ok
+    end
   end
 
   defp bind_and_listen(listener, addr) do
@@ -338,7 +391,10 @@ defmodule Snakepit.Carrier.LocalSocket do
   # Append to one binary so many short reads cannot retain a list cell and
   # a separate binary for every byte of a legal frame.
   defp recv_loop(peer, acc, needed, mon, deadline) do
-    case if(now_ms() < deadline, do: :socket.recv(peer, max(1, needed - byte_size(acc)), :nowait), else: {:error, :timeout}) do
+    case if(now_ms() < deadline,
+           do: :socket.recv(peer, max(1, needed - byte_size(acc)), :nowait),
+           else: {:error, :timeout}
+         ) do
       {:ok, <<>>} ->
         :eof
 
@@ -352,28 +408,35 @@ defmodule Snakepit.Carrier.LocalSocket do
           recv_loop(peer, all, needed, mon, deadline)
         end
 
-      {:select, {:select_info, _, select_ref} = select_info} ->
-        timeout = max(0, deadline - now_ms())
+      {:select, {info, partial}} ->
+        await_recv(peer, info, <<acc::binary, partial::binary>>, needed, mon, deadline)
 
-        receive do
-          {:"$socket", ^peer, :select, ^select_ref} ->
-            recv_loop(peer, acc, needed, mon, deadline)
-
-          :close ->
-            :socket.cancel(peer, select_info)
-            :closed
-
-          {:DOWN, ^mon, :process, _, _} ->
-            :socket.cancel(peer, select_info)
-            :closed
-        after
-          timeout ->
-            :socket.cancel(peer, select_info)
-            :timeout
-        end
+      {:select, info} ->
+        await_recv(peer, info, acc, needed, mon, deadline)
 
       {:error, _} ->
         :error
+    end
+  end
+
+  defp await_recv(peer, {:select_info, _, select_ref} = select_info, acc, needed, mon, deadline) do
+    timeout = max(0, deadline - now_ms())
+
+    receive do
+      {:"$socket", ^peer, :select, ^select_ref} ->
+        recv_loop(peer, acc, needed, mon, deadline)
+
+      :close ->
+        :socket.cancel(peer, select_info)
+        :closed
+
+      {:DOWN, ^mon, :process, _, _} ->
+        :socket.cancel(peer, select_info)
+        :closed
+    after
+      timeout ->
+        :socket.cancel(peer, select_info)
+        :timeout
     end
   end
 

@@ -6,6 +6,7 @@ defmodule Snakepit.MixProject do
   def project do
     [
       app: :snakepit,
+      test_ignore_filters: ["test/support/guest_fixture.ex"],
       description: "Supervised execution, admission and guest ownership for Snakepit.",
       package: [
         licenses: ["MIT"],

@@ -15,7 +15,8 @@ defmodule Snakepit.Worker.Instance do
   end
 
   def start_link({%Deployment{shape: :endpoint, driver: :binding} = plan, opts}) do
-    with {:ok, endpoint} <- endpoint_options(plan, opts), do: endpoint |> Endpoint.prepare_options() |> Endpoint.start_link()
+    with {:ok, endpoint} <- endpoint_options(plan, opts),
+         do: endpoint |> Endpoint.prepare_options() |> Endpoint.start_link()
   end
 
   def start_link({%Deployment{shape: :endpoint, driver: :owner} = plan, opts}) do

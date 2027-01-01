@@ -7,14 +7,21 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     @behaviour Snakepit.Core.Executor
     def invoke(_, request, _), do: Outcome.completed(request, nil)
     def describe(_, _), do: {:error, :not_used}
+
     def subscribe(target, subscriber, opts) do
       send(opts[:observer], {:subscription_entered, target, self(), subscriber})
+
       receive do
         {:return, value} -> value
       end
     end
+
     def unsubscribe(target, token, opts) do
-      send(opts[:observer], {:unsubscribe_entered, target, token, self(), opts[:observation_peer]})
+      send(
+        opts[:observer],
+        {:unsubscribe_entered, target, token, self(), opts[:observation_peer]}
+      )
+
       receive do
         :retired -> :ok
       end
@@ -22,15 +29,37 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
   end
 
   defp target(id), do: %Target{authority_id: "host", selector: {:worker, id}}
+
   defp facts(target, seq \\ 0) do
     {authority, worker} = Model.identity(target)
-    %Eligibility{authority_id: authority, worker_id: worker, observed_seq: seq,
-      readiness: :workload_ready, admission: :available}
+
+    %Eligibility{
+      authority_id: authority,
+      worker_id: worker,
+      observed_seq: seq,
+      readiness: :workload_ready,
+      admission: :available
+    }
   end
-  defp peer, do: spawn(fn -> receive do :stop -> :ok end end)
-  defp spec(workers), do: Snakepit.Pool.child_spec(workers: workers, executor: Executor,
-    executor_options: [observer: self()])
-  defp no_effect, do: {:error, Snakepit.Core.Error.new(:refused, "", %{"observation" => "not_started"})}
+
+  defp peer,
+    do:
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+  defp spec(workers),
+    do:
+      Snakepit.Pool.child_spec(
+        workers: workers,
+        executor: Executor,
+        executor_options: [observer: self()]
+      )
+
+  defp no_effect,
+    do: {:error, Snakepit.Core.Error.new(:refused, "", %{"observation" => "not_started"})}
 
   test "held subscription cannot block control or a sibling and early updates need the actual token" do
     slow = target("slow")
@@ -38,15 +67,27 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     pool = start_supervised!(spec([slow, fast]))
     assert_receive {:subscription_entered, ^slow, held, ^pool}
     assert_receive {:subscription_entered, ^fast, ready, ^pool}
-    on_exit(fn -> send(held, {:return, no_effect()}); send(ready, {:return, no_effect()}) end)
+
+    on_exit(fn ->
+      send(held, {:return, no_effect()})
+      send(ready, {:return, no_effect()})
+    end)
+
     lane = :sys.get_state(pool).subscription_owner
     remote = peer()
     on_exit(fn -> send(remote, :stop) end)
     token = make_ref()
     send(pool, {:snakepit_eligibility, token, facts(fast, 4)})
     send(ready, {:return, {:ok, token, remote, facts(fast)}})
-    TestSignals.await(pool, &match?(%Eligibility{observed_seq: 4}, &1.model.eligibility[Model.key(fast)]))
-    assert %{subscription_effects: %{capacity: 2, workers: 1, active: 1}} = Snakepit.Pool.status(pool)
+
+    TestSignals.await(
+      pool,
+      &match?(%Eligibility{observed_seq: 4}, &1.model.eligibility[Model.key(fast)])
+    )
+
+    assert %{subscription_effects: %{capacity: 2, workers: 1, active: 1}} =
+             Snakepit.Pool.status(pool)
+
     assert :ok = Snakepit.Pool.exclude_member(pool, slow)
     assert Process.alive?(held)
     assert :ok = stop_supervised(Snakepit.Pool)
@@ -109,7 +150,10 @@ defmodule Snakepit.Pool.SubscriptionEffectsTest do
     assert_receive {:unsubscribe_entered, ^target, ^token, cleanup, ^remote}
     on_exit(fn -> send(cleanup, :retired) end)
     assert :ok = Snakepit.Pool.exclude_member(pool, target)
-    assert %{subscription_effects: %{capacity: 1, workers: 1, retained: 1}} = Snakepit.Pool.status(pool)
+
+    assert %{subscription_effects: %{capacity: 1, workers: 1, retained: 1}} =
+             Snakepit.Pool.status(pool)
+
     owner = :sys.get_state(pool).subscription_owner
     TestSignals.await(owner.pid, & &1.rows[Model.key(target)].timeout_observed)
     assert Process.alive?(cleanup)

@@ -98,7 +98,9 @@ defmodule Snakepit.Inbox do
 
   def owns?({table, _}, slot, wake) do
     Policy.owns?(:ets.lookup_element(table, slot, 2, nil), wake)
-  rescue ArgumentError -> false end
+  rescue
+    ArgumentError -> false
+  end
 
   def take({table, _}, i, wake) do
     with {^wake, owner} when is_pid(owner) <- :ets.lookup_element(table, i, 2, nil),

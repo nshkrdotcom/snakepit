@@ -57,20 +57,27 @@ defmodule Snakepit.Core.Frame do
   @doc false
   def read_size(prefix, _) when is_binary(prefix) and byte_size(prefix) < 4,
     do: {:ok, 4 - byte_size(prefix)}
+
   def read_size(<<size::32, body::binary>>, selected) do
     remaining = size - byte_size(body)
+
     if size in 5..body_limit(selected) and remaining > 0,
-      do: {:ok, min(remaining, 131_072)}, else: :error
+      do: {:ok, min(remaining, 131_072)},
+      else: :error
   end
+
   def read_size(_, _), do: :error
 
   defp bounds(opts) do
     selected = Keyword.get(opts, :limits, %{}) || %{}
-    %{frame_bytes: min(@cap, Map.get(selected, "frame_bytes", @cap)),
+
+    %{
+      frame_bytes: min(@cap, Map.get(selected, "frame_bytes", @cap)),
       wire_nodes: min(@max_nodes, Map.get(selected, "wire_nodes", @max_nodes)),
       wire_depth: min(@max_depth, Map.get(selected, "wire_depth", @max_depth)),
       field_bytes: min(@meta, Map.get(selected, "metadata_field_bytes", @meta)),
-      text_bytes: min(@max_text_bytes, Map.get(selected, "metadata_total_bytes", @max_text_bytes))}
+      text_bytes: min(@max_text_bytes, Map.get(selected, "metadata_total_bytes", @max_text_bytes))
+    }
   end
 
   def encode(message, opts \\ []) do
@@ -123,33 +130,49 @@ defmodule Snakepit.Core.Frame do
   # drain, rather than allocating an unbounded list of tiny decoded messages.
   defp ingress(buffer, chunk, opts, acc, count) when count == 32 do
     remaining = buffer <> chunk
+
     if byte_size(remaining) <= bounds(opts).frame_bytes + 4,
-      do: {:ok, Enum.reverse(acc), remaining}, else: :error
+      do: {:ok, Enum.reverse(acc), remaining},
+      else: :error
   end
+
   defp ingress(buffer, chunk, opts, acc, count) when byte_size(buffer) < 4 do
     n = min(4 - byte_size(buffer), byte_size(chunk))
-    <<prefix::binary-size(n), rest::binary>> = chunk
+    <<prefix::binary-size(^n), rest::binary>> = chunk
     combined = buffer <> prefix
+
     if byte_size(combined) < 4,
-      do: {:ok, Enum.reverse(acc), combined}, else: ingress(combined, rest, opts, acc, count)
+      do: {:ok, Enum.reverse(acc), combined},
+      else: ingress(combined, rest, opts, acc, count)
   end
+
   defp ingress(<<size::32, _::binary>> = buffer, chunk, opts, acc, count) do
     need = size + 4 - byte_size(buffer)
+
     cond do
-      size < 5 or size > bounds(opts).frame_bytes -> :error
+      size < 5 or size > bounds(opts).frame_bytes ->
+        :error
+
       need < 0 ->
-        <<frame::binary-size(size + 4), tail::binary>> = buffer
+        <<frame::binary-size(^size + 4), tail::binary>> = buffer
+
         case decode(frame, opts) do
           {:ok, message} -> ingress(tail, chunk, opts, [message | acc], count + 1)
           _ -> :error
         end
+
       true ->
         n = min(need, byte_size(chunk))
-        <<prefix::binary-size(n), rest::binary>> = chunk
+        <<prefix::binary-size(^n), rest::binary>> = chunk
         frame = buffer <> prefix
+
         cond do
-          byte_size(frame) >= 8 and binary_part(frame, 4, 4) != @magic -> :error
-          n < need -> {:ok, Enum.reverse(acc), frame}
+          byte_size(frame) >= 8 and binary_part(frame, 4, 4) != @magic ->
+            :error
+
+          n < need ->
+            {:ok, Enum.reverse(acc), frame}
+
           true ->
             case decode(frame, opts) do
               {:ok, message} -> ingress("", rest, opts, [message | acc], count + 1)
@@ -271,8 +294,9 @@ defmodule Snakepit.Core.Frame do
     {[<<@v_slots, count::32>> | parts], budget}
   end
 
-  defp enc_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}}) when depth > cap or tdepth > @max_typed_depth,
-    do: throw(:frame_error)
+  defp enc_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}})
+       when depth > cap or tdepth > @max_typed_depth,
+       do: throw(:frame_error)
 
   defp enc_typed(%{"type" => "null"}, _, _, budget),
     do: {<<@v_null>>, charge_nodes(budget, 1)}
@@ -511,8 +535,9 @@ defmodule Snakepit.Core.Frame do
 
   defp dec_slots(_, _, _, _, _, _), do: throw(:frame_error)
 
-  defp dec_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}}) when depth > cap or tdepth > @max_typed_depth,
-    do: throw(:frame_error)
+  defp dec_typed(_, depth, tdepth, {_, _, %{wire_depth: cap}})
+       when depth > cap or tdepth > @max_typed_depth,
+       do: throw(:frame_error)
 
   defp dec_typed(<<@v_null, rest::binary>>, _, _, budget),
     do: {%{"type" => "null"}, rest, charge_nodes(budget, 1)}
@@ -830,11 +855,21 @@ defmodule Snakepit.Core.Frame do
   defp error_budget?(value) do
     {nodes, bytes} = portable_budget(value, 0, {0, 0})
     nodes <= 256 and bytes <= 16_384 and error_depth?(value, 0)
-  rescue _ -> false end
+  rescue
+    _ -> false
+  end
+
   defp error_depth?(_, depth) when depth > 8, do: false
-  defp error_depth?(%{"type" => "extension", "value" => value}, depth), do: error_depth?(value, depth + 1)
-  defp error_depth?(%{"type" => "list", "value" => values}, depth), do: Enum.all?(values, &error_depth?(&1, depth + 1))
-  defp error_depth?(%{"type" => "map", "value" => pairs}, depth), do: Enum.all?(pairs, fn [_, value] -> depth + 1 <= 8 and error_depth?(value, depth + 1) end)
+
+  defp error_depth?(%{"type" => "extension", "value" => value}, depth),
+    do: error_depth?(value, depth + 1)
+
+  defp error_depth?(%{"type" => "list", "value" => values}, depth),
+    do: Enum.all?(values, &error_depth?(&1, depth + 1))
+
+  defp error_depth?(%{"type" => "map", "value" => pairs}, depth),
+    do: Enum.all?(pairs, fn [_, value] -> depth + 1 <= 8 and error_depth?(value, depth + 1) end)
+
   defp error_depth?(_, _), do: true
 
   defp error?(value) do
@@ -846,18 +881,32 @@ defmodule Snakepit.Core.Frame do
 
   defp root?(%{"type" => _} = value), do: typed?(value, true, 0)
 
-  defp root?(%{"protocol" => @protocol, "method" => method, "call_id" => call,
-               "delivery_seq" => sequence} = value) when method in @methods do
+  defp root?(
+         %{
+           "protocol" => @protocol,
+           "method" => method,
+           "call_id" => call,
+           "delivery_seq" => sequence
+         } = value
+       )
+       when method in @methods do
     identity?(call) and sequence?(sequence) and is_map(value["body"]) and
       case {value["kind"], value["status"]} do
-        {"request", nil} -> fields?(value, ~w(protocol kind method call_id delivery_seq body))
+        {"request", nil} ->
+          fields?(value, ~w(protocol kind method call_id delivery_seq body))
+
         {"reply", status} when status in ["ok", "error"] ->
           fields?(value, ~w(protocol kind method call_id delivery_seq status body)) and
-            (status == "ok" or (fields?(value["body"], ~w(fence dispatch error)) and
-              value["body"]["dispatch"] in ~w(not_dispatched possibly_dispatched) and error?(value["body"]["error"])))
-        _ -> false
+            (status == "ok" or
+               (fields?(value["body"], ~w(fence dispatch error)) and
+                  value["body"]["dispatch"] in ~w(not_dispatched possibly_dispatched) and
+                  error?(value["body"]["error"])))
+
+        _ ->
+          false
       end
   end
+
   defp root?(_), do: false
 
   defp sequence?(sequence) when is_binary(sequence) and byte_size(sequence) in 1..20 do
@@ -866,25 +915,37 @@ defmodule Snakepit.Core.Frame do
       _ -> false
     end
   end
+
   defp sequence?(_), do: false
 
   defp context(message, opts) do
     if message["method"] == "hello" and message["kind"] == "request" do
-      true = Keyword.get(opts, :linked, false) or
-        get_in(message, ["body", "session_grant", "mode"]) != "linked"
+      true =
+        Keyword.get(opts, :linked, false) or
+          get_in(message, ["body", "session_grant", "mode"]) != "linked"
     end
+
     if request = opts[:request] do
       true = Enum.all?(~w(protocol method call_id delivery_seq), &(message[&1] == request[&1]))
+
       if request["method"] == "hello" and message["status"] == "ok" do
         sent = request["body"]
         received = message["body"]
-        true = Enum.all?(~w(client_id release_id deployment_sha256 codec_version access_profile session_principal),
-          &(received[&1] == sent[&1]))
-        true = Enum.all?(~w(worker_id authority_id authority_epoch custody_ref),
-          &(get_in(received, ["fence", &1]) == sent[&1]))
+
+        true =
+          Enum.all?(
+            ~w(client_id release_id deployment_sha256 codec_version access_profile session_principal),
+            &(received[&1] == sent[&1])
+          )
+
+        true =
+          Enum.all?(
+            ~w(worker_id authority_id authority_epoch custody_ref),
+            &(get_in(received, ["fence", &1]) == sent[&1])
+          )
       end
     end
+
     :ok
   end
-
 end

@@ -24,7 +24,11 @@ defmodule Snakepit.IngressConfigurationTest do
         namespace: "example",
         name: "native",
         payload: nil,
-        ref: OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+        ref:
+          OperationRef.new(
+            "operation",
+            "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+          )
       }
     }
 
@@ -47,7 +51,11 @@ defmodule Snakepit.IngressConfigurationTest do
   end
 
   test "runtime catalog pins compare bindings as well as references" do
-    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+    ref =
+      OperationRef.new(
+        "operation",
+        "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+      )
 
     definition = %Definition{
       ref: ref,
@@ -62,14 +70,23 @@ defmodule Snakepit.IngressConfigurationTest do
     {:ok, conflict} =
       Catalog.new("catalog", "deployment-two", [%{definition | binding_id: "two"}])
 
+    deadline = System.monotonic_time(:millisecond) + 5000
+
+    init = fn workers ->
+      Children.init(
+        workers ++
+          [startup_attempt: %{owner: self(), deadline: deadline}, startup_deadline: deadline]
+      )
+    end
+
     assert_raise ArgumentError, ~r/conflicting catalog binding/, fn ->
-      Children.init(workers: [[id: "one", catalog: first], [id: "two", catalog: conflict]])
+      init.(workers: [[id: "one", catalog: first], [id: "two", catalog: conflict]])
     end
 
     {:ok, replica} = Catalog.new("catalog", "deployment-two", [definition])
 
     assert {:ok, {_, children}} =
-             Children.init(workers: [[id: "one", catalog: first], [id: "two", catalog: replica]])
+             init.(workers: [[id: "one", catalog: first], [id: "two", catalog: replica]])
 
     assert length(children) == 2
   end

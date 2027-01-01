@@ -11,10 +11,12 @@ defmodule Snakepit.Worker.Guest do
   alias Snakepit.Worker.Publication
   defp now, do: System.monotonic_time(:millisecond)
   defp id(n \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)
+
   def start_link(profile, adapter) do
     profile = Map.update(profile, :telemetry_sink, nil, &Snakepit.Worker.Observation.prepare/1)
     GenServer.start_link(__MODULE__, {profile, adapter})
   end
+
   def await_ready(pid, timeout), do: observe(pid, :ready, timeout)
   def context(pid), do: observe(pid, :context, 5000)
   def member(pid), do: observe(pid, :member, 5000)
@@ -28,6 +30,7 @@ defmodule Snakepit.Worker.Guest do
 
   @impl Snakepit.Core.Executor
   def invoke(target, %Request{operation: %Invocation{}} = r, opts), do: offer(target, r, opts)
+
   def invoke(target, %Request{operation: %Operation{namespace: namespace}} = r, opts)
       when namespace != "snakepit.resource", do: offer(target, r, opts)
 
@@ -172,11 +175,14 @@ defmodule Snakepit.Worker.Guest do
 
   defp valid_ids?(r) do
     Contract.id?(r.request_id) and Contract.id?(r.attempt_id) and
-      Enum.all?([{r.trace.trace_id, 32}, {r.trace.span_id, 16}] ++
-        if(r.trace.parent_span_id, do: [{r.trace.parent_span_id, 16}], else: []), fn {v, n} ->
+      Enum.all?(
+        [{r.trace.trace_id, 32}, {r.trace.span_id, 16}] ++
+          if(r.trace.parent_span_id, do: [{r.trace.parent_span_id, 16}], else: []),
+        fn {v, n} ->
           is_binary(v) and byte_size(v) == n and v != String.duplicate("0", n) and
             Regex.match?(~r/\A[a-f0-9]+\z/, v)
-        end)
+        end
+      )
   end
 
   @impl GenServer
@@ -184,10 +190,13 @@ defmodule Snakepit.Worker.Guest do
     target = %Target{authority_id: id(), selector: {:worker, profile.id}}
 
     secret = :crypto.strong_rand_bytes(32)
-    proof = case Map.get(profile, :channel, :stdio) do
-      {:carrier, Snakepit.Carrier.TLS, _} -> secret
-      _ -> nil
-    end
+
+    proof =
+      case Map.get(profile, :channel, :stdio) do
+        {:carrier, Snakepit.Carrier.TLS, _} -> secret
+        _ -> nil
+      end
+
     profile = Map.merge(profile, %{bootstrap_secret: secret, launch_secret: proof})
     hello = GuestSession.hello(profile, target.authority_id, id(), id())
 
@@ -239,7 +248,8 @@ defmodule Snakepit.Worker.Guest do
       {:empty, _} ->
         if shell.stopping and is_nil(shell.preparation) and
              is_nil(shell.carrier_preparation) and is_nil(shell.carrier_retirement),
-          do: {:stop, :normal, shell}, else: {:noreply, %{shell | budget: 32}}
+           do: {:stop, :normal, shell},
+           else: {:noreply, %{shell | budget: 32}}
     end
   end
 
@@ -340,75 +350,131 @@ defmodule Snakepit.Worker.Guest do
 
   def handle_info({:withdraw, grant}, shell), do: react(shell, {:withdraw, grant})
 
-  def handle_info({:carrier_reserved, token, pid, result},
-      %{carrier_preparation: %{token: token, pid: pid} = entry} = shell) do
+  def handle_info(
+        {:carrier_reserved, token, pid, result},
+        %{carrier_preparation: %{token: token, pid: pid} = entry} = shell
+      ) do
     # Register the exact resource before allowing transfer. The preparation
     # worker remains charged through its actual DOWN, even after this receipt.
     result = monitor_reserved(result)
-    valid = State.pending?(shell.state, token) and shell.state.phase == :starting and
-      now() < entry.deadline and not shell.stopping
+
+    valid =
+      State.pending?(shell.state, token) and shell.state.phase == :starting and
+        now() < entry.deadline and not shell.stopping
+
     send(pid, {:carrier_adopt, token, valid})
     {:noreply, %{shell | carrier_preparation: %{entry | result: result}}}
   end
 
-  def handle_info({:carrier_handoff, token, pid, result},
-      %{carrier_preparation: %{token: token, pid: pid} = entry} = shell),
-    do: {:noreply, %{shell | carrier_preparation: %{entry | handoff: result}}}
+  def handle_info(
+        {:carrier_handoff, token, pid, result},
+        %{carrier_preparation: %{token: token, pid: pid} = entry} = shell
+      ),
+      do: {:noreply, %{shell | carrier_preparation: %{entry | handoff: result}}}
 
-  def handle_info({port, {:exit_status, code}},
-      %{carrier_preparation: %{result: {:ok, module, %{port: port} = state, action}} = entry} = shell) do
+  def handle_info(
+        {port, {:exit_status, code}},
+        %{carrier_preparation: %{result: {:ok, module, %{port: port} = state, action}} = entry} =
+          shell
+      ) do
     # Native exit can race handoff/preparation DOWN. Preserve its sufficient
     # original-process receipt instead of losing it before carrier activation.
     result = {:ok, module, %{state | exit_status: code}, action}
     {:noreply, %{shell | carrier_preparation: %{entry | result: result}}}
   end
 
-  def handle_info({:DOWN, monitor, :process, pid, reason},
-      %{carrier_preparation: %{monitor: monitor, pid: pid} = entry} = shell) do
+  def handle_info(
+        {:DOWN, monitor, :process, pid, reason},
+        %{carrier_preparation: %{monitor: monitor, pid: pid} = entry} = shell
+      ) do
     shell = %{shell | carrier_preparation: nil}
+
     case {reason, entry.handoff, entry.result} do
       {:normal, :retired, _} ->
         react(shell, {:carrier_prepared, entry.token, {:error, :carrier_preparation_failed}})
+
       {:normal, :ok, {:ok, module, state, {:inherited_bootstrap, fields}}} when is_map(fields) ->
-        {:ok, ^module, state, _} = monitor_reserved({:ok, module, state, {:inherited_bootstrap, fields}})
-        handle = if module, do: if(function_exported?(module, :handle, 1), do: module.handle(state), else: state)
-        shell = %{shell | carrier: if(module, do: {module, state}), local: if(module, do: {handle, :prepared})}
+        {:ok, ^module, state, _} =
+          monitor_reserved({:ok, module, state, {:inherited_bootstrap, fields}})
+
+        handle =
+          if module,
+            do: if(function_exported?(module, :handle, 1), do: module.handle(state), else: state)
+
+        shell = %{
+          shell
+          | carrier: if(module, do: {module, state}),
+            local: if(module, do: {handle, :prepared})
+        }
+
         if State.pending?(shell.state, entry.token) and shell.state.phase == :starting and
              now() < entry.deadline and carrier_alive?(module, state) do
-          bootstrap = Snakepit.Bootstrap.encode(shell.state.hello["client_id"],
-            shell.state.profile.bootstrap_secret, fields)
+          bootstrap =
+            Snakepit.Bootstrap.encode(
+              shell.state.hello["client_id"],
+              shell.state.profile.bootstrap_secret,
+              fields
+            )
+
           react(shell, {:carrier_prepared, entry.token, {:ok, bootstrap}})
         else
           # The original end never restarts on late preparation. No native
           # acquire occurs; retirement owns the late listener/helper instead.
           {:noreply, retire_carrier(shell, {:prepared, entry.token}), {:continue, :drain}}
         end
+
       _ ->
         case entry.result do
           {:ok, module, state, _} when not is_nil(module) ->
-            {:noreply, %{shell | carrier_retirement: %{pid: pid, monitor: monitor,
-              resource: {module, state}, notify: {:prepared, entry.token}, result: :unresolved}}}
+            {:noreply,
+             %{
+               shell
+               | carrier_retirement: %{
+                   pid: pid,
+                   monitor: monitor,
+                   resource: {module, state},
+                   notify: {:prepared, entry.token},
+                   result: :unresolved
+                 }
+             }}
+
           _ ->
             # The original callback may have acquired before throwing or
             # dying without a result. No resource receipt is not no resource.
-            {:noreply, %{shell | carrier_retirement: %{pid: pid, monitor: monitor,
-              resource: nil, notify: {:prepared, entry.token}, result: :unresolved}}}
+            {:noreply,
+             %{
+               shell
+               | carrier_retirement: %{
+                   pid: pid,
+                   monitor: monitor,
+                   resource: nil,
+                   notify: {:prepared, entry.token},
+                   result: :unresolved
+                 }
+             }}
         end
     end
   end
 
-  def handle_info({:carrier_retired, pid, result},
-      %{carrier_retirement: %{pid: pid} = entry} = shell),
-    do: {:noreply, %{shell | carrier_retirement: %{entry | result: result}}}
+  def handle_info(
+        {:carrier_retired, pid, result},
+        %{carrier_retirement: %{pid: pid} = entry} = shell
+      ),
+      do: {:noreply, %{shell | carrier_retirement: %{entry | result: result}}}
 
-  def handle_info({:DOWN, monitor, :process, pid, reason},
-      %{carrier_retirement: %{monitor: monitor, pid: pid} = entry} = shell) do
+  def handle_info(
+        {:DOWN, monitor, :process, pid, reason},
+        %{carrier_retirement: %{monitor: monitor, pid: pid} = entry} = shell
+      ) do
     if reason == :normal and entry.result == :ok do
       shell = %{shell | carrier_retirement: nil}
-      event = case entry.notify do
-        {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
-        :retired -> :carrier_retired
-      end
+
+      event =
+        case entry.notify do
+          {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
+          :retired -> :carrier_retired
+        end
+
       react(shell, event)
     else
       # Failed close has no sufficient disposal receipt. Keep the one original
@@ -417,14 +483,21 @@ defmodule Snakepit.Worker.Guest do
     end
   end
 
-  def handle_info({:guest_prepared, token, pid, result},
-      %{preparation: %{token: token, pid: pid} = entry} = shell),
-    do: {:noreply, %{shell | preparation: %{entry | result: result}}}
+  def handle_info(
+        {:guest_prepared, token, pid, result},
+        %{preparation: %{token: token, pid: pid} = entry} = shell
+      ),
+      do: {:noreply, %{shell | preparation: %{entry | result: result}}}
 
-  def handle_info({:DOWN, monitor, :process, pid, reason},
-      %{preparation: %{monitor: monitor, pid: pid} = entry} = shell) do
-    result = if reason == :normal and entry.result != nil,
-      do: entry.result, else: {:error, Error.new(:admission_denied)}
+  def handle_info(
+        {:DOWN, monitor, :process, pid, reason},
+        %{preparation: %{monitor: monitor, pid: pid} = entry} = shell
+      ) do
+    result =
+      if reason == :normal and entry.result != nil,
+        do: entry.result,
+        else: {:error, Error.new(:admission_denied)}
+
     react(%{shell | preparation: nil}, {:prepared, entry.token, result})
   end
 
@@ -504,49 +577,88 @@ defmodule Snakepit.Worker.Guest do
     if State.pending?(shell.state, token) do
       owner = self()
       state = shell.state
-      {pid, monitor} = spawn_monitor(fn ->
-        # Arbitrary policy return values never enter the control mailbox.
-        # Preparation has one owner and remains charged through this DOWN.
-        result = prepare_admitted(state, catalog, request, handles)
-        send(owner, {:guest_prepared, token, self(), result})
-      end)
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          # Arbitrary policy return values never enter the control mailbox.
+          # Preparation has one owner and remains charged through this DOWN.
+          result = prepare_admitted(state, catalog, request, handles)
+          send(owner, {:guest_prepared, token, self(), result})
+        end)
+
       %{shell | preparation: %{token: token, pid: pid, monitor: monitor, result: nil}}
       |> prepend([{:event, {:preparation_started, token}}])
-    else shell end
+    else
+      shell
+    end
   end
+
   defp effect(shell, {:prepare, token, _, _, _}),
     do: prepend(shell, [{:event, {:prepared, token, {:error, Error.new(:busy)}}}])
 
   defp effect(shell, {:encode, token, packet}) do
     if State.pending?(shell.state, token),
-      do: prepend(shell, [{:event, {:encoded, token, encode(packet, shell.state.selected_limits)}}]),
+      do:
+        prepend(shell, [{:event, {:encoded, token, encode(packet, shell.state.selected_limits)}}]),
       else: shell
   end
 
-  defp effect(%{carrier_preparation: nil, carrier: nil, carrier_retirement: nil} = shell,
-      {:prepare_carrier, token, deadline}) do
+  defp effect(
+         %{carrier_preparation: nil, carrier: nil, carrier_retirement: nil} = shell,
+         {:prepare_carrier, token, deadline}
+       ) do
     if State.pending?(shell.state, token) do
       profile = shell.state.profile
       owner = self()
-      context = %{owner: token, recipient: owner, deadline: deadline, limits: shell.state.hello["limits"],
-        client_id: shell.state.hello["client_id"], launch_secret: profile.bootstrap_secret,
-        transport_config: Map.get(profile, :transport_config, %{})}
+
+      context = %{
+        owner: token,
+        recipient: owner,
+        deadline: deadline,
+        limits: shell.state.hello["limits"],
+        client_id: shell.state.hello["client_id"],
+        launch_secret: profile.bootstrap_secret,
+        transport_config: Map.get(profile, :transport_config, %{})
+      }
+
       channel = Map.get(profile, :channel, :stdio)
       {pid, monitor} = spawn_monitor(fn -> prepare_carrier(owner, token, channel, context) end)
-      %{shell | carrier_preparation: %{pid: pid, monitor: monitor, token: token,
-        deadline: deadline, result: nil, handoff: nil}}
-    else shell end
+
+      %{
+        shell
+        | carrier_preparation: %{
+            pid: pid,
+            monitor: monitor,
+            token: token,
+            deadline: deadline,
+            result: nil,
+            handoff: nil
+          }
+      }
+    else
+      shell
+    end
   end
+
   defp effect(shell, {:prepare_carrier, token, _}),
     do: prepend(shell, [{:event, {:carrier_prepared, token, {:error, :carrier_busy}}}])
 
   defp effect(shell, {:bind_carrier, token, facts}) do
     case shell.carrier do
-      nil -> prepend(shell, [{:event, {:carrier_bound, token, :ok}}])
+      nil ->
+        prepend(shell, [{:event, {:carrier_bound, token, :ok}}])
+
       {module, state} ->
-        case module.bind(state, %{custody_ref: facts.custody_ref, os_pid: facts.os_pid, attached: false}) do
-          {:ok, state, _evidence} -> prepend(%{shell | carrier: {module, state}}, [{:event, {:carrier_bound, token, :ok}}])
-          _ -> prepend(shell, [{:event, {:carrier_bound, token, :error}}])
+        case module.bind(state, %{
+               custody_ref: facts.custody_ref,
+               os_pid: facts.os_pid,
+               attached: false
+             }) do
+          {:ok, state, _evidence} ->
+            prepend(%{shell | carrier: {module, state}}, [{:event, {:carrier_bound, token, :ok}}])
+
+          _ ->
+            prepend(shell, [{:event, {:carrier_bound, token, :error}}])
         end
     end
   end
@@ -562,8 +674,12 @@ defmodule Snakepit.Worker.Guest do
       true ->
         case {now() < deadline, shell.carrier} do
           {true, {mod, cstate}} ->
-            {result, next_cstate} = mod.send_frame(
-              Carrier.deadline(cstate, deadline, Frame.body_limit(shell.state.selected_limits)), bytes)
+            {result, next_cstate} =
+              mod.send_frame(
+                Carrier.deadline(cstate, deadline, Frame.body_limit(shell.state.selected_limits)),
+                bytes
+              )
+
             prepend(%{shell | carrier: {mod, next_cstate}}, [{:event, {:carrier, token, result}}])
 
           _ ->
@@ -577,8 +693,13 @@ defmodule Snakepit.Worker.Guest do
   end
 
   defp effect(shell, {:evidence, metadata}) do
-    Snakepit.Worker.Observation.emit(Map.get(shell.state.profile, :telemetry_sink),
-      [:snakepit, :attempt, :evidence], %{}, metadata)
+    Snakepit.Worker.Observation.emit(
+      Map.get(shell.state.profile, :telemetry_sink),
+      [:snakepit, :attempt, :evidence],
+      %{},
+      metadata
+    )
+
     shell
   end
 
@@ -690,50 +811,75 @@ defmodule Snakepit.Worker.Guest do
 
   defp prepare_carrier(owner, token, channel, context) do
     monitor = Process.monitor(owner)
-    result = try do
-      case channel do
-        :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
-        _ -> Carrier.open(channel, context)
+
+    result =
+      try do
+        case channel do
+          :stdio -> {:ok, nil, nil, {:inherited_bootstrap, %{}}}
+          _ -> Carrier.open(channel, context)
+        end
+      rescue
+        _ -> {:uncertain, :carrier_preparation_failed}
+      catch
+        _, _ -> {:uncertain, :carrier_preparation_failed}
       end
-    rescue
-      _ -> {:uncertain, :carrier_preparation_failed}
-    catch
-      _, _ -> {:uncertain, :carrier_preparation_failed}
-    end
+
     send(owner, {:carrier_reserved, token, self(), result})
-    handoff = receive do
-      {:carrier_adopt, ^token, true} ->
-        if now() < context.deadline do
-          case result do
-            {:ok, nil, _, _} -> :ok
-            {:ok, module, state, _} -> Carrier.handoff(module, state, owner)
-            _ -> :error
+
+    handoff =
+      receive do
+        {:carrier_adopt, ^token, true} ->
+          if now() < context.deadline do
+            case result do
+              {:ok, nil, _, _} -> :ok
+              {:ok, module, state, _} -> Carrier.handoff(module, state, owner)
+              _ -> :error
+            end
+          else
+            :error
           end
-        else :error end
-      {:carrier_adopt, ^token, false} -> :error
-      {:DOWN, ^monitor, :process, ^owner, _} -> :error
-    after max(0, context.deadline - now()) -> :error end
-    handoff = if handoff != :ok do
-      retired = case result do
-        {:ok, module, state, _} when not is_nil(module) -> Carrier.retire(module, state)
-        {:uncertain, _} -> :unresolved
-        _ -> :ok
+
+        {:carrier_adopt, ^token, false} ->
+          :error
+
+        {:DOWN, ^monitor, :process, ^owner, _} ->
+          :error
+      after
+        max(0, context.deadline - now()) -> :error
       end
-      if retired == :ok, do: :retired, else: :unresolved
-    else :ok end
+
+    handoff =
+      if handoff != :ok do
+        retired =
+          case result do
+            {:ok, module, state, _} when not is_nil(module) -> Carrier.retire(module, state)
+            {:uncertain, _} -> :unresolved
+            _ -> :ok
+          end
+
+        if retired == :ok, do: :retired, else: :unresolved
+      else
+        :ok
+      end
+
     send(owner, {:carrier_handoff, token, self(), handoff})
   end
 
   defp monitor_reserved({:ok, module, state, action} = result) when not is_nil(module) do
     resource = Carrier.resource(module, state)
+
     if is_pid(resource) or is_port(resource) do
       if is_reference(state[:monitor]), do: Process.demonitor(state.monitor, [:flush])
       {:ok, module, Map.put(state, :monitor, Carrier.monitor(resource)), action}
-    else result end
+    else
+      result
+    end
   end
+
   defp monitor_reserved(result), do: result
 
   defp carrier_alive?(nil, _), do: true
+
   defp carrier_alive?(module, state) do
     case Carrier.resource(module, state) do
       resource when is_pid(resource) -> Process.alive?(resource)
@@ -742,77 +888,139 @@ defmodule Snakepit.Worker.Guest do
     end
   end
 
-  defp retire_carrier(%{carrier_retirement: retirement} = shell, _) when not is_nil(retirement), do: shell
+  defp retire_carrier(%{carrier_retirement: retirement} = shell, _) when not is_nil(retirement),
+    do: shell
+
   defp retire_carrier(%{carrier: nil} = shell, notify) do
-    event = case notify do
-      {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
-      :retired -> :carrier_retired
-    end
+    event =
+      case notify do
+        {:prepared, token} -> {:carrier_prepared, token, {:error, :carrier_preparation_failed}}
+        :retired -> :carrier_retired
+      end
+
     prepend(shell, [{:event, event}])
   end
+
   defp retire_carrier(%{carrier: {module, state}} = shell, notify) do
     owner = self()
     token = make_ref()
-    {pid, monitor} = spawn_monitor(fn ->
-      result = receive do
-        {:carrier_retire, ^token, :ok} -> Carrier.retire(module, state)
-        {:carrier_retire, ^token, _} -> :unresolved
-      end
-      send(owner, {:carrier_retired, self(), result})
-    end)
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        result =
+          receive do
+            {:carrier_retire, ^token, :ok} -> Carrier.retire(module, state)
+            {:carrier_retire, ^token, _} -> :unresolved
+          end
+
+        send(owner, {:carrier_retired, self(), result})
+      end)
+
     handoff = Carrier.handoff(module, state, pid)
     send(pid, {:carrier_retire, token, handoff})
-    %{shell | carrier: nil, local: nil, carrier_retirement: %{pid: pid, monitor: monitor,
-      resource: {module, state}, notify: notify, result: nil}}
+
+    %{
+      shell
+      | carrier: nil,
+        local: nil,
+        carrier_retirement: %{
+          pid: pid,
+          monitor: monitor,
+          resource: {module, state},
+          notify: notify,
+          result: nil
+        }
+    }
   end
 
   defp prepare_admitted(state, catalog, request, handles) do
     profile = state.profile
-    principal = struct!(Principal, %{kind: if(profile.principal["kind"] == "local_host", do: :local_host, else: :authenticated),
-      subject: profile.principal["subject"], tenant: profile.principal["tenant"], delegation_id: profile.principal["delegation_id"]})
-    mode = case Map.get(profile, :access_profile, "contract_bound") do
-      "contract_bound" -> :contract_bound
-      "trusted_dynamic" -> :trusted_dynamic
-      "constrained_service" -> :constrained_service
-    end
+
+    principal =
+      struct!(Principal, %{
+        kind:
+          if(profile.principal["kind"] == "local_host", do: :local_host, else: :authenticated),
+        subject: profile.principal["subject"],
+        tenant: profile.principal["tenant"],
+        delegation_id: profile.principal["delegation_id"]
+      })
+
+    mode =
+      case Map.get(profile, :access_profile, "contract_bound") do
+        "contract_bound" -> :contract_bound
+        "trusted_dynamic" -> :trusted_dynamic
+        "constrained_service" -> :constrained_service
+      end
+
     catalog = if mode == :contract_bound, do: catalog
-    with {:ok, prepared} <- Authority.prepare(catalog, request, handles, state.selected_limits["live_handles"]) do
+
+    with {:ok, prepared} <-
+           Authority.prepare(catalog, request, handles, state.selected_limits["live_handles"]) do
       access = Admission.access(principal, prepared)
       authority = state.session
-      evidence = %Admission.Evidence{authority: authority,
+
+      evidence = %Admission.Evidence{
+        authority: authority,
         deployment_id: prepared.deployment_id || profile.digest,
-        bindings: if(catalog, do: Catalog.bindings(catalog), else: %{}), isolation: :external,
-        capabilities: state.hello["required_capabilities"] |> Map.new(&{&1, true})}
-      cleanup = prepared.operation.namespace == "snakepit.resource" and prepared.operation.name in ["release", "close_scope"]
-      policy = case {cleanup, Map.get(profile, :admission_policy)} do
-        {true, _} -> :ok
-        {false, fun} when is_function(fun, 3) ->
-          with {:ok, trusted, grant} <- fun.(request, authority, access),
-            do: Admission.check(request, authority, access, trusted, grant)
-        {false, nil} ->
-          if principal == Principal.local() and mode == :contract_bound and
-            get_in(state.facts, [:original_identity, "mode"]) == "local_direct",
-            do: :ok, else: {:error, Error.new(:admission_denied)}
-      end
-      selection = %{authority: authority, access: access, deadline: state.active.deadline,
-        caller_alive: Process.alive?(state.active.owner), lane_reserved: state.lane,
-        resources_authorized: true, session_live: GuestSession.usable?(state.guest_grant, now(), state.active.deadline),
-        profile: mode}
-      with :ok <- Admission.final(request, selection, evidence, policy, now()), do: {:ok, prepared}
+        bindings: if(catalog, do: Catalog.bindings(catalog), else: %{}),
+        isolation: :external,
+        capabilities: state.hello["required_capabilities"] |> Map.new(&{&1, true})
+      }
+
+      cleanup =
+        prepared.operation.namespace == "snakepit.resource" and
+          prepared.operation.name in ["release", "close_scope"]
+
+      policy =
+        case {cleanup, Map.get(profile, :admission_policy)} do
+          {true, _} ->
+            :ok
+
+          {false, fun} when is_function(fun, 3) ->
+            with {:ok, trusted, grant} <- fun.(request, authority, access),
+                 do: Admission.check(request, authority, access, trusted, grant)
+
+          {false, nil} ->
+            if principal == Principal.local() and mode == :contract_bound and
+                 get_in(state.facts, [:original_identity, "mode"]) == "local_direct",
+               do: :ok,
+               else: {:error, Error.new(:admission_denied)}
+        end
+
+      selection = %{
+        authority: authority,
+        access: access,
+        deadline: state.active.deadline,
+        caller_alive: Process.alive?(state.active.owner),
+        lane_reserved: state.lane,
+        resources_authorized: true,
+        session_live: GuestSession.usable?(state.guest_grant, now(), state.active.deadline),
+        profile: mode
+      }
+
+      with :ok <- Admission.final(request, selection, evidence, policy, now()),
+           do: {:ok, prepared}
     else
       {:error, %Error{} = error} ->
         if Outcome.valid_for?(Outcome.rejected(request, error), request),
-          do: {:error, error}, else: {:error, Error.new(:admission_denied)}
-      _ -> {:error, Error.new(:admission_denied)}
+          do: {:error, error},
+          else: {:error, Error.new(:admission_denied)}
+
+      _ ->
+        {:error, Error.new(:admission_denied)}
     end
-  rescue _ -> {:error, Error.new(:admission_denied)}
-  catch _, _ -> {:error, Error.new(:admission_denied)} end
+  rescue
+    _ -> {:error, Error.new(:admission_denied)}
+  catch
+    _, _ -> {:error, Error.new(:admission_denied)}
+  end
 
   defp dispatch_blocked?(%{state: %{active: nil}}), do: false
 
   defp dispatch_blocked?(%{state: %{active: active} = state}),
-    do: now() >= active.deadline or not Process.alive?(active.owner) or
-      not GuestSession.usable?(state.guest_grant, now(), active.deadline)
+    do:
+      now() >= active.deadline or not Process.alive?(active.owner) or
+        not GuestSession.usable?(state.guest_grant, now(), active.deadline)
 
   defp refuse_dispatch(%{state: %{active: active}} = shell) do
     event =

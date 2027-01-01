@@ -13,11 +13,15 @@ defmodule Snakepit.Pool.Observation do
 
   @doc "Prepare once in a stable host/supervisor; retain this lane in restarted child specifications."
   def prepare(nil), do: nil
-  def prepare({:snakepit_diagnostic, worker, gate} = lane) when is_pid(worker) and is_reference(gate), do: lane
+
+  def prepare({:snakepit_diagnostic, worker, gate} = lane)
+      when is_pid(worker) and is_reference(gate), do: lane
+
   def prepare(sink) when is_function(sink, 3) do
     {worker, gate, original} = owner(sink)
     if sink === original, do: {:snakepit_diagnostic, worker, gate}, else: nil
   end
+
   def prepare(_), do: nil
 
   def emit(nil, _, _, _), do: :ok
@@ -35,6 +39,7 @@ defmodule Snakepit.Pool.Observation do
         :atomics.add(gate, 3, 1)
       end
     end
+
     :ok
   end
 
@@ -43,19 +48,34 @@ defmodule Snakepit.Pool.Observation do
   @doc false
   def snapshot do
     case Process.get(@key) do
-      nil -> %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
-      {worker, gate, _} -> %{capacity: 1, workers: if(Process.alive?(worker), do: 1, else: 0),
-        outstanding: :atomics.get(gate, 1), accepted: :atomics.get(gate, 2),
-        dropped: :atomics.get(gate, 3), completed: :atomics.get(gate, 4)}
+      nil ->
+        %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
+
+      {worker, gate, _} ->
+        %{
+          capacity: 1,
+          workers: if(Process.alive?(worker), do: 1, else: 0),
+          outstanding: :atomics.get(gate, 1),
+          accepted: :atomics.get(gate, 2),
+          dropped: :atomics.get(gate, 3),
+          completed: :atomics.get(gate, 4)
+        }
     end
   end
 
   @doc false
   def snapshot({:snakepit_diagnostic, worker, gate}),
-    do: %{capacity: 1, workers: if(Process.alive?(worker), do: 1, else: 0),
-      outstanding: :atomics.get(gate, 1), accepted: :atomics.get(gate, 2),
-      dropped: :atomics.get(gate, 3), completed: :atomics.get(gate, 4)}
-  def snapshot(_), do: %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
+    do: %{
+      capacity: 1,
+      workers: if(Process.alive?(worker), do: 1, else: 0),
+      outstanding: :atomics.get(gate, 1),
+      accepted: :atomics.get(gate, 2),
+      dropped: :atomics.get(gate, 3),
+      completed: :atomics.get(gate, 4)
+    }
+
+  def snapshot(_),
+    do: %{capacity: 1, workers: 0, outstanding: 0, accepted: 0, dropped: 0, completed: 0}
 
   defp owner(sink) do
     case Process.get(@key) do
@@ -66,7 +86,9 @@ defmodule Snakepit.Pool.Observation do
         entry = {worker, gate, sink}
         Process.put(@key, entry)
         entry
-      entry -> entry
+
+      entry ->
+        entry
     end
   end
 
@@ -80,10 +102,12 @@ defmodule Snakepit.Pool.Observation do
         catch
           _, _ -> :ok
         end
+
         # Only the actual return from the callback frees its bounded slot.
         :atomics.add(gate, 4, 1)
         :atomics.put(gate, 1, 0)
         loop(sink, gate, monitor)
+
       {:DOWN, ^monitor, :process, _, _} ->
         :atomics.put(gate, 1, 1)
         :ok
@@ -96,8 +120,9 @@ defmodule Snakepit.Pool.Observation do
       Enum.all?(measurements, fn {key, value} -> is_atom(key) and is_number(value) end) and
       is_map(metadata) and map_size(metadata) <= 32 and
       Enum.all?(metadata, fn {key, value} ->
-        key in @metadata and (is_atom(value) or is_integer(value) or
-          (is_binary(value) and byte_size(value) <= 256))
+        key in @metadata and
+          (is_atom(value) or is_integer(value) or
+             (is_binary(value) and byte_size(value) <= 256))
       end)
   end
 end

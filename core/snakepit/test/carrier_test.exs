@@ -5,6 +5,11 @@ defmodule Snakepit.CarrierTest do
   alias Snakepit.Carrier.{LocalPort, LocalSocket, TLS}
   alias Snakepit.Core.{Catalog, Definition, OperationRef}
 
+  test "the private stdio record omits both routes with JSON null" do
+    bytes = Snakepit.Bootstrap.encode(String.duplicate("a", 32), <<0::256>>)
+    assert %{"carrier" => nil, "local_bootstrap" => nil} = JSON.decode!(bytes)
+  end
+
   defmodule MockCarrier do
     @behaviour Snakepit.Carrier
 
@@ -12,8 +17,9 @@ defmodule Snakepit.CarrierTest do
     def open(observer, context) when is_pid(observer) and is_map(context) do
       bootstrap = :crypto.strong_rand_bytes(80)
       send(observer, {:mock_open, context.deadline, bootstrap})
+
       {:ok, %{observer: observer, closed: false, bound: false},
-        {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
+       {:inherited_bootstrap, %{local_bootstrap: bootstrap}}}
     end
 
     def open(_, _), do: {:error, :bad_spec}
@@ -21,7 +27,8 @@ defmodule Snakepit.CarrierTest do
     @impl true
     def bind(%{bound: false} = state, %{os_pid: pid, custody_ref: reference})
         when is_integer(pid) and pid > 0 and not is_nil(reference),
-      do: {:ok, %{state | bound: true}, %{os_pid: pid, custody_ref: reference}}
+        do: {:ok, %{state | bound: true}, %{os_pid: pid, custody_ref: reference}}
+
     def bind(_, _), do: {:error, :invalid_acquired_peer}
 
     @impl true
@@ -58,7 +65,8 @@ defmodule Snakepit.CarrierTest do
     release = String.duplicate("a", 64)
 
     definition = %Definition{
-      ref: OperationRef.new("op", "299282db6414542452e768ab8c21d5bf6317fd023f94702c54a5b59b527fb3d5"),
+      ref:
+        OperationRef.new("op", "299282db6414542452e768ab8c21d5bf6317fd023f94702c54a5b59b527fb3d5"),
       binding_id: "binding",
       adapter: __MODULE__,
       spec: %{},
@@ -76,7 +84,8 @@ defmodule Snakepit.CarrierTest do
       digest: String.duplicate("b", 64),
       release: release,
       channel: channel
-    } |> Snakepit.Test.GuestFixture.profile()
+    }
+    |> Snakepit.Test.GuestFixture.profile()
   end
 
   test "Carrier.resolve and Direct admission validate pluggable carriers and :local" do
@@ -130,45 +139,89 @@ defmodule Snakepit.CarrierTest do
 
   test "TLS refuses application frames before its one acquired-peer bind" do
     ref = make_ref()
-    state = %{owner: self(), ref: ref, bound: false,
-      gate: :atomics.new(1, signed: false), deadline: System.monotonic_time(:millisecond) + 1000}
+
+    state = %{
+      owner: self(),
+      ref: ref,
+      bound: false,
+      gate: :atomics.new(1, signed: false),
+      deadline: System.monotonic_time(:millisecond) + 1000
+    }
+
     frame = <<5::32, "PG3", 0, 0>>
     assert {:lost, ^state} = TLS.send_frame(state, frame)
     refute_received {:send, ^ref, _, _, _}
+
     assert {:ok, bound, %{custody_ref: nil, route: :mutual_tls}} =
-      TLS.bind(state, %{custody_ref: nil, attached: true})
+             TLS.bind(state, %{custody_ref: nil, attached: true})
+
     assert_receive {:bind, ^ref, %{custody_ref: nil, attached: true}}
     assert bound.bound
     assert {:error, :carrier_already_bound} = TLS.bind(bound, %{custody_ref: nil, attached: true})
   end
 
   test "TLS cannot opt out of certificate identity or increase finite transport bounds" do
-    spec = %{role: :dial, bind_address: nil, advertised_host: nil, endpoint_host: "127.0.0.1",
-      port: 443, peer_name: "approved.invalid", credential_ref: "client", trust_ref: "ca",
-      connect_timeout_ms: 1000, handshake_timeout_ms: 1000}
+    spec = %{
+      role: :dial,
+      bind_address: nil,
+      advertised_host: nil,
+      endpoint_host: "127.0.0.1",
+      port: 443,
+      peer_name: "approved.invalid",
+      credential_ref: "client",
+      trust_ref: "ca",
+      connect_timeout_ms: 1000,
+      handshake_timeout_ms: 1000
+    }
+
     assert TLS.valid_spec?(spec)
-    for extra <- [%{verify: :verify_none}, %{verify_peer: false}, %{insecure: true},
-        %{versions: [:"tlsv1.2"]}, %{packet_size: 16_777_216}, %{depth: :infinity}] do
+
+    for extra <- [
+          %{verify: :verify_none},
+          %{verify_peer: false},
+          %{insecure: true},
+          %{versions: [:"tlsv1.2"]},
+          %{packet_size: 16_777_216},
+          %{depth: :infinity}
+        ] do
       refute TLS.valid_spec?(Map.merge(spec, extra))
     end
+
     for field <- [:connect_timeout_ms, :handshake_timeout_ms], value <- [0, 10_001, :infinity] do
       refute TLS.valid_spec?(Map.put(spec, field, value))
     end
   end
 
   test "external Guest admission normalizes omitted transport configuration before acquisition" do
-    spec = %{role: :dial, bind_address: nil, advertised_host: nil, endpoint_host: "127.0.0.1",
-      port: 443, peer_name: "approved.invalid", credential_ref: "client", trust_ref: "ca",
-      connect_timeout_ms: 1000, handshake_timeout_ms: 1000}
+    spec = %{
+      role: :dial,
+      bind_address: nil,
+      advertised_host: nil,
+      endpoint_host: "127.0.0.1",
+      port: 443,
+      peer_name: "approved.invalid",
+      credential_ref: "client",
+      trust_ref: "ca",
+      connect_timeout_ms: 1000,
+      handshake_timeout_ms: 1000
+    }
+
     channel = {:carrier, TLS, spec}
-    options = %{profile: sample_profile(channel), channel: channel,
-      authority_id: "carrier-authority", authority_epoch: String.duplicate("1", 32)}
+
+    options = %{
+      profile: sample_profile(channel),
+      channel: channel,
+      authority_id: "carrier-authority",
+      authority_epoch: String.duplicate("1", 32)
+    }
+
     assert {:ok, normalized} = Snakepit.Binding.Guest.validate_options(options)
     assert normalized.transport_config == %{}
     assert Map.delete(normalized, :transport_config) == options
     assert {:ok, ^normalized} = Snakepit.Binding.Guest.validate_options(normalized)
+
     assert {:error, %{code: :invalid_guest_binding}} =
-      Snakepit.Binding.Guest.validate_options(Map.put(options, :transport_config, nil))
+             Snakepit.Binding.Guest.validate_options(Map.put(options, :transport_config, nil))
   end
 
   if :os.type() == {:unix, :linux} do
@@ -236,7 +289,10 @@ defmodule Snakepit.CarrierTest do
       {:ok, unbound, {:inherited_bootstrap, _}} = LocalSocket.open(:abstract, context())
       on_exit(fn -> LocalSocket.close(unbound) end)
       assert {:lost, ^unbound} = LocalSocket.send_frame(unbound, <<5::32, "PG3", 0, 0>>)
-      assert {:error, :invalid_acquired_peer} = LocalSocket.bind(unbound, %{os_pid: pid, custody_ref: nil})
+
+      assert {:error, :invalid_acquired_peer} =
+               LocalSocket.bind(unbound, %{os_pid: pid, custody_ref: nil})
+
       assert {:ok, state, _} = LocalSocket.bind(unbound, peer(pid))
       assert {:error, :invalid_acquired_peer} = LocalSocket.bind(state, peer(pid + 1))
     end
@@ -316,11 +372,25 @@ defmodule Snakepit.CarrierTest do
     end
 
     defp context, do: %{deadline: System.monotonic_time(:millisecond) + 10_000}
-    defp peer(pid), do: %{os_pid: pid, custody_ref: %{"provider" => "fixture.owner", "identity_sha256" => String.duplicate("a", 64)}}
+
+    defp peer(pid),
+      do: %{
+        os_pid: pid,
+        custody_ref: %{
+          "provider" => "fixture.owner",
+          "identity_sha256" => String.duplicate("a", 64)
+        }
+      }
+
     defp open_bound(pid) do
-      assert {:ok, reserved, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}} = LocalSocket.open(:abstract, context())
+      assert {:ok, reserved, {:inherited_bootstrap, %{local_bootstrap: bootstrap}}} =
+               LocalSocket.open(:abstract, context())
+
       on_exit(fn -> LocalSocket.close(reserved) end)
-      assert {:ok, state, %{os_pid: ^pid, peer: :local_kernel}} = LocalSocket.bind(reserved, peer(pid))
+
+      assert {:ok, state, %{os_pid: ^pid, peer: :local_kernel}} =
+               LocalSocket.bind(reserved, peer(pid))
+
       {state, bootstrap}
     end
 

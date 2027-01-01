@@ -337,6 +337,7 @@ defmodule Snakepit.Sub.Independent do
   defp completion(state, token, _, purpose, _, {:ok, status})
        when purpose in [:acquire_start, :acquire_status] do
     state = seal_original(state, status)
+
     case Protocol.facts(status, state.identity, Map.get(state.profile, :interaction, :managed)) do
       {:ok, %{phase: :running, freshness: :authoritative} = facts} ->
         facts = %{
@@ -392,14 +393,19 @@ defmodule Snakepit.Sub.Independent do
   end
 
   defp seal_original(%{identity: %{custody_ref: _}} = state, _), do: state
+
   defp seal_original(state, status) do
     case SubCore.Observation.identity(state.original_handle, status) do
       {:ok, record} ->
-        record = Map.new(record, fn {key, value} ->
-          {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
-        end)
+        record =
+          Map.new(record, fn {key, value} ->
+            {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
+          end)
+
         %{state | identity: Custody.seal_identity(state.identity, "sub", record)}
-      _ -> state
+
+      _ ->
+        state
     end
   end
 
@@ -423,8 +429,10 @@ defmodule Snakepit.Sub.Independent do
       lease_ms: ttl,
       bootstrap: Map.fetch!(p, :bootstrap),
       stdin: if(Map.get(p, :interaction, :managed) == :managed, do: :pipe, else: :closed),
-      stdout: if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
-      stderr: if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
+      stdout:
+        if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
+      stderr:
+        if(Map.get(p, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
       output: %{bytes: 524_288, overflow: :block, retention_ms: 30_000}
     ]
 

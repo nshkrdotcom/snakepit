@@ -13,8 +13,11 @@ defmodule Snakepit.Pool do
   def start_link(opts) do
     prepared? = Keyword.has_key?(opts, :subscription_owner)
     opts = prepare_options(opts)
+
     case GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])) do
-      {:ok, _} = result -> result
+      {:ok, _} = result ->
+        result
+
       error ->
         unless prepared?, do: Subscriptions.retire(opts[:subscription_owner])
         error
@@ -33,21 +36,37 @@ defmodule Snakepit.Pool do
     normalized = member_options(opts, Keyword.get(opts, :members, []))
     executor = Keyword.fetch!(normalized, :executor)
     validate_options!(normalized, executor)
-    unless Code.ensure_loaded?(executor) and Executor.check(executor.module_info(:exports), :invoke) == :ok,
-      do: raise(ArgumentError, "pool executor must implement invoke/3")
+
+    unless Code.ensure_loaded?(executor) and
+             Executor.check(executor.module_info(:exports), :invoke) == :ok,
+           do: raise(ArgumentError, "pool executor must implement invoke/3")
+
     model = Model.new(Keyword.fetch!(normalized, :workers), normalized)
     options = Keyword.get(normalized, :executor_options, [])
     observe? = Executor.check(executor.module_info(:exports), :eligibility) == :ok
-    lane = case Keyword.fetch(opts, :subscription_owner) do
-      :error -> if observe?, do: Subscriptions.prepare(model.workers, executor, options), else: nil
-      {:ok, nil} when not observe? -> nil
-      {:ok, lane} ->
-        unless observe? and Subscriptions.matches?(lane, model.workers, executor, options),
-          do: raise(ArgumentError, "subscription owner does not match the original pool configuration")
-        lane
-    end
-    opts |> Keyword.put(:subscription_owner, lane)
-      |> Keyword.update(:telemetry_sink, nil, &Observation.prepare/1)
+
+    lane =
+      case Keyword.fetch(opts, :subscription_owner) do
+        :error ->
+          if observe?, do: Subscriptions.prepare(model.workers, executor, options), else: nil
+
+        {:ok, nil} when not observe? ->
+          nil
+
+        {:ok, lane} ->
+          unless observe? and Subscriptions.matches?(lane, model.workers, executor, options),
+            do:
+              raise(
+                ArgumentError,
+                "subscription owner does not match the original pool configuration"
+              )
+
+          lane
+      end
+
+    opts
+    |> Keyword.put(:subscription_owner, lane)
+    |> Keyword.update(:telemetry_sink, nil, &Observation.prepare/1)
   end
 
   @impl Snakepit.Core.Service
@@ -194,7 +213,8 @@ defmodule Snakepit.Pool do
       telemetry_sink: Keyword.get(opts, :telemetry_sink),
       subscription_owner: opts[:subscription_owner],
       subscription_binding: Subscriptions.bind(opts[:subscription_owner]),
-      subscription_monitor: if(opts[:subscription_owner], do: Process.monitor(opts[:subscription_owner].pid)),
+      subscription_monitor:
+        if(opts[:subscription_owner], do: Process.monitor(opts[:subscription_owner].pid)),
       subscription_pending: MapSet.new(),
       subscription_early: %{},
       subscriptions: %{},
@@ -287,6 +307,7 @@ defmodule Snakepit.Pool do
           %{acc | subscription_pending: MapSet.put(acc.subscription_pending, key)}
         end
       end)
+
     dispatch_ready(next)
   end
 
@@ -505,15 +526,19 @@ defmodule Snakepit.Pool do
     end
   end
 
-  def handle_info({:pool_subscription, key, binding, target, event},
-      %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state) do
+  def handle_info(
+        {:pool_subscription, key, binding, target, event},
+        %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state
+      ) do
     if target in state.model.workers,
       do: {:noreply, subscription_event(state, target, event)},
       else: {:noreply, state}
   end
 
-  def handle_info({:pool_subscription_owner, key, binding, _reason},
-      %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state) do
+  def handle_info(
+        {:pool_subscription_owner, key, binding, _reason},
+        %{subscription_owner: %Subscriptions{key: key}, subscription_binding: binding} = state
+      ) do
     {:noreply, %{state | subscription_binding: nil}}
   end
 
@@ -524,8 +549,11 @@ defmodule Snakepit.Pool do
     {:noreply, %{state | subscription_binding: nil, model: model}}
   end
 
-  def handle_info({:snakepit_eligibility, _, _}, %{subscription_binding: nil, model: %{observe?: true}} = state),
-    do: {:noreply, state}
+  def handle_info(
+        {:snakepit_eligibility, _, _},
+        %{subscription_binding: nil, model: %{observe?: true}} = state
+      ),
+      do: {:noreply, state}
 
   def handle_info({:snakepit_eligibility, token, %Eligibility{} = snapshot}, state) do
     case Enum.find_value(state.subscriptions, fn {_key, sub} ->
@@ -600,7 +628,13 @@ defmodule Snakepit.Pool do
   defp subscriber_down(state, ref) do
     case Enum.find(state.subscriptions, fn {_, sub} -> sub.monitor == ref end) do
       {key, sub} ->
-        Subscriptions.release(state.subscription_owner, state.subscription_binding, sub.target, sub.token)
+        Subscriptions.release(
+          state.subscription_owner,
+          state.subscription_binding,
+          sub.target,
+          sub.token
+        )
+
         {:noreply,
          %{
            state
@@ -617,18 +651,31 @@ defmodule Snakepit.Pool do
 
   defp subscription_event(state, target, {:ready, token, pid, snapshot, deadline}) do
     key = Model.key(target)
+
     if MapSet.member?(state.subscription_pending, key) and
-        System.monotonic_time(:millisecond) < deadline and valid_snapshot?(snapshot) and
-        {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) do
-      snapshot = case state.subscription_early[key] do
-        {^token, early} -> if early.observed_seq > snapshot.observed_seq, do: early, else: snapshot
-        _ -> snapshot
-      end
-      dispatch_ready(%{state |
-        subscriptions: Map.put(state.subscriptions, key, %{token: token, monitor: Process.monitor(pid), target: target}),
-        subscription_pending: MapSet.delete(state.subscription_pending, key),
-        subscription_early: Map.delete(state.subscription_early, key),
-        model: Model.update_eligibility(state.model, target, snapshot)})
+         System.monotonic_time(:millisecond) < deadline and valid_snapshot?(snapshot) and
+         {snapshot.authority_id, snapshot.worker_id} == Model.identity(target) do
+      snapshot =
+        case state.subscription_early[key] do
+          {^token, early} ->
+            if early.observed_seq > snapshot.observed_seq, do: early, else: snapshot
+
+          _ ->
+            snapshot
+        end
+
+      dispatch_ready(%{
+        state
+        | subscriptions:
+            Map.put(state.subscriptions, key, %{
+              token: token,
+              monitor: Process.monitor(pid),
+              target: target
+            }),
+          subscription_pending: MapSet.delete(state.subscription_pending, key),
+          subscription_early: Map.delete(state.subscription_early, key),
+          model: Model.update_eligibility(state.model, target, snapshot)
+      })
     else
       Subscriptions.release(state.subscription_owner, state.subscription_binding, target, token)
       state
@@ -638,19 +685,29 @@ defmodule Snakepit.Pool do
   defp subscription_event(state, target, :released) do
     key = Model.key(target)
     if sub = state.subscriptions[key], do: Process.demonitor(sub.monitor, [:flush])
-    schedule_resubscribe(%{state | subscriptions: Map.delete(state.subscriptions, key),
-      subscription_pending: MapSet.delete(state.subscription_pending, key),
-      subscription_early: Map.delete(state.subscription_early, key),
-      model: Model.update_eligibility(state.model, target, nil)})
+
+    schedule_resubscribe(%{
+      state
+      | subscriptions: Map.delete(state.subscriptions, key),
+        subscription_pending: MapSet.delete(state.subscription_pending, key),
+        subscription_early: Map.delete(state.subscription_early, key),
+        model: Model.update_eligibility(state.model, target, nil)
+    })
   end
+
   defp subscription_event(state, target, {:pending, _}) do
     key = Model.key(target)
     if sub = state.subscriptions[key], do: Process.demonitor(sub.monitor, [:flush])
-    %{state | subscriptions: Map.delete(state.subscriptions, key),
-      subscription_pending: MapSet.put(state.subscription_pending, key),
-      subscription_early: Map.delete(state.subscription_early, key),
-      model: Model.update_eligibility(state.model, target, nil)}
+
+    %{
+      state
+      | subscriptions: Map.delete(state.subscriptions, key),
+        subscription_pending: MapSet.put(state.subscription_pending, key),
+        subscription_early: Map.delete(state.subscription_early, key),
+        model: Model.update_eligibility(state.model, target, nil)
+    }
   end
+
   defp subscription_event(state, _, _), do: state
 
   # At most one bounded structural update per pending target. Updates can arrive
@@ -658,14 +715,24 @@ defmodule Snakepit.Pool do
   # returned token, original deadline and actual callback DOWN are admitted.
   defp remember_early_eligibility(state, token, snapshot) do
     if is_reference(token) and valid_snapshot?(snapshot) do
-      target = Enum.find(state.model.workers, fn target ->
-        Model.identity(target) == {snapshot.authority_id, snapshot.worker_id} and
-          MapSet.member?(state.subscription_pending, Model.key(target)) end)
+      target =
+        Enum.find(state.model.workers, fn target ->
+          Model.identity(target) == {snapshot.authority_id, snapshot.worker_id} and
+            MapSet.member?(state.subscription_pending, Model.key(target))
+        end)
+
       if target do
         key = Model.key(target)
+
         case state.subscription_early[key] do
-          {_, old} when old.observed_seq >= snapshot.observed_seq -> state
-          _ -> %{state | subscription_early: Map.put(state.subscription_early, key, {token, snapshot})}
+          {_, old} when old.observed_seq >= snapshot.observed_seq ->
+            state
+
+          _ ->
+            %{
+              state
+              | subscription_early: Map.put(state.subscription_early, key, {token, snapshot})
+            }
         end
       else
         state
@@ -676,9 +743,11 @@ defmodule Snakepit.Pool do
   end
 
   defp valid_snapshot?(%Eligibility{} = snapshot),
-    do: is_integer(snapshot.observed_seq) and snapshot.observed_seq >= 0 and
-      is_integer(snapshot.max_in_flight) and snapshot.max_in_flight > 0 and
-      :erlang.external_size(snapshot) <= 32_768
+    do:
+      is_integer(snapshot.observed_seq) and snapshot.observed_seq >= 0 and
+        is_integer(snapshot.max_in_flight) and snapshot.max_in_flight > 0 and
+        :erlang.external_size(snapshot) <= 32_768
+
   defp valid_snapshot?(_), do: false
 
   defp schedule_retry(%{retry_timer: nil} = state),

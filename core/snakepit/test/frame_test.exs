@@ -72,8 +72,11 @@ defmodule Snakepit.Core.FrameTest do
         "call_id" => String.duplicate("1", 32),
         "delivery_seq" => "1",
         "status" => "error",
-        "body" => %{"fence" => Snakepit.Test.GuestFixture.fence(), "dispatch" => "not_dispatched",
-          "error" => %{"code" => "test", "message" => "", "details" => details}}
+        "body" => %{
+          "fence" => Snakepit.Test.GuestFixture.fence(),
+          "dispatch" => "not_dispatched",
+          "error" => %{"code" => "test", "message" => "", "details" => details}
+        }
       }
     end
 

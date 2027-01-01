@@ -9,22 +9,47 @@ defmodule Snakepit.Sub.Binding do
   @native_lease_observer Application.compile_env(:snakepit_sub, :native_lease_observer, false)
 
   def launch(profile, settings) when settings == %{} do
-    profile = Map.merge(profile, %{provider: __MODULE__, containment: Channel.containment(), ttl: nil,
-      route: :local, guest_ttl: nil})
+    profile =
+      Map.merge(profile, %{
+        provider: __MODULE__,
+        containment: Channel.containment(),
+        ttl: nil,
+        route: :local,
+        guest_ttl: nil
+      })
+
     Guest.start_link(profile, __MODULE__)
   end
-  def launch(profile, %{client: %SubAgent{} = client, namespace: <<_::128>> = namespace,
-                        profile: remote_profile, containment: containment} = settings) do
+
+  def launch(
+        profile,
+        %{
+          client: %SubAgent{} = client,
+          namespace: <<_::128>> = namespace,
+          profile: remote_profile,
+          containment: containment
+        } = settings
+      ) do
     if namespace != <<0::128>> and SubAgent.host?(client.host) and SubAgent.route?(client.route) and
-        is_binary(remote_profile) and Map.has_key?(client.route.profiles, remote_profile) and
-        containment in [:group, :strong] and
-        Map.keys(settings) -- [:client, :namespace, :profile, :containment, :guest_ttl_ms] == [] and
-        Map.get(settings, :guest_ttl_ms, 30_000) in 3000..300_000 do
-      profile = Map.merge(profile, %{provider: __MODULE__, containment: containment, ttl: nil,
-        route: settings, guest_ttl: Map.get(settings, :guest_ttl_ms, 30_000)})
+         is_binary(remote_profile) and Map.has_key?(client.route.profiles, remote_profile) and
+         containment in [:group, :strong] and
+         Map.keys(settings) -- [:client, :namespace, :profile, :containment, :guest_ttl_ms] == [] and
+         Map.get(settings, :guest_ttl_ms, 30_000) in 3000..300_000 do
+      profile =
+        Map.merge(profile, %{
+          provider: __MODULE__,
+          containment: containment,
+          ttl: nil,
+          route: settings,
+          guest_ttl: Map.get(settings, :guest_ttl_ms, 30_000)
+        })
+
       Guest.start_link(profile, __MODULE__)
-    else {:error, Error.new(:invalid_custody)} end
+    else
+      {:error, Error.new(:invalid_custody)}
+    end
   end
+
   def launch(_, _), do: {:error, Error.new(:invalid_custody)}
 
   @impl true
@@ -49,16 +74,46 @@ defmodule Snakepit.Sub.Binding do
 
     state = Map.put(state, :native_observer_key, observe_native(profile, sid))
 
-    opts = [session_id: sid, owner: self(), owner_death: :terminate,
-      containment: profile.containment, bootstrap: Map.fetch!(profile, :bootstrap),
+    opts = [
+      session_id: sid,
+      owner: self(),
+      owner_death: :terminate,
+      containment: profile.containment,
+      bootstrap: Map.fetch!(profile, :bootstrap),
       stdin: if(Map.get(profile, :interaction, :managed) == :managed, do: :pipe, else: :closed),
-      stdout: if(Map.get(profile, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
-      stderr: if(Map.get(profile, :interaction, :managed) == :custody_only, do: :discard, else: :capture),
-      output: %{bytes: 524_288, overflow: :block, retention_ms: 10_000}, deadline: deadline]
-    result = case profile.route do
-      :local -> Sub.spawn_async(profile.exe, profile.argv, opts ++ [env_mode: :replace, env: Channel.environment(profile)])
-      remote -> SubRemote.spawn_async(remote.client, remote.namespace, remote.profile, profile.argv, opts)
-    end
+      stdout:
+        if(Map.get(profile, :interaction, :managed) == :custody_only,
+          do: :discard,
+          else: :capture
+        ),
+      stderr:
+        if(Map.get(profile, :interaction, :managed) == :custody_only,
+          do: :discard,
+          else: :capture
+        ),
+      output: %{bytes: 524_288, overflow: :block, retention_ms: 10_000},
+      deadline: deadline
+    ]
+
+    result =
+      case profile.route do
+        :local ->
+          Sub.spawn_async(
+            profile.exe,
+            profile.argv,
+            opts ++ [env_mode: :replace, env: Channel.environment(profile)]
+          )
+
+        remote ->
+          SubRemote.spawn_async(
+            remote.client,
+            remote.namespace,
+            remote.profile,
+            profile.argv,
+            opts
+          )
+      end
+
     case result do
       {:ok, ticket} -> {%{state | ticket: ticket}, [{:accepted, token}]}
       {:error, error} -> failed(state, token, error, :not_applied)
@@ -157,7 +212,13 @@ defmodule Snakepit.Sub.Binding do
   defp attach(state, handle, startup_error) do
     case Channel.bind(handle, Sub) do
       {:ok, channel} ->
-        next = %{state | channel: channel, identity: Protocol.identity(handle), original_handle: handle}
+        next = %{
+          state
+          | channel: channel,
+            identity: Protocol.identity(handle),
+            original_handle: handle
+        }
+
         purpose = {:acquire, startup_error}
         submit(next, state.acquire, :status, cleanup_deadline(state), nil, purpose)
 
@@ -179,6 +240,7 @@ defmodule Snakepit.Sub.Binding do
 
   defp completion(state, token, _, {:acquire, error}, _, {:ok, status}) do
     state = seal_original(state, status)
+
     case Protocol.facts(status, state.identity, Map.get(state.profile, :interaction, :managed)) do
       {:ok, facts} ->
         next = %{state | facts: facts}
@@ -218,6 +280,7 @@ defmodule Snakepit.Sub.Binding do
   end
 
   defp lookup_original(%{profile: %{route: :local}, sid: sid}), do: Sub.lookup(sid)
+
   defp lookup_original(%{profile: %{route: route}, sid: sid}),
     do: SubRemote.lookup(route.client, route.namespace, sid)
 
@@ -228,22 +291,29 @@ defmodule Snakepit.Sub.Binding do
     do: {state, [{:failed, token, Protocol.failure(error, effect, [token], state.identity)}]}
 
   defp seal_original(%{identity: %{custody_ref: _}} = state, _), do: state
+
   defp seal_original(state, status) do
     case SubCore.Observation.identity(state.original_handle, status) do
       {:ok, record} ->
-        record = Map.new(record, fn {key, value} ->
-          {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
-        end)
+        record =
+          Map.new(record, fn {key, value} ->
+            {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
+          end)
+
         %{state | identity: Custody.seal_identity(state.identity, "sub", record)}
-      _ -> state
+
+      _ ->
+        state
     end
   end
 
   @impl true
   def terminate(%{channel: channel} = state) do
     if channel, do: Channel.unbind(channel)
+
     if @native_lease_observer and state[:native_observer_key],
       do: :persistent_term.erase(state.native_observer_key)
+
     :ok
   end
 
@@ -253,13 +323,16 @@ defmodule Snakepit.Sub.Binding do
   # observes Sub's native-control receipts; it cannot mint or renew a lease.
   defp observe_native(profile, sid) do
     if @native_lease_observer do
-      case {:persistent_term.get({__MODULE__, :native_lease_observer, profile.id}, nil), profile.route} do
+      case {:persistent_term.get({__MODULE__, :native_lease_observer, profile.id}, nil),
+            profile.route} do
         {observer, %{namespace: namespace}} when is_pid(observer) ->
           key = {Sub.Runtime.Session, :native_lease_observer, namespace, sid}
           :persistent_term.put(key, observer)
           send(observer, {:snakepit_native_owner, profile.id, namespace, sid})
           key
-        _ -> nil
+
+        _ ->
+          nil
       end
     end
   end

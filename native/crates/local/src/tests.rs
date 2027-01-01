@@ -36,7 +36,11 @@ fn peer_eof_interrupts_stalled_output() {
         let (tx, mut rx) = mpsc::channel(1);
         let output = OutputOwner { tx };
         let (mut peer, client) = tokio::io::duplex(64);
-        let write = output.peer(&mut peer, b"connected".to_vec(),tokio::time::Instant::now()+PROGRESS);
+        let write = output.peer(
+            &mut peer,
+            b"connected".to_vec(),
+            tokio::time::Instant::now() + PROGRESS,
+        );
         let close = async {
             let pending = rx.recv().await.unwrap();
             drop(client);
@@ -86,9 +90,15 @@ fn reject_wrong_proof_before_sending_credentials() {
         let (_tx, rx) = mpsc::channel(1);
         let (tx, _output) = mpsc::channel(1);
         client.write_all(&[1; 32]).await.unwrap();
-        let error = relay(&mut peer, &[2; 64], rx, &OutputOwner { tx },tokio::time::Instant::now()+PROGRESS)
-            .await
-            .unwrap_err();
+        let error = relay(
+            &mut peer,
+            &[2; 64],
+            rx,
+            &OutputOwner { tx },
+            tokio::time::Instant::now() + PROGRESS,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         drop(peer);
         assert_eq!(client.read(&mut [0]).await.unwrap(), 0);

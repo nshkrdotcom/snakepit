@@ -66,7 +66,28 @@ defmodule Snakepit.Direct do
     env = Map.get(profile, :env, %{})
 
     valid =
-      Map.keys(profile) -- [:id, :exe, :argv, :env, :catalog, :digest, :release, :channel, :handler, :principal, :access_profile, :interaction, :transport_config, :limits, :grant_ms, :reserve_ms, :hard_ms, :admission_policy, :telemetry_sink] == [] and
+      Map.keys(profile) --
+        [
+          :id,
+          :exe,
+          :argv,
+          :env,
+          :catalog,
+          :digest,
+          :release,
+          :channel,
+          :handler,
+          :principal,
+          :access_profile,
+          :interaction,
+          :transport_config,
+          :limits,
+          :grant_ms,
+          :reserve_ms,
+          :hard_ms,
+          :admission_policy,
+          :telemetry_sink
+        ] == [] and
         Contract.id?(id) and (is_nil(exe) or text?(exe)) and
         launch_inputs?(argv, env) and Snakepit.Core.GuestSession.profile?(profile) and
         launch_catalog?(digest, release, catalog, profile)
@@ -81,8 +102,10 @@ defmodule Snakepit.Direct do
       profile[:access_profile] in ["constrained_service", "trusted_dynamic"] and
       is_function(profile[:admission_policy], 3)
   end
+
   defp launch_catalog?(digest, release, %Catalog{} = catalog, _),
     do: catalog?(digest, release, catalog)
+
   defp launch_catalog?(_, _, _, _), do: false
 
   defp launch_inputs?(argv, env) do

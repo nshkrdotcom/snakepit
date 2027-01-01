@@ -47,9 +47,16 @@ defmodule Snakepit.Core.Admission do
   @doc "Final immutable decision shared by Guest and Endpoint immediately before their effect handoff."
   def final(%Request{} = request, selection, %Evidence{} = evidence, :ok, now)
       when is_map(selection) and is_integer(now) do
-    with %{authority: authority, access: %Access{} = access, deadline: deadline,
-           caller_alive: true, lane_reserved: true, resources_authorized: true,
-           session_live: true, profile: profile} <- selection,
+    with %{
+           authority: authority,
+           access: %Access{} = access,
+           deadline: deadline,
+           caller_alive: true,
+           lane_reserved: true,
+           resources_authorized: true,
+           session_live: true,
+           profile: profile
+         } <- selection,
          true <- is_integer(deadline) and now < deadline,
          true <- profile in [:contract_bound, :constrained_service, :trusted_dynamic],
          :ok <- Request.validate(request),
@@ -60,12 +67,16 @@ defmodule Snakepit.Core.Admission do
          true <- is_nil(requirements.approved_fences) or authority in requirements.approved_fences,
          true <- is_nil(requirements.isolation) or requirements.isolation == evidence.isolation,
          :ok <- Requirements.satisfied?(%{requirements | approved_fences: nil}, evidence),
-         true <- profile != :constrained_service or
-           (is_nil(request.scope) and String.starts_with?(access.dispatch.namespace, "app.") and
-             not Snakepit.Core.Authority.contains_handle?(access.dispatch.payload)) do
+         true <-
+           profile != :constrained_service or
+             (is_nil(request.scope) and String.starts_with?(access.dispatch.namespace, "app.") and
+                not Snakepit.Core.Authority.contains_handle?(access.dispatch.payload)) do
       :ok
-    else _ -> {:error, Error.new(:admission_denied)} end
+    else
+      _ -> {:error, Error.new(:admission_denied)}
+    end
   end
+
   def final(_, _, _, _, _), do: {:error, Error.new(:admission_denied)}
 
   def access(%Principal{} = principal, %Catalog.Prepared{} = prepared) do
@@ -158,13 +169,16 @@ defmodule Snakepit.Core.Admission do
        do: Contract.id?(id) and Contract.id?(epoch)
 
   defp valid_authority?(%{"custody_ref" => custody} = fence) when map_size(fence) == 7 do
-    Enum.sort(Map.keys(fence)) == ~w(authority_epoch authority_id custody_ref domain_epoch incarnation_id session_id worker_id) and
+    Enum.sort(Map.keys(fence)) ==
+      ~w(authority_epoch authority_id custody_ref domain_epoch incarnation_id session_id worker_id) and
       Enum.all?(Map.delete(fence, "custody_ref"), fn {_key, value} -> Contract.id?(value) end) and
       fence["domain_epoch"] == fence["incarnation_id"] and
-      (is_nil(custody) or (is_map(custody) and map_size(custody) == 2 and
-        Contract.id?(custody["provider"]) and is_binary(custody["identity_sha256"]) and
-        Regex.match?(~r/\A[0-9a-f]{64}\z/, custody["identity_sha256"])))
+      (is_nil(custody) or
+         (is_map(custody) and map_size(custody) == 2 and
+            Contract.id?(custody["provider"]) and is_binary(custody["identity_sha256"]) and
+            Regex.match?(~r/\A[0-9a-f]{64}\z/, custody["identity_sha256"])))
   end
+
   defp valid_authority?(fence) when is_map(fence), do: Requirements.valid_fences?([fence])
   defp valid_authority?(_), do: false
 

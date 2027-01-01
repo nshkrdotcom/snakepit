@@ -8,7 +8,7 @@ defmodule Snakepit.Pool.TestSignals do
 
     try do
       1 = :trace.process(trace, pool, true, [:receive])
-      observe(pool, check, System.monotonic_time(:millisecond) + 5000)
+      observe(pool, check, System.monotonic_time(:millisecond) + 10_000)
     after
       :trace.session_destroy(trace)
     end

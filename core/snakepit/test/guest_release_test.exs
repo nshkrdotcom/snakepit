@@ -99,7 +99,10 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
       request = request(s.scopes[hex(3)].scope, selected)
       {offered, effects} = step(s, {:offer, self(), make_ref(), request, 100, true})
       assert offered.handles == s.handles
-      assert [{:prepare, prepare, _, proposed, inventory}] = Enum.filter(effects, &match?({:prepare, _, _, _, _}, &1))
+
+      assert [{:prepare, prepare, _, proposed, inventory}] =
+               Enum.filter(effects, &match?({:prepare, _, _, _, _}, &1))
+
       refute Enum.any?(effects, &match?({:encode, _, _}, &1))
       assert inventory == s.handles
       assert {:ok, prepared} = Snakepit.Core.Authority.prepare(nil, proposed, inventory)
@@ -154,7 +157,12 @@ defmodule Snakepit.Worker.Guest.ReleaseTest do
 
       assert map_size(done.handles) == 32 - count
       assert %{delivery_status: :completed, execution_status: :completed} = done.recent_attempt
-      assert Enum.any?(effects, &match?({:deliver, _, %Outcome{status: :completed, value: nil}}, &1))
+
+      assert Enum.any?(
+               effects,
+               &match?({:deliver, _, %Outcome{status: :completed, value: nil}}, &1)
+             )
+
       refute Map.has_key?(done.recent_attempt, :value)
     end
   end

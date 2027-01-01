@@ -2,6 +2,7 @@ defmodule Foundation.SettlementTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Attempt, Outcome}
   alias Foundation.Support, as: F
+
   test "loss on either side of dispatch settles once and cannot reopen delivery" do
     request = F.request()
     initial = Attempt.new(request)
@@ -10,7 +11,9 @@ defmodule Foundation.SettlementTest do
     {sent, [:dispatch]} = Attempt.step(initial, :dispatch)
     {lost, _} = Attempt.step(sent, :authority_down)
     assert lost.outcome.status == :unknown
-    for settled <- [denied, lost], event <- [:dispatch, :deadline, {:reply, Outcome.completed(request, 1)}] do
+
+    for settled <- [denied, lost],
+        event <- [:dispatch, :deadline, {:reply, Outcome.completed(request, 1)}] do
       assert {^settled, []} = Attempt.step(settled, event)
     end
   end
@@ -25,6 +28,7 @@ defmodule Foundation.SettlementTest do
     assert %Outcome{status: :rejected} = Snakepit.Worker.Endpoint.invoke(endpoint, F.request())
     assert length(F.history(book)) == 1
   end
+
   test "late metadata refines once without changing immutable caller result or releasing debt" do
     request = F.request()
     caller = Outcome.unknown(request, :deadline_exceeded)
@@ -41,19 +45,33 @@ defmodule Foundation.SettlementTest do
     assert metadata.resource_safety == :quarantine
     refute Map.has_key?(refined, :value)
     assert {:duplicate, ^refined} = Attempt.refine(refined, correlation, terminal, digest)
-    assert {:fault, :conflicting_terminal, ^refined} = Attempt.refine(refined, correlation,
-      Outcome.completed(request, 43), :crypto.hash(:sha256, "canonical-fixture-terminal-43"))
+
+    assert {:fault, :conflicting_terminal, ^refined} =
+             Attempt.refine(
+               refined,
+               correlation,
+               Outcome.completed(request, 43),
+               :crypto.hash(:sha256, "canonical-fixture-terminal-43")
+             )
   end
+
   test "stale correlation cannot refine; completed error remains completed" do
     request = F.request()
     correlation = %{call_id: F.id(), delivery_seq: "1", fence: F.fence()}
-    record = Attempt.evidence(request, nil, correlation, Outcome.unknown(request, :connection_lost))
+
+    record =
+      Attempt.evidence(request, nil, correlation, Outcome.unknown(request, :connection_lost))
+
     terminal = Outcome.failed(request, Snakepit.Core.Error.new(:foreign_error))
     digest = :crypto.hash(:sha256, "bounded-foreign-error")
-    assert {:ignored, ^record} = Attempt.refine(record, %{correlation | call_id: F.id()}, terminal, digest)
+
+    assert {:ignored, ^record} =
+             Attempt.refine(record, %{correlation | call_id: F.id()}, terminal, digest)
+
     assert {:refined, refined, _} = Attempt.refine(record, correlation, terminal, digest)
     assert refined.execution_status == :completed
-    assert {:fault, :invalid_late_terminal, ^record} = Attempt.refine(record, correlation,
-      %{terminal | attempt_id: F.id()}, digest)
+
+    assert {:fault, :invalid_late_terminal, ^record} =
+             Attempt.refine(record, correlation, %{terminal | attempt_id: F.id()}, digest)
   end
 end

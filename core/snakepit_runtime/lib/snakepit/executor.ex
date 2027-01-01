@@ -123,11 +123,16 @@ defmodule Snakepit.Executor do
         cond do
           method == :unsubscribe and Keyword.get(opts, :observation_peer, pid) != pid ->
             {:error, Error.new(:observation_peer_changed)}
+
           function_exported?(service, method, length(args) + 1) ->
             apply(service, method, [pid | args])
-          true -> observation_not_started(Error.new(:observation_unsupported))
+
+          true ->
+            observation_not_started(Error.new(:observation_unsupported))
         end
-      {:error, %Error{} = error} -> observation_not_started(error)
+
+      {:error, %Error{} = error} ->
+        observation_not_started(error)
     end
   catch
     :exit, _ -> {:error, Error.new(:target_unavailable)}

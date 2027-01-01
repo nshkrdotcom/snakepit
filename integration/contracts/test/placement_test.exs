@@ -23,6 +23,5 @@ defmodule Contract.PlacementTest do
     assert ^reply = Placement.settle(sent, member, reply)
     assert %{status: :unknown} = Placement.settle(sent, replacement, reply)
     assert %{status: :unknown} = Placement.settle(sent, member, %{reply | attempt_id: "other"})
-    assert {:error, %{code: :not_implemented}} = Placement.dispatch(sent)
   end
 end

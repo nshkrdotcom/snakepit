@@ -14,7 +14,9 @@ defmodule Snakepit.Worker.Custodian do
         ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
         send(pid, {:"$gen_call", {self(), [:alias | ref]}, message})
         {:ok, %{pid: pid, ref: ref}}
-      _ -> {:error, :custodian_unavailable}
+
+      _ ->
+        {:error, :custodian_unavailable}
     end
   end
 end

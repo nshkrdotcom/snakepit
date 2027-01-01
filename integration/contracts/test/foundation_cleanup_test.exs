@@ -2,16 +2,27 @@ defmodule Foundation.CleanupTest do
   use ExUnit.Case, async: true
   alias Snakepit.Core.{Attempt, GuestSession, Outcome}
   alias Foundation.Support, as: F
+
   test "cleanup is a closed typed receipt, never arbitrary truthiness" do
     assert GuestSession.cleanup?(%{"state" => "complete"})
+
     for code <- ~w(finalizer_failed abort_failed handler_invalid handler_panic cleanup_unknown) do
       assert GuestSession.cleanup?(%{"state" => "unresolved", "reason_code" => code})
     end
-    for value <- [nil, true, false, :ok, %{}, %{"state" => "complete", "detail" => "extra"},
-      %{"state" => "unresolved", "reason_code" => "invented"}] do
+
+    for value <- [
+          nil,
+          true,
+          false,
+          :ok,
+          %{},
+          %{"state" => "complete", "detail" => "extra"},
+          %{"state" => "unresolved", "reason_code" => "invented"}
+        ] do
       refute GuestSession.cleanup?(value)
     end
   end
+
   test "known foreign exception remains completed across later transport cleanup failure" do
     request = F.request()
     {sent, _} = Attempt.step(Attempt.new(request), :dispatch)
@@ -20,6 +31,7 @@ defmodule Foundation.CleanupTest do
     assert known.outcome.status == :completed
     assert {^known, []} = Attempt.step(known, {:fail, :cleanup_unconfirmed})
   end
+
   test "root exit or unconfirmed native cleanup cannot supply final retirement proof" do
     {endpoint, book} = F.endpoint()
     assert %{status: :unknown} = Snakepit.Worker.Endpoint.invoke(endpoint, F.request("drop"))

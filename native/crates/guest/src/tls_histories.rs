@@ -6,8 +6,10 @@ use crate::deadline_io::{read_exact, write_all};
 use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 fn fixture(name: &str) -> Vec<u8> {
-    let root = PathBuf::from(std::env::var_os("SNAKEPIT_TLS_QUALIFICATION_INPUT")
-        .expect("Q-17 must supply its actual private certificate directory"));
+    let root = PathBuf::from(
+        std::env::var_os("SNAKEPIT_TLS_QUALIFICATION_INPUT")
+            .expect("Q-17 must supply its actual private certificate directory"),
+    );
     assert!(root.is_absolute());
     let path = root.join(name);
     let metadata = fs::symlink_metadata(&path).unwrap();
@@ -15,10 +17,20 @@ fn fixture(name: &str) -> Vec<u8> {
     fs::read(path).unwrap()
 }
 fn config(role: TlsRole, port: u16) -> TlsConfig {
-    let name = if role == TlsRole::Accept { "service" } else { "controller" };
-    let peer = if role == TlsRole::Accept { "controller" } else { "service" };
+    let name = if role == TlsRole::Accept {
+        "service"
+    } else {
+        "controller"
+    };
+    let peer = if role == TlsRole::Accept {
+        "controller"
+    } else {
+        "service"
+    };
     TlsConfig {
-        role, address: "127.0.0.1".into(), port,
+        role,
+        address: "127.0.0.1".into(),
+        port,
         peer_name: format!("foundation.{peer}.invalid"),
         certificates_der: vec![fixture(&format!("{name}.der"))],
         private_key_der: fixture(&format!("{name}.key.der")),
@@ -28,16 +40,32 @@ fn config(role: TlsRole, port: u16) -> TlsConfig {
 }
 struct Joined<T>(Option<thread::JoinHandle<T>>);
 impl<T> Joined<T> {
-    fn join(mut self) -> thread::Result<T> { self.0.take().unwrap().join() }
+    fn join(mut self) -> thread::Result<T> {
+        self.0.take().unwrap().join()
+    }
 }
 impl<T> Drop for Joined<T> {
-    fn drop(&mut self) { if let Some(worker) = self.0.take() { let _ = worker.join(); } }
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            let _ = worker.join();
+        }
+    }
 }
-fn end() -> Instant { Instant::now() + Duration::from_secs(4) }
+fn end() -> Instant {
+    Instant::now() + Duration::from_secs(4)
+}
 fn listener(config: &TlsConfig, deadline: Instant) -> Listener {
     Listener::new(config, deadline).unwrap()
 }
-fn port(listener: &Listener) -> u16 { listener.socket.as_ref().unwrap().local_addr().unwrap().port() }
+fn port(listener: &Listener) -> u16 {
+    listener
+        .socket
+        .as_ref()
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
 fn pair() -> (Tls, Tls) {
     let deadline = end();
     let mut accepting = listener(&config(TlsRole::Accept, 0), deadline);
@@ -49,27 +77,45 @@ fn pair() -> (Tls, Tls) {
         peer
     })));
     let client = Tls::dial(&config(TlsRole::Dial, selected_port), deadline);
-    let server = server.join().expect("original handshake worker must retire");
+    let server = server
+        .join()
+        .expect("original handshake worker must retire");
     (client.unwrap(), server)
 }
 fn client_with_alpn(config: &TlsConfig, alpn: &[u8], deadline: Instant) -> io::Result<Tls> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13]).map_err(|_| invalid())?
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| invalid())?
         .with_root_certificates(roots(config)?)
-        .with_client_auth_cert(certificates(config)?, key(config)?).map_err(|_| invalid())?;
+        .with_client_auth_cert(certificates(config)?, key(config)?)
+        .map_err(|_| invalid())?;
     tls.alpn_protocols = vec![alpn.to_vec()];
     tls.enable_early_data = false;
-    let connection = ClientConnection::new(Arc::new(tls), ServerName::try_from(config.peer_name.clone())
-        .map_err(|_| invalid())?).map_err(|_| invalid())?;
-    let stream = TcpStream::connect_timeout(&SocketAddr::new(numeric(&config.address, false)?, config.port), remaining(deadline)?)?;
+    let connection = ClientConnection::new(
+        Arc::new(tls),
+        ServerName::try_from(config.peer_name.clone()).map_err(|_| invalid())?,
+    )
+    .map_err(|_| invalid())?;
+    let stream = TcpStream::connect_timeout(
+        &SocketAddr::new(numeric(&config.address, false)?, config.port),
+        remaining(deadline)?,
+    )?;
     Tls::handshake(Connection::Client(connection), stream, config, deadline)
 }
 fn dispose(result: io::Result<Tls>, deadline: Instant) {
-    if let Ok(mut peer) = result { let _ = peer.retire(deadline); }
+    if let Ok(mut peer) = result {
+        let _ = peer.retire(deadline);
+    }
 }
 fn timeout(error: io::Error) {
-    assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{error:?}");
+    assert!(
+        matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ),
+        "{error:?}"
+    );
 }
 
 fn small_buffers(peer: &Tls) {
@@ -81,20 +127,42 @@ fn small_buffers(peer: &Tls) {
         for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
             // SAFETY: this live socket and integer remain owned through the
             // complete synchronous setsockopt operation.
-            assert_eq!(unsafe { libc::setsockopt(peer.socket.stream.as_raw_fd(), libc::SOL_SOCKET,
-                option, (&size as *const libc::c_int).cast(), std::mem::size_of_val(&size) as libc::socklen_t) }, 0);
+            assert_eq!(
+                unsafe {
+                    libc::setsockopt(
+                        peer.socket.stream.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        option,
+                        (&size as *const libc::c_int).cast(),
+                        std::mem::size_of_val(&size) as libc::socklen_t,
+                    )
+                },
+                0
+            );
         }
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawSocket;
-        use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_SNDBUF, SO_RCVBUF};
+        use windows_sys::Win32::Networking::WinSock::{
+            setsockopt, SOL_SOCKET, SO_RCVBUF, SO_SNDBUF,
+        };
         let size: i32 = 4096;
         for option in [SO_SNDBUF, SO_RCVBUF] {
             // SAFETY: the live owned socket and integer are valid throughout
             // this synchronous operation; no handle is transferred.
-            assert_eq!(unsafe { setsockopt(peer.socket.stream.as_raw_socket() as _, SOL_SOCKET,
-                option, (&size as *const i32).cast(), std::mem::size_of_val(&size) as i32) }, 0);
+            assert_eq!(
+                unsafe {
+                    setsockopt(
+                        peer.socket.stream.as_raw_socket() as _,
+                        SOL_SOCKET,
+                        option,
+                        (&size as *const i32).cast(),
+                        std::mem::size_of_val(&size) as i32,
+                    )
+                },
+                0
+            );
         }
     }
 }
@@ -102,8 +170,14 @@ fn small_buffers(peer: &Tls) {
 #[test]
 fn native_tls_mutual_authentication_and_buffered_plaintext() {
     let (mut client, mut server) = pair();
-    assert_eq!(client.connection.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
-    assert_eq!(server.connection.alpn_protocol(), Some(b"snakepit-guest/4".as_slice()));
+    assert_eq!(
+        client.connection.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+    assert_eq!(
+        server.connection.alpn_protocol(),
+        Some(b"snakepit-guest/4".as_slice())
+    );
     write_all(&mut client, b"abcdef", end()).unwrap();
     let mut prefix = [0; 1];
     read_exact(&mut server, &mut prefix, end()).unwrap();
@@ -123,18 +197,37 @@ fn native_tls_identity_alpn_and_untrusted_chain_refuse() {
     for attack in ["identity", "pin", "chain", "alpn"] {
         let deadline = end();
         let mut server_config = config(TlsRole::Accept, 0);
-        if attack == "pin" { server_config.expected_peer_leaf_sha256 = Some([7; 32]); }
+        if attack == "pin" {
+            server_config.expected_peer_leaf_sha256 = Some([7; 32]);
+        }
         let mut accepting = listener(&server_config, deadline);
         let selected_port = port(&accepting);
         let server = Joined(Some(thread::spawn(move || accepting.candidate(deadline))));
         let mut client_config = config(TlsRole::Dial, selected_port);
-        if attack == "identity" { client_config.peer_name = "unapproved.invalid".into(); }
-        if attack == "chain" { client_config.trust_roots_der = vec![fixture("other.der")]; }
-        let client = if attack == "alpn" { client_with_alpn(&client_config, b"snakepit-guest/3", deadline) }
-            else { Tls::dial(&client_config, deadline) };
-        let incoming = server.join().expect("failed handshake worker must actually exit");
-        assert!(incoming.is_err(), "{attack} admitted the service-side conversation");
-        if attack != "pin" { assert!(client.is_err(), "{attack} admitted the controller-side conversation"); }
+        if attack == "identity" {
+            client_config.peer_name = "unapproved.invalid".into();
+        }
+        if attack == "chain" {
+            client_config.trust_roots_der = vec![fixture("other.der")];
+        }
+        let client = if attack == "alpn" {
+            client_with_alpn(&client_config, b"snakepit-guest/3", deadline)
+        } else {
+            Tls::dial(&client_config, deadline)
+        };
+        let incoming = server
+            .join()
+            .expect("failed handshake worker must actually exit");
+        assert!(
+            incoming.is_err(),
+            "{attack} admitted the service-side conversation"
+        );
+        if attack != "pin" {
+            assert!(
+                client.is_err(),
+                "{attack} admitted the controller-side conversation"
+            );
+        }
         dispose(client, deadline);
     }
 }
@@ -157,11 +250,22 @@ fn native_tls_candidate_limit_and_original_readiness() {
         assert!(accepting.socket.is_none());
     })));
     for expected in 1..=4 {
-        assert!(client_with_alpn(&config(TlsRole::Dial, selected_port), b"wrong/1", deadline).is_err());
-        assert_eq!(events.recv_timeout(remaining(deadline).unwrap()).unwrap(), expected);
+        assert!(
+            client_with_alpn(&config(TlsRole::Dial, selected_port), b"wrong/1", deadline).is_err()
+        );
+        assert_eq!(
+            events.recv_timeout(remaining(deadline).unwrap()).unwrap(),
+            expected
+        );
     }
-    server.join().expect("original accept owner must retire after the finite candidate budget");
-    assert!(TcpStream::connect_timeout(&SocketAddr::new(numeric("127.0.0.1", false).unwrap(), selected_port), Duration::from_millis(100)).is_err());
+    server
+        .join()
+        .expect("original accept owner must retire after the finite candidate budget");
+    assert!(TcpStream::connect_timeout(
+        &SocketAddr::new(numeric("127.0.0.1", false).unwrap(), selected_port),
+        Duration::from_millis(100)
+    )
+    .is_err());
 }
 
 #[test]

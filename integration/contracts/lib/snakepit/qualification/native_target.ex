@@ -21,10 +21,18 @@ defmodule Snakepit.Qualification.NativeTarget do
     end
   end
 
-  def classify!(%{"os" => "linux", "kernel" => kernel, "elf_machine" => machine,
-                  "elf_class" => 2, "elf_endian" => 1, "wsl" => false, "beam_architecture" => beam}) do
+  def classify!(%{
+        "os" => "linux",
+        "kernel" => kernel,
+        "elf_machine" => machine,
+        "elf_class" => 2,
+        "elf_endian" => 1,
+        "wsl" => false,
+        "beam_architecture" => beam
+      }) do
     unless is_binary(beam) and String.starts_with?(beam, kernel <> "-"),
       do: raise(ArgumentError, "BEAM target differs from its actual process/native machine")
+
     case {kernel, machine} do
       {"x86_64", 62} -> "x86_64-unknown-linux-gnu"
       {"aarch64", 183} -> "aarch64-unknown-linux-gnu"
@@ -36,32 +44,56 @@ defmodule Snakepit.Qualification.NativeTarget do
 
   defp windows!(cwd, logs, env, _python) do
     script = Files.read(@script, 16_384)
-    tool = System.find_executable("powershell.exe") || raise ArgumentError, "native Windows PowerShell required"
+
+    tool =
+      System.find_executable("powershell.exe") ||
+        raise ArgumentError, "native Windows PowerShell required"
+
     pid = System.pid() |> String.to_integer()
-    {output, receipt} = Command.run!(Path.expand(tool), ["-NoProfile", "-NonInteractive", "-File", @script,
-      "-OwnerPid", Integer.to_string(pid)], cwd, env, logs, 10_000)
+
+    {output, receipt} =
+      Command.run!(
+        Path.expand(tool),
+        ["-NoProfile", "-NonInteractive", "-File", @script, "-OwnerPid", Integer.to_string(pid)],
+        cwd,
+        env,
+        logs,
+        10_000
+      )
+
     true = byte_size(output) <= 16_384
     evidence = Files.json(output)
     Files.keys!(evidence, ~w(schema owner_pid process_machine native_machine))
     true = evidence["schema"] == "snakepit.native-machine/1" and evidence["owner_pid"] == pid
-    evidence |> Map.put("os", "windows") |> Map.put("probe_sha256", Files.sha(script))
-      |> Map.put("command", receipt)
+
+    evidence
+    |> Map.put("os", "windows")
+    |> Map.put("probe_sha256", Files.sha(script))
+    |> Map.put("command", receipt)
   end
 
   defp linux!(cwd, logs, env) do
     # /proc/self/exe addresses this actual BEAM process. The ELF machine is
     # independent of tool version strings and architecture environment values.
-    <<127, "ELF", class, endian, _::binary-size(10), _type::little-16,
-      machine::little-16, _::binary>> = File.open!("/proc/self/exe", [:read, :binary], &IO.binread(&1, 64))
+    <<127, "ELF", class, endian, _::binary-size(10), _type::little-16, machine::little-16,
+      _::binary>> = File.open!("/proc/self/exe", [:read, :binary], &IO.binread(&1, 64))
+
     tool = System.find_executable("uname") || raise ArgumentError, "native uname required"
     {output, receipt} = Command.run!(Path.expand(tool), ["-m"], cwd, env, logs, 2_000)
     true = byte_size(output) <= 4096
     release = File.read!("/proc/sys/kernel/osrelease")
     true = byte_size(release) <= 4096
-    %{"os" => "linux", "kernel" => String.trim(output), "elf_machine" => machine,
+
+    %{
+      "os" => "linux",
+      "kernel" => String.trim(output),
+      "elf_machine" => machine,
       "beam_architecture" => to_string(:erlang.system_info(:system_architecture)),
-      "elf_class" => class, "elf_endian" => endian, "owner_pid" => String.to_integer(System.pid()),
+      "elf_class" => class,
+      "elf_endian" => endian,
+      "owner_pid" => String.to_integer(System.pid()),
       "wsl" => String.contains?(String.downcase(release), "microsoft"),
-      "command" => receipt}
+      "command" => receipt
+    }
   end
 end

@@ -7,12 +7,11 @@ defmodule Snakepit.Core.Inbox do
   # retains the cell. Neither a stray wake nor a replacement creates another
   # wake for that cell generation.
   def slots(count, first)
-      when is_integer(count) and count > 0 and is_integer(first) and first in 0..(count - 1),
-      do: Enum.map(0..(count - 1), &rem(first + &1, count))
+      when is_integer(count) and count > 0 and is_integer(first) and first in 0..(count - 1)//1,
+      do: Enum.map(0..(count - 1)//1, &rem(first + &1, count))
 
   def claim({wake, owner}, owner_alive?, sender, message) when is_boolean(owner_alive?) do
-    if is_nil(owner) or not owner_alive?,
-      do: {:replace, {wake, sender}, message}, else: :busy
+    if is_nil(owner) or not owner_alive?, do: {:replace, {wake, sender}, message}, else: :busy
   end
 
   def claim(_, _, _, _), do: :unavailable

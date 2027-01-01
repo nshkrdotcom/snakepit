@@ -132,27 +132,63 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(s, :start) do
     {timer, s} = timer(s, s.startup_deadline)
     {token, s} = fresh(s)
-    %{s | startup_timer: timer, local_phase: :prepared, carrier_preparation: token,
-      pending: Map.put(s.pending, token, %{command: :prepare_carrier, accepted: false,
-        deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
+
+    %{
+      s
+      | startup_timer: timer,
+        local_phase: :prepared,
+        carrier_preparation: token,
+        pending:
+          Map.put(s.pending, token, %{
+            command: :prepare_carrier,
+            accepted: false,
+            deadline: s.startup_deadline,
+            phase: s.phase,
+            session: s.sid
+          })
+    }
     |> emit({:prepare_carrier, token, s.startup_deadline})
   end
 
   defp event(%{carrier_preparation: token} = s, {:carrier_prepared, token, {:ok, bootstrap}}) do
-    s = %{s | carrier_preparation: nil, carrier_owned: Map.get(s.profile, :channel, :stdio) != :stdio}
+    s = %{
+      s
+      | carrier_preparation: nil,
+        carrier_owned: Map.get(s.profile, :channel, :stdio) != :stdio
+    }
+
     if pending?(s, token) and s.phase == :starting and s.now < s.startup_deadline do
       s = forget_token(s, token)
       {acquire, s} = fresh(s)
-      %{s | acquire: acquire, profile: Map.put(s.profile, :bootstrap, bootstrap),
-        pending: Map.put(s.pending, acquire, %{command: :begin, accepted: false,
-          deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
+
+      %{
+        s
+        | acquire: acquire,
+          profile: Map.put(s.profile, :bootstrap, bootstrap),
+          pending:
+            Map.put(s.pending, acquire, %{
+              command: :begin,
+              accepted: false,
+              deadline: s.startup_deadline,
+              phase: s.phase,
+              session: s.sid
+            })
+      }
       |> emit({:begin, acquire, s.startup_deadline})
-    else closed(forget_token(s, token), s.closure_result || {:error, Error.new(:startup_expired)}) end
+    else
+      closed(forget_token(s, token), s.closure_result || {:error, Error.new(:startup_expired)})
+    end
   end
+
   defp event(%{carrier_preparation: token} = s, {:carrier_prepared, token, _}) do
     s = %{s | carrier_preparation: nil}
-    closed(forget_token(s, token), s.closure_result || {:error, Error.new(:carrier_preparation_failed)})
+
+    closed(
+      forget_token(s, token),
+      s.closure_result || {:error, Error.new(:carrier_preparation_failed)}
+    )
   end
+
   defp event(s, {:carrier_prepared, _, _}), do: s
 
   defp event(s, :carrier_retired) do
@@ -161,10 +197,13 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp event(s, {:carrier_bound, token, :ok}) do
-    if pending?(s, token), do: issue(forget_token(s, token), :monitor, s.startup_deadline),
+    if pending?(s, token),
+      do: issue(forget_token(s, token), :monitor, s.startup_deadline),
       else: stale_or_fail(s, token)
   end
-  defp event(s, {:carrier_bound, token, _}), do: fail(forget_token(s, token), :carrier_binding_failed)
+
+  defp event(s, {:carrier_bound, token, _}),
+    do: fail(forget_token(s, token), :carrier_binding_failed)
 
   defp event(%{phase: :ready} = s, {:ready, from}) do
     if ready_io?(s),
@@ -218,14 +257,34 @@ defmodule Snakepit.Worker.Guest.State do
           _ -> nil
         end
 
-      s = forget_token(%{s | facts: facts, acquired: true, lease_start: started,
-        hello: Map.put(s.hello, "custody_ref", facts[:custody_ref])}, token)
+      s =
+        forget_token(
+          %{
+            s
+            | facts: facts,
+              acquired: true,
+              lease_start: started,
+              hello: Map.put(s.hello, "custody_ref", facts[:custody_ref])
+          },
+          token
+        )
+
       if s.phase == :closing do
         cleanup(s)
       else
         {binding, s} = fresh(s)
-        %{s | pending: Map.put(s.pending, binding, %{command: :bind_carrier, accepted: false,
-          deadline: s.startup_deadline, phase: s.phase, session: s.sid})}
+
+        %{
+          s
+          | pending:
+              Map.put(s.pending, binding, %{
+                command: :bind_carrier,
+                accepted: false,
+                deadline: s.startup_deadline,
+                phase: s.phase,
+                session: s.sid
+              })
+        }
         |> emit({:bind_carrier, binding, facts})
       end
     else
@@ -345,9 +404,14 @@ defmodule Snakepit.Worker.Guest.State do
         next = forget_token(s, token)
 
         cond do
-          next.closure_result != nil -> closed(%{next | closure_result: nil}, next.closure_result)
-          next.active && next.active.deadline > next.now && next.phase == :ready -> prepared(next, result)
-          true -> maybe_release(next)
+          next.closure_result != nil ->
+            closed(%{next | closure_result: nil}, next.closure_result)
+
+          next.active && next.active.deadline > next.now && next.phase == :ready ->
+            prepared(next, result)
+
+          true ->
+            maybe_release(next)
         end
 
       _ ->
@@ -466,7 +530,8 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp event(s, {:down, monitor, _}) do
     if Enum.any?(s.scopes, fn {_, entry} -> entry.monitor == monitor end),
-      do: retire(s, :scope_owner_down), else: s
+      do: retire(s, :scope_owner_down),
+      else: s
   end
 
   defp event(
@@ -512,8 +577,11 @@ defmodule Snakepit.Worker.Guest.State do
   defp event(%{guest_grant: %{timer: token}, phase: :ready} = s, {:timer, token})
        when not is_nil(token), do: retire(s, :guest_grant_expired)
 
-  defp event(%{guest_grant: %{renew_timer: token}, phase: :ready, lease: nil} = s,
-             {:timer, token}) when not is_nil(token), do: renew_native(s)
+  defp event(
+         %{guest_grant: %{renew_timer: token}, phase: :ready, lease: nil} = s,
+         {:timer, token}
+       )
+       when not is_nil(token), do: renew_native(s)
 
   defp event(%{lease: %{renew_timer: token}, phase: :ready} = s, {:timer, token}),
     do: renew_native(s)
@@ -575,16 +643,25 @@ defmodule Snakepit.Worker.Guest.State do
 
     maintenance =
       (s.lease != nil and
-        (s.packet != nil or s.lease.pending or MapSet.member?(s.reading, :stdout))) or
+         (s.packet != nil or s.lease.pending or MapSet.member?(s.reading, :stdout))) or
         (s.guest_grant != nil and (s.guest_grant.pending or s.guest_grant.due))
 
-    decision = cond do
-      not GuestSession.usable?(s.guest_grant, s.now, deadline) and
-          s.guest_grant.mode != "managed_lease" -> {:error, Error.new(:grant_expired)}
-      maintenance -> :refresh
-      not GuestSession.usable?(s.guest_grant, s.now, deadline) -> :refresh
-      true -> Authority.grant(s.now, deadline, s.lease)
-    end
+    decision =
+      cond do
+        not GuestSession.usable?(s.guest_grant, s.now, deadline) and
+            s.guest_grant.mode != "managed_lease" ->
+          {:error, Error.new(:grant_expired)}
+
+        maintenance ->
+          :refresh
+
+        not GuestSession.usable?(s.guest_grant, s.now, deadline) ->
+          :refresh
+
+        true ->
+          Authority.grant(s.now, deadline, s.lease)
+      end
+
     case decision do
       :ok ->
         prepare(%{s | active: caller}, request, owner)
@@ -629,11 +706,13 @@ defmodule Snakepit.Worker.Guest.State do
   defp same_custody?(s, facts) when is_map(facts) do
     identity = Map.get(facts, :identity)
     prior = s.facts
+
     is_map(identity) and Snakepit.Custody.committed?(facts) and
-      (is_nil(prior) or (identity === prior.identity and
-        facts.custody_ref === prior.custody_ref and
-        facts.original_identity === prior.original_identity and
-        facts.canonical_identity === prior.canonical_identity))
+      (is_nil(prior) or
+         (identity === prior.identity and
+            facts.custody_ref === prior.custody_ref and
+            facts.original_identity === prior.original_identity and
+            facts.canonical_identity === prior.canonical_identity))
   end
 
   defp same_custody?(_, _), do: false
@@ -643,8 +722,10 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp observation(s, subscription, sequence, facts) do
-    available = %{stdout: if(facts.stdout, do: facts.stdout.next, else: 0),
-      stderr: if(facts.stderr, do: facts.stderr.next, else: 0)}
+    available = %{
+      stdout: if(facts.stdout, do: facts.stdout.next, else: 0),
+      stderr: if(facts.stderr, do: facts.stderr.next, else: 0)
+    }
 
     next =
       %{s | facts: facts, available: available, notice: nil}
@@ -666,7 +747,8 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp open_channel(s, next, _facts) do
     if Map.get(s.profile, :channel, :stdio) == :stdio,
-      do: packet(%{next | local_phase: nil}, "hello", s.hello), else: next
+      do: packet(%{next | local_phase: nil}, "hello", s.hello),
+      else: next
   end
 
   defp monitor_ready(s, subscription) do
@@ -689,20 +771,27 @@ defmodule Snakepit.Worker.Guest.State do
     do: monitor_ready(s, subscription)
 
   defp result(s, :status, :status, facts) do
-    valid = same_custody?(s, facts) and facts[:freshness] == :authoritative and
-      facts[:containment_actual] == s.profile.containment and
-      facts[:custody_ref] == s.facts[:custody_ref] and is_nil(facts[:final])
+    valid =
+      same_custody?(s, facts) and facts[:freshness] == :authoritative and
+        facts[:containment_actual] == s.profile.containment and
+        facts[:custody_ref] == s.facts[:custody_ref] and is_nil(facts[:final])
 
     cond do
-      not valid -> fail(s, :invalid_custody_observation)
-      s.phase != :ready -> %{s | facts: facts}
+      not valid ->
+        fail(s, :invalid_custody_observation)
+
+      s.phase != :ready ->
+        %{s | facts: facts}
+
       s.guest_grant && s.guest_grant.pending ->
-        next = %{s | facts: facts,
-          guest_grant: %{s.guest_grant | pending: false, due: true}}
+        next = %{s | facts: facts, guest_grant: %{s.guest_grant | pending: false, due: true}}
         if is_nil(next.active) and is_nil(next.packet), do: renew_guest(next), else: next
-      true -> %{s | facts: facts}
+
+      true ->
+        %{s | facts: facts}
     end
   end
+
   defp result(%{phase: :closing, packet: nil} = s, {:write, _, _, _}, _, _), do: s
 
   defp result(%{phase: :closing, packet: nil} = s, {op, _}, _, _)
@@ -714,7 +803,8 @@ defmodule Snakepit.Worker.Guest.State do
   defp result(s, {op, id}, :write_receipt, receipt) when op in [:await_write, :write_status],
     do: written(s, id, s.offset, min(byte_size(s.output), 65_536), receipt)
 
-  defp result(s, {:read, channel, cursor, maximum}, :read, read), do: read(s, channel, cursor, maximum, read)
+  defp result(s, {:read, channel, cursor, maximum}, :read, read),
+    do: read(s, channel, cursor, maximum, read)
 
   defp result(s, {:ack, channel, cursor}, :ack, %{channel: channel, cursor: cursor}),
     do: drain(%{s | reading: MapSet.delete(s.reading, channel)}, channel) |> maybe_release()
@@ -753,9 +843,14 @@ defmodule Snakepit.Worker.Guest.State do
        })
        when ttl == s.profile.ttl do
     cond do
-      not live?(s) -> fail(s, :lease_expired)
-      s.active != nil -> arm(s, lease.sent_at) |> then(fn next -> %{next | lease: %{next.lease | due: true}} end)
-      true -> arm(s, lease.sent_at) |> renew_guest()
+      not live?(s) ->
+        fail(s, :lease_expired)
+
+      s.active != nil ->
+        arm(s, lease.sent_at) |> then(fn next -> %{next | lease: %{next.lease | due: true}} end)
+
+      true ->
+        arm(s, lease.sent_at) |> renew_guest()
     end
   end
 
@@ -794,7 +889,8 @@ defmodule Snakepit.Worker.Guest.State do
            gap: gap
          } = read
        )
-       when is_integer(next) and is_binary(data) and byte_size(data) <= maximum and is_boolean(eof) do
+       when is_integer(next) and is_binary(data) and byte_size(data) <= maximum and
+              is_boolean(eof) do
     cond do
       cursor != s[channel] or next < cursor ->
         fail(s, :invalid_stream_cursor)
@@ -870,19 +966,26 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp drain(%{output: output} = s, :stdout) when output != "", do: s
 
-  defp drain(%{facts: facts} = s, channel) when is_map(facts) and is_nil(:erlang.map_get(channel, facts)), do: s
+  defp drain(%{facts: facts} = s, channel)
+       when is_map(facts) and is_nil(:erlang.map_get(channel, facts)), do: s
 
   defp drain(s, channel) do
-    expected = channel == :stdout and not is_nil(s.packet || s.recent_packet)
+    expected = channel == :stdout and not is_nil(s.packet)
 
     if not MapSet.member?(s.eof, channel) and not MapSet.member?(s.reading, channel) and
          (s.available[channel] > s[channel] or expected) do
       size = if expected, do: Frame.read_size(s.input, s.selected_limits), else: {:ok, 131_072}
+
       case size do
         {:ok, count} ->
-          issue(%{s | reading: MapSet.put(s.reading, channel)},
-            {:read, channel, s[channel], count}, if(expected, do: packet_deadline(s), else: nil))
-        :error -> fail(s, :invalid_guest_frame)
+          issue(
+            %{s | reading: MapSet.put(s.reading, channel)},
+            {:read, channel, s[channel], count},
+            if(expected, do: packet_deadline(s), else: nil)
+          )
+
+        :error ->
+          fail(s, :invalid_guest_frame)
       end
     else
       s
@@ -894,17 +997,25 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp consume(s, bytes) do
     expected = s.packet || s.recent_packet
-    case Frame.feed(s.input, bytes, linked: is_nil(s.profile.ttl), request: expected,
-        limits: Frame.session_limits(s.selected_limits)) do
+
+    case Frame.feed(s.input, bytes,
+           linked: is_nil(s.profile.ttl),
+           request: expected,
+           limits: Frame.session_limits(s.selected_limits)
+         ) do
       {:ok, [], rest} ->
         %{s | input: rest}
 
       {:ok, [reply], ""} ->
         case GuestMessage.reply(reply, expected) do
-          {:ok, body} -> terminal(%{s | input: "", reply: reply}, body)
+          {:ok, body} ->
+            terminal(%{s | input: "", reply: reply}, body)
+
           {:refused, fence, "not_dispatched", error} when fence == s.session ->
             refused(s, error)
-          _ -> fail(s, :invalid_guest_reply)
+
+          _ ->
+            fail(s, :invalid_guest_reply)
         end
 
       _ ->
@@ -919,26 +1030,57 @@ defmodule Snakepit.Worker.Guest.State do
   defp packet(s, method, body) do
     sequence = if method == "hello", do: 0, else: s.delivery_seq + 1
     packet = GuestMessage.request(method, s.ids.packet, body, sequence)
-    packet = if method == "hello",
-      do: GuestSession.prove_request(packet, Map.get(s.profile, :launch_secret)), else: packet
+
+    packet =
+      if method == "hello",
+        do: GuestSession.prove_request(packet, Map.get(s.profile, :launch_secret)),
+        else: packet
+
     {token, s} = fresh(s)
-    s = if method == "invoke" and s.active, do: %{s | active: Map.put(s.active, :packet, packet)}, else: s
-    s = %{s | delivery_seq: sequence,
-      hello_origin: if(method == "hello", do: s.hello_origin || s.now, else: s.hello_origin)}
-    %{s | packet: packet,
-      pending: Map.put(s.pending, token, %{command: :encode, accepted: false,
-        deadline: packet_deadline(s), phase: s.phase, session: s.sid})}
+
+    s =
+      if method == "invoke" and s.active,
+        do: %{s | active: Map.put(s.active, :packet, packet)},
+        else: s
+
+    s = %{
+      s
+      | delivery_seq: sequence,
+        hello_origin: if(method == "hello", do: s.hello_origin || s.now, else: s.hello_origin)
+    }
+
+    %{
+      s
+      | packet: packet,
+        pending:
+          Map.put(s.pending, token, %{
+            command: :encode,
+            accepted: false,
+            deadline: packet_deadline(s),
+            phase: s.phase,
+            session: s.sid
+          })
+    }
     |> emit({:encode, token, packet})
   end
 
-  defp refused(%{active: active} = s, %{"code" => code, "message" => message, "details" => details} = error)
+  defp refused(
+         %{active: active} = s,
+         %{"code" => code, "message" => message, "details" => details} = error
+       )
        when not is_nil(active) and map_size(error) == 3 and is_binary(code) and is_binary(message) do
     case GuestMessage.unwrap(details) do
       {:ok, details} when is_map(details) and not is_struct(details) ->
-        finish_call(%{s | packet: nil}, Outcome.rejected(active.request, Error.new(code, message, details)))
-      _ -> fail(s, :invalid_guest_refusal)
+        finish_call(
+          %{s | packet: nil},
+          Outcome.rejected(active.request, Error.new(code, message, details))
+        )
+
+      _ ->
+        fail(s, :invalid_guest_refusal)
     end
   end
+
   defp refused(s, _), do: fail(s, :guest_refused)
 
   defp write(%{local_phase: :ready, output: bytes} = s) when bytes != "",
@@ -982,11 +1124,26 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp terminal(%{phase: :starting, packet: %{"method" => "hello"}} = s, body) do
     with true <- s.now < s.startup_deadline,
-         {:ok, grant} <- GuestSession.admit(s.reply, s.packet, s.hello_origin, s.now,
-           Map.get(s.profile, :launch_secret)) do
+         {:ok, grant} <-
+           GuestSession.admit(
+             s.reply,
+             s.packet,
+             s.hello_origin,
+             s.now,
+             Map.get(s.profile, :launch_secret)
+           ) do
       next = cancel(s, s.startup_timer)
-      next = %{next | phase: :ready, session: body["fence"], packet: nil,
-        startup_timer: nil, selected_limits: body["limits"], guest_grant: grant}
+
+      next = %{
+        next
+        | phase: :ready,
+          session: body["fence"],
+          packet: nil,
+          startup_timer: nil,
+          selected_limits: body["limits"],
+          guest_grant: grant
+      }
+
       next |> arm_guest(grant) |> arm(lease_started(s)) |> maybe_release()
     else
       _ -> fail(s, :invalid_hello)
@@ -994,7 +1151,8 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp terminal(%{packet: %{"method" => "renew", "body" => request}} = s, body) do
-    with true <- live?(s), {:ok, grant} <- GuestSession.renew(s.guest_grant, body, request, s.now) do
+    with true <- live?(s),
+         {:ok, grant} <- GuestSession.renew(s.guest_grant, body, request, s.now) do
       arm_guest(%{s | packet: nil}, grant) |> maybe_release()
     else
       _ -> fail(s, :invalid_renewal)
@@ -1005,8 +1163,10 @@ defmodule Snakepit.Worker.Guest.State do
     if is_map(body) and map_size(body) == 2 and body["fence"] == s.session and
          GuestSession.cleanup?(body["cleanup"]) do
       next = %{s | packet: nil, guest_cleanup: body["cleanup"]}
+
       if s.local_phase do
-        %{next | local_phase: :closed} |> emit(:local_close)
+        %{next | local_phase: :closed}
+        |> emit(:local_close)
         |> issue({:wait, :final}, cleanup_at(s))
       else
         issue(next, :close_stdin, cleanup_at(s))
@@ -1038,12 +1198,21 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp terminal(%{active: nil, recent_attempt: recent, recent_packet: packet} = s, body)
-      when not is_nil(recent) and not is_nil(packet) do
+       when not is_nil(recent) and not is_nil(packet) do
     if is_map(recent.correlation) and is_map(body) and map_size(body) == 2 and
-        body["fence"] == recent.correlation.fence do
-      receipt = GuestMessage.settle(recent.request, recent.definition, packet["body"]["request"], body["outcome"])
+         body["fence"] == recent.correlation.fence do
+      receipt =
+        GuestMessage.settle(
+          recent.request,
+          recent.definition,
+          packet["body"]["request"],
+          body["outcome"]
+        )
+
       refine_recent(s, receipt)
-    else fail(s, :invalid_late_terminal) end
+    else
+      fail(s, :invalid_late_terminal)
+    end
   end
 
   defp terminal(s, _), do: fail(s, :unexpected_guest_reply)
@@ -1109,24 +1278,29 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp valid_scope?(_, %{scope: nil, operation: %Invocation{}}, _), do: true
-  defp valid_scope?(s, %{scope: nil, operation: %Operation{namespace: "snakepit.resource", name: "open_scope"}}, _),
-    do: map_size(s.scopes) < s.selected_limits["scopes"]
+
+  defp valid_scope?(
+         s,
+         %{scope: nil, operation: %Operation{namespace: "snakepit.resource", name: "open_scope"}},
+         _
+       ),
+       do: map_size(s.scopes) < s.selected_limits["scopes"]
+
   defp valid_scope?(s, %{scope: nil, operation: %Operation{namespace: namespace}}, _)
-      when namespace != "snakepit.resource", do: Map.get(s.profile, :access_profile, "contract_bound") != "contract_bound"
+       when namespace != "snakepit.resource",
+       do: Map.get(s.profile, :access_profile, "contract_bound") != "contract_bound"
+
   defp valid_scope?(s, %{scope: %Scope{id: id} = scope}, owner) do
     case s.scopes[id] do
-      %{scope: stored, owner: ^owner} -> Map.delete(Scope.to_map(scope), "pool") == Map.delete(Scope.to_map(stored), "pool")
-      _ -> false
+      %{scope: stored, owner: ^owner} ->
+        Map.delete(Scope.to_map(scope), "pool") == Map.delete(Scope.to_map(stored), "pool")
+
+      _ ->
+        false
     end
   end
-  defp valid_scope?(_, _, _), do: false
 
-  defp prepare(s, %{operation: %Invocation{}} = request, _), do: prepare_call(s, request)
-  defp prepare(s, %{operation: %Operation{namespace: namespace}} = request, _)
-      when namespace != "snakepit.resource" do
-    if Map.get(s.profile, :access_profile, "contract_bound") != "contract_bound",
-      do: prepare_call(s, request), else: finish_call(s, Outcome.rejected(request, :unsupported))
-  end
+  defp valid_scope?(_, _, _), do: false
 
   defp prepare_call(s, request) do
     {token, s} = fresh(s)
@@ -1143,6 +1317,15 @@ defmodule Snakepit.Worker.Guest.State do
           })
     }
     |> emit({:prepare, token, s.profile.catalog, request, s.handles})
+  end
+
+  defp prepare(s, %{operation: %Invocation{}} = request, _), do: prepare_call(s, request)
+
+  defp prepare(s, %{operation: %Operation{namespace: namespace}} = request, _)
+       when namespace != "snakepit.resource" do
+    if Map.get(s.profile, :access_profile, "contract_bound") != "contract_bound",
+      do: prepare_call(s, request),
+      else: finish_call(s, Outcome.rejected(request, :unsupported))
   end
 
   defp prepare(
@@ -1178,7 +1361,8 @@ defmodule Snakepit.Worker.Guest.State do
     valid =
       is_list(handles) and length(handles) <= s.selected_limits["release_batch_handles"] and
         Enum.all?(handles, fn h ->
-          match?(%Handle{}, h) and Handle.valid_for?(h, s.active.request.scope) and s.handles[h.id] == h
+          match?(%Handle{}, h) and Handle.valid_for?(h, s.active.request.scope) and
+            s.handles[h.id] == h
         end) and
         length(Enum.uniq_by(handles, & &1.id)) == length(handles)
 
@@ -1200,8 +1384,12 @@ defmodule Snakepit.Worker.Guest.State do
     active = %{s.active | operation: op}
     # The local scope allocation is only a proposal. The exact resource request
     # passes the same host admission and original deadline as ordinary calls.
-    request = %{active.request | operation: op,
-      requirements: if(op.name == "open_scope", do: active.request.requirements)}
+    request = %{
+      active.request
+      | operation: op,
+        requirements: if(op.name == "open_scope", do: active.request.requirements)
+    }
+
     prepare_call(%{s | active: active}, request)
   end
 
@@ -1217,7 +1405,13 @@ defmodule Snakepit.Worker.Guest.State do
     case Scope.from_map(value) do
       {:ok, scope} ->
         {monitor, next} = watch(s, owner)
-        {:ok, %{next | scopes: Map.put(next.scopes, scope.id, %{scope: scope, owner: owner, monitor: monitor})}}
+
+        {:ok,
+         %{
+           next
+           | scopes:
+               Map.put(next.scopes, scope.id, %{scope: scope, owner: owner, monitor: monitor})
+         }}
 
       _ ->
         :error
@@ -1233,7 +1427,10 @@ defmodule Snakepit.Worker.Guest.State do
        ),
        do: {:ok, %{s | handles: Map.drop(s.handles, Enum.map(handles, & &1.id))}}
 
-  defp publish(s, _, %Operation{namespace: "snakepit.resource", name: "close_scope"}, _, %{error: nil, value: nil}) do
+  defp publish(s, _, %Operation{namespace: "snakepit.resource", name: "close_scope"}, _, %{
+         error: nil,
+         value: nil
+       }) do
     scope = s.active.request.scope
     entry = s.scopes[scope.id]
     handles = Map.reject(s.handles, fn {_, handle} -> handle.scope_id == scope.id end)
@@ -1253,10 +1450,18 @@ defmodule Snakepit.Worker.Guest.State do
   defp publish(s, _, operation, definition, %{value: value}) do
     s = drop_consumed(s, operation, definition)
     returned = Authority.returned_handles(value)
-    valid = length(returned) == length(Enum.uniq_by(returned, & &1.id)) and
-      map_size(s.handles) + length(returned) <= s.selected_limits["live_handles"] and
-      Enum.all?(returned, &(Handle.valid_for?(&1, s.active.request.scope) and not Map.has_key?(s.handles, &1.id)))
-    if valid, do: {:ok, %{s | handles: Enum.reduce(returned, s.handles, &Map.put(&2, &1.id, &1))}}, else: :error
+
+    valid =
+      length(returned) == length(Enum.uniq_by(returned, & &1.id)) and
+        map_size(s.handles) + length(returned) <= s.selected_limits["live_handles"] and
+        Enum.all?(
+          returned,
+          &(Handle.valid_for?(&1, s.active.request.scope) and not Map.has_key?(s.handles, &1.id))
+        )
+
+    if valid,
+      do: {:ok, %{s | handles: Enum.reduce(returned, s.handles, &Map.put(&2, &1.id, &1))}},
+      else: :error
   end
 
   defp drop_consumed(s, operation, definition) do
@@ -1265,17 +1470,31 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp live?(%{guest_grant: nil}), do: false
-  defp live?(s), do: s.now < min(s.guest_grant.until, s.guest_grant.hard) and
-    (is_nil(s.lease) or s.now < s.lease.until)
+
+  defp live?(s),
+    do:
+      s.now < min(s.guest_grant.until, s.guest_grant.hard) and
+        (is_nil(s.lease) or s.now < s.lease.until)
 
   defp arm_guest(s, grant) do
-    next = if s.guest_grant,
-      do: s |> cancel(s.guest_grant.timer) |> cancel(s.guest_grant.renew_timer), else: s
+    next =
+      if s.guest_grant,
+        do: s |> cancel(s.guest_grant.timer) |> cancel(s.guest_grant.renew_timer),
+        else: s
+
     {expiry, next} = timer(next, min(grant.until, grant.hard))
-    {renew, next} = if grant.mode == "managed_lease" and s.profile.ttl == nil,
-      do: timer(next, s.now + div(min(grant.until, grant.hard) - s.now, 3)), else: {nil, next}
-    %{next | guest_grant: %{grant | timer: expiry, renew_timer: renew, pending: false, due: false}}
+
+    {renew, next} =
+      if grant.mode == "managed_lease" and s.profile.ttl == nil,
+        do: timer(next, s.now + div(min(grant.until, grant.hard) - s.now, 3)),
+        else: {nil, next}
+
+    %{
+      next
+      | guest_grant: %{grant | timer: expiry, renew_timer: renew, pending: false, due: false}
+    }
   end
+
   defp lease_started(%{lease_start: at}) when is_integer(at), do: at
   defp lease_started(s), do: s.now
   defp arm(%{profile: %{ttl: nil}} = s, _), do: s
@@ -1325,11 +1544,16 @@ defmodule Snakepit.Worker.Guest.State do
   # Remote Direct owns its native CHALLENGE/PING cadence in the original Sub
   # control actor. Its application grant is separate: an authoritative status
   # from that actor permits a serial guest renewal but is never a native lease.
-  defp renew_native(%{lease: nil, phase: :ready,
-                     guest_grant: %{mode: "managed_lease", pending: false} = grant} = s) do
+  defp renew_native(
+         %{
+           lease: nil,
+           phase: :ready,
+           guest_grant: %{mode: "managed_lease", pending: false} = grant
+         } = s
+       ) do
     if live?(s),
-      do: issue(%{s | guest_grant: %{grant | pending: true}}, :status,
-        min(grant.until, grant.hard)),
+      do:
+        issue(%{s | guest_grant: %{grant | pending: true}}, :status, min(grant.until, grant.hard)),
       else: fail(s, :guest_grant_expired)
   end
 
@@ -1340,12 +1564,15 @@ defmodule Snakepit.Worker.Guest.State do
     next = %{s | guest_grant: %{grant | sequence: sequence, renewal_origin: s.now}}
     packet(next, "renew", %{"fence" => s.session, "renewal_seq" => Integer.to_string(sequence)})
   end
+
   defp renew_guest(s), do: maybe_release(s)
 
   defp packet_deadline(%{active: active}) when not is_nil(active), do: active.deadline
   defp packet_deadline(%{phase: :closing} = s), do: cleanup_at(s)
+
   defp packet_deadline(%{guest_grant: grant, lease: lease}) when not is_nil(grant),
     do: min(min(grant.until, grant.hard), if(lease, do: lease.until, else: grant.hard))
+
   defp packet_deadline(s), do: s.startup_deadline
 
   defp caller_watch(%{reservation: %{caller_monitor: monitor} = reservation} = s, _)
@@ -1388,23 +1615,45 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp remember_call(s, caller, outcome) do
     packet = Map.get(caller, :packet)
-    correlation = if packet, do: %{call_id: packet["call_id"], delivery_seq: packet["delivery_seq"],
-      fence: packet["body"]["fence"]}
+
+    correlation =
+      if packet,
+        do: %{
+          call_id: packet["call_id"],
+          delivery_seq: packet["delivery_seq"],
+          fence: packet["body"]["fence"]
+        }
+
     digest = if outcome.status == :completed and s.reply, do: terminal_digest(s.reply)
-    evidence = Attempt.evidence(caller.request, Map.get(caller, :definition), correlation, outcome, digest)
+
+    evidence =
+      Attempt.evidence(caller.request, Map.get(caller, :definition), correlation, outcome, digest)
+
     %{s | recent_attempt: evidence, recent_packet: packet}
   end
 
   defp refine_recent(%{recent_attempt: nil} = s, _), do: s
+
   defp refine_recent(s, receipt) do
-    case Attempt.refine(s.recent_attempt, s.recent_attempt.correlation, receipt, terminal_digest(s.reply)) do
+    case Attempt.refine(
+           s.recent_attempt,
+           s.recent_attempt.correlation,
+           receipt,
+           terminal_digest(s.reply)
+         ) do
       {:refined, evidence, metadata} ->
         emit(%{s | recent_attempt: evidence}, {:evidence, metadata})
-      {:fault, reason, _} -> fail(s, reason)
-      _ -> s
+
+      {:fault, reason, _} ->
+        fail(s, reason)
+
+      _ ->
+        s
     end
   end
+
   defp terminal_digest(nil), do: nil
+
   defp terminal_digest(reply) do
     <<_::32, payload::binary>> = Frame.encode(reply)
     :crypto.hash(:sha256, payload)
@@ -1433,7 +1682,8 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp resume_idle(next) do
     if (next.lease && next.lease.due) || (next.guest_grant && next.guest_grant.due),
-      do: renew_guest(next), else: maybe_release(next)
+      do: renew_guest(next),
+      else: maybe_release(next)
   end
 
   defp io_settled?(s),
@@ -1443,7 +1693,8 @@ defmodule Snakepit.Worker.Guest.State do
         is_nil(s.carrier) and (is_nil(s.lease) or not s.lease.pending) and
         (is_nil(s.guest_grant) or not s.guest_grant.pending)
 
-  defp preparation_pending?(s), do: Enum.any?(s.pending, fn {_, pending} -> pending.command == :prepare end)
+  defp preparation_pending?(s),
+    do: Enum.any?(s.pending, fn {_, pending} -> pending.command == :prepare end)
 
   defp ready_io?(s), do: io_settled?(s) and is_nil(s.refreshing)
 
@@ -1549,6 +1800,7 @@ defmodule Snakepit.Worker.Guest.State do
   defp cleanup_at(%{cleanup_timer: {_, deadline}}), do: deadline
   defp cleanup_at(s), do: s.now + 8000
   defp retire(%{phase: :closed} = s, _), do: s
+
   defp retire(%{acquire: nil} = s, reason),
     do: closed(settle_waiters(s, reason), {:ok, %{cleanup: :not_started}})
 
@@ -1589,29 +1841,45 @@ defmodule Snakepit.Worker.Guest.State do
 
   defp closed(s, result) do
     s = settle_waiters(s, :endpoint_lost)
+
     if preparation_pending?(s) or s.carrier_preparation != nil or s.carrier_owned do
       # Native cessation cannot release the independent preparation worker's
       # capacity. Its original owner and Pool disposition remain until DOWN.
       next = cancel(s, if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
       next = %{next | phase: :closing, closure_result: result, cleanup_timer: nil}
+
       if next.carrier_owned and next.local_phase != :closed,
-        do: %{next | local_phase: :closed} |> emit(:local_close), else: next
+        do: %{next | local_phase: :closed} |> emit(:local_close),
+        else: next
     else
       finish_closed(s, result)
     end
   end
 
   defp finish_closed(s, result) do
-    result = case {result, s.guest_cleanup} do
-      {{:ok, _}, %{"state" => "unresolved"} = cleanup} ->
-        {:error, Error.new(:foreign_cleanup_unresolved, "Native retirement does not establish foreign finalizer success", cleanup)}
-      _ -> result
-    end
+    result =
+      case {result, s.guest_cleanup} do
+        {{:ok, _}, %{"state" => "unresolved"} = cleanup} ->
+          {:error,
+           Error.new(
+             :foreign_cleanup_unresolved,
+             "Native retirement does not establish foreign finalizer success",
+             cleanup
+           )}
+
+        _ ->
+          result
+      end
+
     s = settle_waiters(s, :endpoint_lost)
     s = s |> cancel(s.startup_timer) |> cancel(if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
     s = if s.lease, do: s |> cancel(s.lease.expiry) |> cancel(s.lease.renew_timer), else: s
-    s = if s.guest_grant,
-      do: s |> cancel(s.guest_grant.timer) |> cancel(s.guest_grant.renew_timer), else: s
+
+    s =
+      if s.guest_grant,
+        do: s |> cancel(s.guest_grant.timer) |> cancel(s.guest_grant.renew_timer),
+        else: s
+
     s = Enum.reduce(s.scopes, s, fn {_, entry}, acc -> unwatch(acc, entry.monitor) end)
     # Only completed provider retirement discharges the Pool's physical debt.
     # Otherwise its member DOWN retains the exact granted ticket for recovery.
@@ -1630,5 +1898,4 @@ defmodule Snakepit.Worker.Guest.State do
         carrier: nil
     }
   end
-
 end

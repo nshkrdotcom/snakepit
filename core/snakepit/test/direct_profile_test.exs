@@ -14,7 +14,11 @@ defmodule Snakepit.DirectProfileTest do
     release = String.duplicate("a", 64)
 
     definition = %Definition{
-      ref: OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"),
+      ref:
+        OperationRef.new(
+          "operation",
+          "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+        ),
       binding_id: "binding",
       adapter: __MODULE__,
       spec: %{},
@@ -31,11 +35,19 @@ defmodule Snakepit.DirectProfileTest do
       catalog: catalog,
       digest: String.duplicate("b", 64),
       release: release,
-      principal: %{"kind" => "local_host", "subject" => "application", "tenant" => nil, "delegation_id" => nil},
-      handler: %{"allowed_access_profiles" => ["contract_bound"],
+      principal: %{
+        "kind" => "local_host",
+        "subject" => "application",
+        "tenant" => nil,
+        "delegation_id" => nil
+      },
+      handler: %{
+        "allowed_access_profiles" => ["contract_bound"],
         "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => true},
-        "supported_limits" => Snakepit.Core.GuestMessage.limits(), "configured_hard_ms" => 86_400_000,
-        "session_principal_policy_ref" => "approved-fixture"}
+        "supported_limits" => Snakepit.Core.GuestMessage.limits(),
+        "configured_hard_ms" => 86_400_000,
+        "session_principal_policy_ref" => "approved-fixture"
+      }
     }
   end
 
@@ -78,17 +90,39 @@ defmodule Snakepit.DirectProfileTest do
 
   test "an explicitly admitted constrained copied service needs no generated catalog" do
     original = profile("constrained")
-    limits = Map.merge(original.handler["supported_limits"],
-      %{"payload_handles" => 0, "live_handles" => 0, "scopes" => 0})
-    handler = %{original.handler | "allowed_access_profiles" => ["constrained_service"],
-      "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => false},
-      "supported_limits" => limits}
-    selected = Map.merge(original, %{catalog: nil, handler: handler,
-      access_profile: "constrained_service", admission_policy: fn _, _, _ -> {:error, :refused} end})
-    assert {:ok, :accepted} = Snakepit.Direct.start_link(selected, %{provider: Provider, observer: self()})
+
+    limits =
+      Map.merge(
+        original.handler["supported_limits"],
+        %{"payload_handles" => 0, "live_handles" => 0, "scopes" => 0}
+      )
+
+    handler = %{
+      original.handler
+      | "allowed_access_profiles" => ["constrained_service"],
+        "capabilities" => %{"copied" => true, "serial" => true, "scoped_buffer" => false},
+        "supported_limits" => limits
+    }
+
+    selected =
+      Map.merge(original, %{
+        catalog: nil,
+        handler: handler,
+        access_profile: "constrained_service",
+        admission_policy: fn _, _, _ -> {:error, :refused} end
+      })
+
+    assert {:ok, :accepted} =
+             Snakepit.Direct.start_link(selected, %{provider: Provider, observer: self()})
+
     assert_receive {:launch, "constrained"}
-    assert {:error, %{code: :invalid_profile}} = Snakepit.Direct.start_link(
-      Map.delete(selected, :admission_policy), %{provider: Provider, observer: self()})
+
+    assert {:error, %{code: :invalid_profile}} =
+             Snakepit.Direct.start_link(
+               Map.delete(selected, :admission_policy),
+               %{provider: Provider, observer: self()}
+             )
+
     refute_received {:launch, _}
   end
 

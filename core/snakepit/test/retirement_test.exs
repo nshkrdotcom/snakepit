@@ -96,7 +96,7 @@ defmodule Snakepit.RetirementTest do
 
     defp run(state, token, {:read, :stdout, cursor, maximum}) do
       count = min(maximum, byte_size(state.output))
-      <<data::binary-size(count), rest::binary>> = state.output
+      <<data::binary-size(^count), rest::binary>> = state.output
 
       receipt =
         {:result, token, :read,
@@ -122,7 +122,11 @@ defmodule Snakepit.RetirementTest do
       {%{state | output: rest}, events}
     end
 
-    defp run(%{method: "invoke", ack_barrier: true, output: ""} = state, token, {:ack, :stdout, cursor}) do
+    defp run(
+           %{method: "invoke", ack_barrier: true, output: ""} = state,
+           token,
+           {:ack, :stdout, cursor}
+         ) do
       send(state.observer, {:ack_barrier, self(), token, cursor, state.revision})
       {state, []}
     end
@@ -152,6 +156,7 @@ defmodule Snakepit.RetirementTest do
       do: {state, [{:retired, token, %{final: final, cleanup: final.cleanup}}]}
 
     defp reply(%{"method" => "hello", "body" => body}), do: Snakepit.Test.GuestFixture.ready(body)
+
     defp reply(%{"method" => "close", "body" => body}),
       do: %{"fence" => body["fence"], "cleanup" => %{"state" => "complete"}}
 
@@ -195,7 +200,11 @@ defmodule Snakepit.RetirementTest do
   end
 
   test "actual shell preserves terminal evidence and returns reusable capacity only after ACK" do
-    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+    ref =
+      OperationRef.new(
+        "operation",
+        "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+      )
 
     definition = %Definition{
       ref: ref,
@@ -292,7 +301,11 @@ defmodule Snakepit.RetirementTest do
   end
 
   test "terminal data with EOF preserves copied receipt and retires the closed guest" do
-    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+    ref =
+      OperationRef.new(
+        "operation",
+        "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+      )
 
     definition = %Definition{
       ref: ref,
@@ -334,7 +347,11 @@ defmodule Snakepit.RetirementTest do
   end
 
   test "one adapter batch preserves assessed terminals while loss prevents resource publication" do
-    ref = OperationRef.new("operation", "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325")
+    ref =
+      OperationRef.new(
+        "operation",
+        "c796d37c6d491e8f0c6e9b83eed34c15c0f377f9f0f3cbb3216fbbf776da6325"
+      )
 
     definition = %Definition{
       ref: ref,
@@ -493,20 +510,46 @@ defmodule Snakepit.RetirementTest do
   test "resource admission preserves requirements and holds its worker through actual DOWN" do
     observer = self()
     {:ok, catalog} = Catalog.new("resource-catalog", "resource-deployment", [])
-    profile = Snakepit.Test.GuestFixture.profile(%{id: "worker", catalog: catalog,
-      release: String.duplicate("a", 64), digest: String.duplicate("b", 64), ttl: nil,
-      containment: :group, observer: observer, ack_barrier: false})
+
+    profile =
+      Snakepit.Test.GuestFixture.profile(%{
+        id: "worker",
+        catalog: catalog,
+        release: String.duplicate("a", 64),
+        digest: String.duplicate("b", 64),
+        ttl: nil,
+        containment: :group,
+        observer: observer,
+        ack_barrier: false
+      })
+
     policy = profile.admission_policy
-    profile = %{profile | admission_policy: fn request, authority, access ->
-      send(observer, {:policy_entered, self(), request})
-      receive do :release_policy -> policy.(request, authority, access) end
-    end}
+
+    profile = %{
+      profile
+      | admission_policy: fn request, authority, access ->
+          send(observer, {:policy_entered, self(), request})
+
+          receive do
+            :release_policy -> policy.(request, authority, access)
+          end
+        end
+    }
+
     {:ok, endpoint} = Guest.start_link(profile, FakeCustody)
     assert :ok = Guest.await_ready(endpoint, 1000)
     {:ok, target, options} = Guest.context(endpoint)
     requirements = %Snakepit.Core.Requirements{isolation: :external}
-    opening = Task.async(fn -> Guest.open_scope(target, "owner",
-      Keyword.merge(options, budget_ms: 100, requirements: requirements)) end)
+
+    opening =
+      Task.async(fn ->
+        Guest.open_scope(
+          target,
+          "owner",
+          Keyword.merge(options, budget_ms: 100, requirements: requirements)
+        )
+      end)
+
     assert_receive {:policy_entered, policy_pid, proposed}, 1000
     assert proposed.requirements == requirements
     assert proposed.operation.namespace == "snakepit.resource"
@@ -541,7 +584,9 @@ defmodule Snakepit.RetirementTest do
         observer: self()
       }
 
-      {:ok, endpoint} = Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), AcquisitionBarrier)
+      {:ok, endpoint} =
+        Guest.start_link(Snakepit.Test.GuestFixture.profile(profile), AcquisitionBarrier)
+
       assert_receive {:acquisition_barrier, ^endpoint, ^cut, original}
       ready = Task.async(fn -> Guest.await_ready(endpoint, 1000) end)
       stopping = Task.async(fn -> Guest.stop(endpoint) end)

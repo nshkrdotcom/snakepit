@@ -1,8 +1,10 @@
 defmodule Contract.DirectTest do
   use ExUnit.Case, async: true
+
   defmodule LocalResource do
     defstruct [:domain, :epoch, :type_id, :token, :owner_lane, :release]
   end
+
   use ExUnitProperties
   import Contract.Client
   alias Snakepit.Core.{Outcome, Requirements, Value}
@@ -69,6 +71,7 @@ defmodule Contract.DirectTest do
       assert history(ctx.book) == Enum.reverse(expected)
       Agent.update(ctx.runs, &(&1 + 1))
     end
+
     assert Agent.get(ctx.runs, & &1) == 100
   end
 
@@ -96,6 +99,7 @@ defmodule Contract.DirectTest do
       assert history(ctx.book) == [{left, attempt, value}, {right, other.attempt_id, value}]
       Agent.update(ctx.runs, &(&1 + 1))
     end
+
     assert Agent.get(ctx.runs, & &1) == 20
   end
 

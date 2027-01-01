@@ -33,4 +33,4 @@ The current engineering delivery preserves executed Python evidence separately f
 
 All six Hex packages and both public neutral Cargo crates use candidate version `2.0.0`; Sub dependencies use `0.2.0`. Package creation alone is not package verification. Run the [prepublication coordinator](integration/contracts/qualification/packages/README.md) against exact artifact inputs. It verifies detached Cargo, Hex and Python consumers without requiring unpublished SDK registry availability, a temporary registry or live sibling source. Do not publish or push based on historical permissions.
 
-MIT; see [LICENSE](LICENSE).
+See the [MIT license](https://github.com/nshkrdotcom/snakepit/blob/main/LICENSE).

@@ -66,11 +66,13 @@ defmodule Snakepit.Custody do
 
   @doc false
   def failure(error, effect, pending, identity) do
-    reason = case error do
-      %Error{} = value -> value
-      code when is_atom(code) -> Error.new(code)
-      _ -> Error.new(:custody_failed)
-    end
+    reason =
+      case error do
+        %Error{} = value -> value
+        code when is_atom(code) -> Error.new(code)
+        _ -> Error.new(:custody_failed)
+      end
+
     %{reason: reason, effect: effect, pending: pending, identity: identity}
   end
 
@@ -78,18 +80,30 @@ defmodule Snakepit.Custody do
   def seal_identity(identity, provider, record) when is_map(identity) and is_map(record) do
     true = Snakepit.Core.Contract.id?(provider) and record["provider"] == provider
     bytes = Snakepit.Core.Frame.canonical_map_payload(record)
-    digest = :crypto.hash(:sha256, ["snakepit-custody/1", <<0, byte_size(bytes)::32>>, bytes])
+
+    digest =
+      :crypto.hash(:sha256, ["snakepit-custody/1", <<0, byte_size(bytes)::32>>, bytes])
       |> Base.encode16(case: :lower)
-    Map.merge(identity, %{original_identity: record, canonical_identity: bytes,
-      custody_ref: %{"provider" => provider, "identity_sha256" => digest}})
+
+    Map.merge(identity, %{
+      original_identity: record,
+      canonical_identity: bytes,
+      custody_ref: %{"provider" => provider, "identity_sha256" => digest}
+    })
   end
 
   @doc "Verify a provider's neutral immutable commitment without interpreting its record."
-  def committed?(%{custody_ref: %{"provider" => provider} = reference,
-                  original_identity: record, canonical_identity: bytes})
+  def committed?(%{
+        custody_ref: %{"provider" => provider} = reference,
+        original_identity: record,
+        canonical_identity: bytes
+      })
       when is_map(record) and is_binary(bytes) do
     sealed = seal_identity(%{}, provider, record)
     reference == sealed.custody_ref and bytes == sealed.canonical_identity
-  rescue _ -> false end
+  rescue
+    _ -> false
+  end
+
   def committed?(_), do: false
 end

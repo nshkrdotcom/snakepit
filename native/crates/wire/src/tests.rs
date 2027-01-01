@@ -41,13 +41,18 @@ fn error_budget_counts_nodes_keys_and_raw_bytes() {
         ["a",{"type":"bytes","value":{"offset":0,"length":8192}}],
         ["b",{"type":"bytes","value":{"offset":8192,"length":8192}}]]});
     assert!(encode(&failure(details), &vec![0; 16384]).is_err());
-    let details = json!({"type":"map","value":[["k",{"type":"bytes","value":{"offset":0,"length":16383}}]]});
+    let details =
+        json!({"type":"map","value":[["k",{"type":"bytes","value":{"offset":0,"length":16383}}]]});
     let message = failure(details);
     let raw = vec![0; 16383];
     let frame = encode(&message, &raw).unwrap();
     let (decoded, decoded_raw) = decode(&frame, true, None).unwrap();
     assert_eq!(
-        byte_slice(&decoded["body"]["error"]["details"]["value"][0][1], decoded_raw).unwrap(),
+        byte_slice(
+            &decoded["body"]["error"]["details"]["value"][0][1],
+            decoded_raw
+        )
+        .unwrap(),
         raw.as_slice()
     );
     assert_eq!(encode(&decoded, decoded_raw).unwrap(), frame);

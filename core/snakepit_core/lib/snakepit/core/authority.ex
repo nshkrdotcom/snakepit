@@ -143,8 +143,9 @@ defmodule Snakepit.Core.Authority do
 
   defp room(_, :attached, _, _), do: :ok
 
-  defp room(%{result: :handle}, handles, ids, limit) when map_size(handles) - length(ids) >= limit,
-    do: {:error, Error.new(:handle_capacity)}
+  defp room(%{result: :handle}, handles, ids, limit)
+       when map_size(handles) - length(ids) >= limit,
+       do: {:error, Error.new(:handle_capacity)}
 
   defp room(%{result: result}, _, _, _) when result in [:copy, :handle, :dynamic], do: :ok
   defp room(nil, _, _, _), do: :ok
@@ -155,8 +156,13 @@ defmodule Snakepit.Core.Authority do
   defp collect_handles(%Handle{} = handle, acc), do: [handle | acc]
   defp collect_handles(%Value.Extension{value: value}, acc), do: collect_handles(value, acc)
   defp collect_handles(%_{}, acc), do: acc
-  defp collect_handles(value, acc) when is_list(value), do: Enum.reduce(value, acc, &collect_handles/2)
-  defp collect_handles(value, acc) when is_map(value), do: Enum.reduce(value, acc, fn {_, child}, a -> collect_handles(child, a) end)
+
+  defp collect_handles(value, acc) when is_list(value),
+    do: Enum.reduce(value, acc, &collect_handles/2)
+
+  defp collect_handles(value, acc) when is_map(value),
+    do: Enum.reduce(value, acc, fn {_, child}, a -> collect_handles(child, a) end)
+
   defp collect_handles(_, acc), do: acc
 
   def grant(now, deadline, _) when deadline <= now, do: {:error, Error.new(:deadline_exceeded)}
