@@ -83,6 +83,13 @@ defmodule Snakepit.Managed.IntentTest do
     end
   end
 
+  test "recovery restores the transport from the pinned profile, independent of host name" do
+    saved = record()
+    assert {:ok, %{handle: %{mode: :local_independent}}} = Intent.anchor(saved)
+    remote = put_in(saved, ["anchor", "profile_id"], "worker")
+    assert {:ok, %{handle: %{mode: :remote_independent}}} = Intent.anchor(remote)
+  end
+
   @tag :tmp_dir
   test "exclusive record survives until matching synced proof and retirement", %{tmp_dir: dir} do
     path = Path.join(dir, "slot")

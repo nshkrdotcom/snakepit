@@ -141,7 +141,12 @@ defmodule Snakepit.Managed.Intent do
           namespace: raw(map["namespace_id"]),
           id: raw(map["session_id"]),
           incarnation: raw(map["generation"]),
-          host: map["host_id"]
+          host: map["host_id"],
+          mode:
+            if(map["profile_id"] == "local-explicit",
+              do: :local_independent,
+              else: :remote_independent
+            )
         },
         operation_id: raw(map["operation_id"]),
         digest: map["intent_sha256"],
