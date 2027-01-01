@@ -1,9 +1,6 @@
-import io
 import struct
 import unittest
-from unittest.mock import patch
 from snakepit_guest import MAGIC, decode, encode
-from snakepit_guest.driver import run
 
 
 def raw_pg3(body):
