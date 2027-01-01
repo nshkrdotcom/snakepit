@@ -178,6 +178,22 @@ defmodule Snakepit.Worker.Guest.HistoryTest do
     {state, event, active}
   end
 
+  test "a waiting caller sees carrier preparation failure before any custody acquisition" do
+    {starting, _} = step(%{base() | acquire: nil}, :start)
+    {waiting, _} = step(starting, {:ready, :caller})
+    token = waiting.carrier_preparation
+
+    {closed, effects} =
+      step(waiting, {:carrier_prepared, token, {:error, :carrier_preparation_failed}})
+
+    assert closed.phase == :closed
+
+    assert [{:reply, :caller, {:error, %{code: :carrier_preparation_failed}}}] =
+             Enum.filter(effects, &match?({:reply, :caller, _}, &1))
+
+    refute Enum.any?(effects, &match?({:begin, _, _}, &1))
+  end
+
   test "read ACK before scope confirmation never starts another frame" do
     alias Snakepit.Core.Scope
     fence = Fixture.fence()

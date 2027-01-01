@@ -181,12 +181,9 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp event(%{carrier_preparation: token} = s, {:carrier_prepared, token, _}) do
+    result = s.closure_result || {:error, Error.new(:carrier_preparation_failed)}
     s = %{s | carrier_preparation: nil}
-
-    closed(
-      forget_token(s, token),
-      s.closure_result || {:error, Error.new(:carrier_preparation_failed)}
-    )
+    closed(forget_token(s, token), result)
   end
 
   defp event(s, {:carrier_prepared, _, _}), do: s
@@ -1837,7 +1834,13 @@ defmodule Snakepit.Worker.Guest.State do
   end
 
   defp closed(s, result) do
-    s = settle_waiters(s, :endpoint_lost)
+    reason =
+      case result do
+        {:error, %Error{} = error} -> error
+        _ -> :endpoint_lost
+      end
+
+    s = settle_waiters(s, reason)
 
     if preparation_pending?(s) or s.carrier_preparation != nil or s.carrier_owned do
       # Native cessation cannot release the independent preparation worker's
@@ -1868,7 +1871,6 @@ defmodule Snakepit.Worker.Guest.State do
           result
       end
 
-    s = settle_waiters(s, :endpoint_lost)
     s = s |> cancel(s.startup_timer) |> cancel(if(s.cleanup_timer, do: elem(s.cleanup_timer, 0)))
     s = if s.lease, do: s |> cancel(s.lease.expiry) |> cancel(s.lease.renew_timer), else: s
 

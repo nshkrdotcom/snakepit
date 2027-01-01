@@ -137,6 +137,43 @@ defmodule Snakepit.CarrierTest do
     end
   end
 
+  @tag :tmp_dir
+  test "TLS 1.3 reserves a real listener before acquisition", %{tmp_dir: dir} do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    opts = :public_key.pkix_test_data(%{root: [], intermediates: [], peer: []})
+    {type, key} = opts[:key]
+    cert = Path.join(dir, "cert.pem")
+    private = Path.join(dir, "key.pem")
+    File.write!(cert, :public_key.pem_encode([{:Certificate, opts[:cert], :not_encrypted}]))
+    File.write!(private, :public_key.pem_encode([{type, key, :not_encrypted}]))
+
+    spec = %{
+      role: :accept,
+      bind_address: "127.0.0.1",
+      advertised_host: "127.0.0.1",
+      endpoint_host: nil,
+      port: 0,
+      peer_name: "guest.test",
+      credential_ref: "server",
+      trust_ref: "ca",
+      connect_timeout_ms: 5000,
+      handshake_timeout_ms: 5000
+    }
+
+    config = %{
+      credentials: %{"server" => %{certfile: cert, keyfile: private}},
+      trust: %{"ca" => %{cacertfile: cert}}
+    }
+
+    context = %{deadline: System.monotonic_time(:millisecond) + 5000, transport_config: config}
+
+    assert {:ok, state, {:inherited_bootstrap, %{carrier: %{"port" => port, "role" => "dial"}}}} =
+             TLS.open(spec, context)
+
+    assert port in 1..65535
+    assert :ok = Carrier.retire(TLS, state)
+  end
+
   test "TLS refuses application frames before its one acquired-peer bind" do
     ref = make_ref()
 

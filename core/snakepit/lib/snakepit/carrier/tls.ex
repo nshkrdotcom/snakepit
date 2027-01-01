@@ -115,7 +115,8 @@ defmodule Snakepit.Carrier.TLS do
         {:error, :tls_reservation_failed}
       end
     else
-      _ -> {:error, :tls_configuration_failed}
+      false -> {:error, :tls_configuration_failed}
+      {:error, _} = error -> error
     end
   end
 
@@ -139,7 +140,6 @@ defmodule Snakepit.Carrier.TLS do
         mode: :binary,
         packet: 4,
         packet_size: 32_768,
-        reuse_sessions: false,
         session_tickets: :disabled,
         max_handshake_size: 262_144,
         depth: 16,
