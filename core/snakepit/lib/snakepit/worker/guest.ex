@@ -3,7 +3,7 @@ defmodule Snakepit.Worker.Guest do
   use GenServer
   require Logger
   @behaviour Snakepit.Core.Executor
-  alias Snakepit.Core.{Contract, Error, Frame, Invocation, Outcome, Request, Target}
+  alias Snakepit.Core.{Contract, Error, Frame, GuestMessage, Invocation, Outcome, Request, Target}
 
   alias Snakepit.Core.{Admission, Authority, Catalog, GuestSession, Operation, Principal, Scope}
   alias Snakepit.{Carrier, Inbox}
@@ -100,7 +100,7 @@ defmodule Snakepit.Worker.Guest do
   defp submit(pid, inbox, r, reservation) do
     entered = now()
 
-    with :ok <- Request.ingress(r), true <- valid_ids?(r) do
+    with :ok <- Request.ingress(r), true <- GuestMessage.valid_trace?(r.trace) do
       at =
         if reservation,
           do: min(elem(reservation, 1), entered + r.budget_ms),
@@ -171,18 +171,6 @@ defmodule Snakepit.Worker.Guest do
     after
       max(0, deadline - now()) -> result
     end
-  end
-
-  defp valid_ids?(r) do
-    Contract.id?(r.request_id) and Contract.id?(r.attempt_id) and
-      Enum.all?(
-        [{r.trace.trace_id, 32}, {r.trace.span_id, 16}] ++
-          if(r.trace.parent_span_id, do: [{r.trace.parent_span_id, 16}], else: []),
-        fn {v, n} ->
-          is_binary(v) and byte_size(v) == n and v != String.duplicate("0", n) and
-            Regex.match?(~r/\A[a-f0-9]+\z/, v)
-        end
-      )
   end
 
   @impl GenServer

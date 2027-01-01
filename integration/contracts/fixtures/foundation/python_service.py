@@ -97,7 +97,10 @@ def main() -> None:
                 os.write(1, b"PEFX")
                 require(sys.stdin.buffer.read(1) == b"R")
             if name == "fail":
-                raise ValueError("selected actual foreign exception")
+                return {"type": "null"}, {
+                    "code": "foreign_error", "message": "selected foreign error",
+                    "details": {"type": "map", "value": []},
+                }
             if name == "invalid":
                 return object(), None
             return value, None

@@ -30,6 +30,10 @@ defmodule Foundation.ExternalTest do
     try do
       assert {:ok, endpoint} = S.endpoint(service)
       {:ok, token, ^endpoint, _} = Endpoint.subscribe(endpoint, self())
+      request = S.request("echo", "must not run")
+      invalid = put_in(request.trace.span_id, request.trace.trace_id)
+      assert %{status: :rejected, error: %{code: :invalid_correlation}} = Endpoint.invoke(endpoint, invalid)
+
       values = [nil, true, false, 17, Integer.pow(2, 128), "\u03bb", %Snakepit.Core.Value.Bytes{data: <<0, 255, 128>>}, [1, %{"nested" => "value"}]]
       for value <- values do
         request = S.request("echo", value)

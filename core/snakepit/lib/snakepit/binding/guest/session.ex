@@ -304,6 +304,9 @@ defmodule Snakepit.Binding.Guest.Session do
       not GuestSession.usable?(state.grant, now(), end_at) ->
         {:reply, {:error, :not_dispatched, Error.new(:grant_expired)}, state}
 
+      not GuestMessage.valid_trace?(request.trace) ->
+        {:reply, {:error, :not_dispatched, Error.new(:invalid_correlation)}, state}
+
       request.attempt_id == state.last_attempt ->
         {:reply, {:error, :not_dispatched, Error.new(:attempt_identity_reused)}, state}
 

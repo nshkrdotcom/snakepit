@@ -13,7 +13,7 @@ defmodule Snakepit.Qualification.Services do
   }
   @limit 65_536
   def now, do: System.monotonic_time(:millisecond)
-  def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+  def id(bytes \\ 16), do: Base.encode16(:crypto.strong_rand_bytes(bytes), case: :lower)
   def principal, do: %Principal{kind: :authenticated, subject: "foundation-controller"}
 
   def prepare(host, output) do
@@ -663,7 +663,7 @@ defmodule Snakepit.Qualification.Services do
     {program, args} =
       case language do
         :python ->
-          {ctx.python, ["-I", Path.join(ctx.root, "python_service.py"), path]}
+          {ctx.python, ["-I", "-B", Path.join(ctx.root, "python_service.py"), path]}
 
         :rust ->
           {if(Keyword.get(opts, :default, false), do: ctx.rust, else: ctx.rust_observed), [path]}
@@ -933,7 +933,7 @@ defmodule Snakepit.Qualification.Services do
     %Snakepit.Core.Request{
       request_id: id(),
       attempt_id: id(),
-      trace: %Snakepit.Core.Trace{trace_id: id(), span_id: id()},
+      trace: %Snakepit.Core.Trace{trace_id: id(), span_id: id(8)},
       budget_ms: budget,
       operation: %Snakepit.Core.Operation{
         namespace: "app.foundation/1",

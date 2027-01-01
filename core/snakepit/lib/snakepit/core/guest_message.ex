@@ -1,5 +1,5 @@
 defmodule Snakepit.Core.GuestMessage do
-  @moduledoc "Linked serial guest message projections."
+  @moduledoc "Serial guest message projections."
   alias Snakepit.Core.{Authority, Error, Outcome, Scope, Value}
 
   def value(value) do
@@ -124,8 +124,17 @@ defmodule Snakepit.Core.GuestMessage do
 
   def fence?(_), do: false
 
-  def nonce?(v),
-    do: is_binary(v) and Regex.match?(~r/\A[0-9a-f]{32}\z/, v) and v != String.duplicate("0", 32)
+  def valid_trace?(trace) do
+    nonce?(trace.trace_id) and nonzero_hex?(trace.span_id, 16) and
+      (is_nil(trace.parent_span_id) or nonzero_hex?(trace.parent_span_id, 16))
+  end
+
+  def nonce?(v), do: nonzero_hex?(v, 32)
+
+  defp nonzero_hex?(v, size),
+    do:
+      is_binary(v) and byte_size(v) == size and v != String.duplicate("0", size) and
+        Regex.match?(~r/\A[0-9a-f]+\z/, v)
 
   def digest?(v), do: is_binary(v) and Regex.match?(~r/\A[0-9a-f]{64}\z/, v)
   def custody_ref?(nil), do: true
