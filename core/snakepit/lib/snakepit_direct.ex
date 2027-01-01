@@ -26,7 +26,7 @@ defmodule Snakepit.Direct do
   def start_link(profile, %{provider: provider} = custody) do
     with :ok <- launch_profile(profile),
          :ok <- provider(provider, :launch, 2),
-         :ok <- channel(Map.get(profile, :channel, :stdio)) do
+         :ok <- channel(Map.get(profile, :channel, :stdio), profile.exe) do
       provider.launch(profile, Map.delete(custody, :provider))
     end
   end
@@ -131,12 +131,19 @@ defmodule Snakepit.Direct do
   defp text?(value),
     do: is_binary(value) and String.valid?(value) and not String.contains?(value, <<0>>)
 
-  defp channel(:stdio), do: :ok
+  defp channel(:stdio, _exe), do: :ok
 
-  defp channel(channel) do
+  defp channel(channel, exe) do
+    # Both local carriers authenticate a PID on this host. A target-selected
+    # executable has no local process identity to bind.
     case Snakepit.Carrier.resolve(channel) do
-      {:ok, _, _} -> :ok
-      {:error, _} -> {:error, Error.new(:invalid_channel)}
+      {:ok, module, _}
+      when is_binary(exe) or
+             module not in [Snakepit.Carrier.LocalSocket, Snakepit.Carrier.LocalPort] ->
+        :ok
+
+      _ ->
+        {:error, Error.new(:invalid_channel)}
     end
   end
 
