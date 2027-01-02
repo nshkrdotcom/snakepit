@@ -334,7 +334,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "snakepit-guest"
-version = "2.0.0"
+version = "0.15.0"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "snakepit-local"
-version = "1.0.0"
+version = "0.15.0"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "snakepit-wire"
-version = "2.0.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",

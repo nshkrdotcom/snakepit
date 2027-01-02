@@ -26,9 +26,10 @@ def installed(prefix):
     assert sys.version_info >= (3, 13), "required runtime is Python 3.13 or newer"
     root = Path(prefix).resolve()
     assert Path(sys.prefix).resolve() == root
-    for distribution, module in (("snakepit-guest", "snakepit_guest"), ("snakebridge-guest", "snakebridge_guest")):
+    for distribution, version in (("snakepit-guest", "0.15.0"), ("snakebridge-guest", "0.19.0")):
+        module = distribution.replace("-", "_")
         imported = __import__(module)
-        assert importlib.metadata.version(distribution) == "2.0.0"
+        assert importlib.metadata.version(distribution) == version
         assert Path(imported.__file__).resolve().is_relative_to(root), "checkout import refused"
     assert not any(".egg-link" in str(p) for p in root.rglob("*.egg-link"))
 

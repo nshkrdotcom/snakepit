@@ -13,9 +13,9 @@ defmodule Snakepit.MixProject do
         links: %{"Source" => "https://github.com/nshkrdotcom/snakepit/tree/main/core/snakepit"},
         files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "2.0.0",
+      version: "0.15.0",
       elixir: "~> 1.18",
-      deps: [dep(:snakepit_core, "2.0.0", "../snakepit_core")]
+      deps: [dep(:snakepit_core, "0.15.0", "../snakepit_core")]
     ]
   end
 

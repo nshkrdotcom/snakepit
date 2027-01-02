@@ -1,9 +1,7 @@
-# snakepit-guest 2.0.0
-
-**Release status:** unreleased, incomplete foundation candidate. Version 2.0.0 is a coordinated source identity, not source closure, publication or qualification.
+# snakepit-guest
 
 The provider-neutral synchronous guest SDK for Python 3.13 or newer implements
-PG3 codec version 3 and guest protocol version 4. Install only the approved wheel or source distribution produced by the coordinated prepublication transaction. The SDK never launches Sub.
+PG3 codec version 3 and guest protocol version 4. Build the wheel or source distribution from this checkout for development. The SDK never launches Sub.
 
 The application supplies an immutable `GuestDescriptor`, a trusted one-use
 `factory(SessionContext)` and an explicit `TransportConfig` to

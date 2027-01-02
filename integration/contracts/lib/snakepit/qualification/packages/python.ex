@@ -1,5 +1,6 @@
 defmodule Snakepit.Qualification.Packages.Python do
   @moduledoc false
+  import Snakepit.Qualification.Packages, only: [sdk_version: 1]
   alias Snakepit.Qualification.Packages.{Files, Command}
 
   defp python(root),
@@ -97,12 +98,14 @@ defmodule Snakepit.Qualification.Packages.Python do
         [wheel] = Path.wildcard(Path.join(dist, "*.whl"))
         info = package_info(ctx, builder, wheel, ctx.output)
 
-        unless info["name"] == p["name"] and info["version"] == "2.0.0" and
+        unless info["name"] == p["name"] and info["version"] == sdk_version(p["name"]) and
                  info["requires_python"] == ">=3.13",
                do: Files.fail("Python SDK metadata mismatch")
 
         expected_dependencies =
-          if p["name"] == "snakebridge-guest", do: ["snakepit-guest==2.0.0"], else: []
+          if p["name"] == "snakebridge-guest",
+            do: ["snakepit-guest==" <> sdk_version("snakepit-guest")],
+            else: []
 
         unless Enum.map(info["requirements"], &String.replace(&1, " ", "")) ==
                  expected_dependencies,
@@ -166,7 +169,7 @@ defmodule Snakepit.Qualification.Packages.Python do
 
     reqs =
       Enum.map(artifacts, fn a ->
-        a["name"] <> "==2.0.0 --hash=sha256:" <> a[field]["sha256"] <> "\n"
+        "#{a["name"]}==#{sdk_version(a["name"])} --hash=sha256:#{a[field]["sha256"]}\n"
       end)
 
     requirements = Path.join(ctx.output, label <> "-requirements.txt")

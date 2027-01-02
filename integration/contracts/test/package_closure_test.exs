@@ -96,7 +96,7 @@ defmodule Snakepit.PackageClosureTest do
       update_in(original, ["packages", "hex"], fn packages ->
         Enum.map(packages, fn p ->
           if p["name"] == "snakebridge",
-            do: put_in(p, ["requirements", "snakepit", "requirement"], "~> 2.0"),
+            do: put_in(p, ["requirements", "snakepit", "requirement"], "~> 0.15"),
             else: p
         end)
       end)
@@ -168,7 +168,7 @@ defmodule Snakepit.PackageClosureTest do
     [workspace.lints.rust]
     unsafe_code = "deny"
     [workspace.dependencies]
-    snakepit-wire = { version = "=2.0.0", path = "crates/wire", features = ["inherited"] }
+    snakepit-wire = { version = "=0.15.0", path = "crates/wire", features = ["inherited"] }
     """)
 
     source = Path.join(member, "Cargo.toml")
@@ -176,7 +176,7 @@ defmodule Snakepit.PackageClosureTest do
     File.write!(source, """
     [package]
     name = "snakepit-guest"
-    version = "2.0.0"
+    version = "0.15.0"
     edition.workspace = true
     license.workspace = true
     [lints]
@@ -188,7 +188,7 @@ defmodule Snakepit.PackageClosureTest do
     projected =
       Cargo.manifest(%{
         "name" => "snakepit-guest",
-        "version" => "2.0.0",
+        "version" => "0.15.0",
         "manifest_path" => source
       })
 
@@ -196,7 +196,7 @@ defmodule Snakepit.PackageClosureTest do
     assert parsed["package"]["edition"] == "2021"
     assert parsed["lints"]["rust"]["unsafe_code"] == "deny"
     assert parsed["dependencies"]["snakepit-wire"]["path"] == "../snakepit-wire"
-    assert parsed["dependencies"]["snakepit-wire"]["version"] == "=2.0.0"
+    assert parsed["dependencies"]["snakepit-wire"]["version"] == "=0.15.0"
     assert Enum.sort(parsed["dependencies"]["snakepit-wire"]["features"]) == ~w(inherited local)
     refute Map.has_key?(parsed, "workspace")
   end
@@ -204,7 +204,7 @@ defmodule Snakepit.PackageClosureTest do
   test "Cargo metadata comparison detects semantic edits which a copied-file count cannot detect" do
     base = %{
       "name" => "snakepit-wire",
-      "version" => "2.0.0",
+      "version" => "0.15.0",
       "edition" => "2021",
       "license" => "MIT",
       "features" => %{"tls" => ["dep:rustls"]},
@@ -232,17 +232,17 @@ defmodule Snakepit.PackageClosureTest do
     manifest = """
     [package]
     name = "snakebridge-guest"
-    version = "2.0.0"
+    version = "0.19.0"
     [dependencies]
-    snakepit-guest = { version = "=2.0.0", default-features = false }
+    snakepit-guest = { version = "=0.15.0", default-features = false }
     """
 
     assert :ok == Cargo.validate_normalized!(manifest, "snakebridge-guest")
 
     for suffix <- [
-          "\n[target.'cfg(windows)'.dependencies]\nsnakepit-wire = { version = '=2.0.0', path = '../wire' }\n",
+          "\n[target.'cfg(windows)'.dependencies]\nsnakepit-wire = { version = '=0.15.0', path = '../wire' }\n",
           "\n[build-dependencies]\nhelper = { version = '1', git = 'https://invalid.example/helper' }\n",
-          "\n[dev-dependencies]\nsnakepit-wire = { version = '^2.0.0' }\n"
+          "\n[dev-dependencies]\nsnakepit-wire = { version = '^0.15.0' }\n"
         ] do
       assert_raise ArgumentError, fn ->
         Cargo.validate_normalized!(manifest <> suffix, "snakebridge-guest")
@@ -296,20 +296,20 @@ defmodule Snakepit.PackageClosureTest do
   test "an override never hides a missing Hex requirement or incorrect optional flag" do
     package = %{
       "name" => "snakebridge",
-      "version" => "2.0.0",
+      "version" => "0.19.0",
       "requirements" => %{
-        "snakepit" => %{"requirement" => "2.0.0", "optional" => false}
+        "snakepit" => %{"requirement" => "0.15.0", "optional" => false}
       }
     }
 
     metadata = %{
       "name" => "snakebridge",
       "app" => "snakebridge",
-      "version" => "2.0.0",
+      "version" => "0.19.0",
       "licenses" => ["MIT"],
       "files" => ["README.md", "LICENSE", "lib/bridge.ex"],
       "requirements" => %{
-        "snakepit" => %{"app" => "snakepit", "requirement" => "2.0.0", "optional" => false}
+        "snakepit" => %{"app" => "snakepit", "requirement" => "0.15.0", "optional" => false}
       }
     }
 
@@ -318,7 +318,7 @@ defmodule Snakepit.PackageClosureTest do
     for bad <- [
           Map.put(metadata, "requirements", %{}),
           put_in(metadata, ["requirements", "snakepit", "optional"], true),
-          put_in(metadata, ["requirements", "snakepit", "requirement"], "~> 2.0")
+          put_in(metadata, ["requirements", "snakepit", "requirement"], "~> 0.15")
         ] do
       assert_raise ArgumentError, fn ->
         Hex.validate_metadata!(bad, package, ~w(snakepit snakebridge))
@@ -396,7 +396,7 @@ defmodule Snakepit.PackageClosureTest do
       File.write!(Path.join(root, "mix.exs"), """
       defmodule ReaderFixture.MixProject do
         use Mix.Project
-        def project, do: [app: :reader_fixture, version: "2.0.0", description: "Pinned artifact reader fixture",
+        def project, do: [app: :reader_fixture, version: "0.15.0", description: "Pinned artifact reader fixture",
           deps: [], package: [licenses: ["MIT"], links: %{"Source" => "https://example.invalid/fixture"},
           files: ["mix.exs", "README.md", "LICENSE", "bin/probe"], executables: #{inspect(if declared, do: ["bin/probe"], else: [])}]]
       end
@@ -428,7 +428,7 @@ defmodule Snakepit.PackageClosureTest do
       :ok =
         Hex.validate_metadata!(
           readback["metadata"],
-          %{"name" => "reader_fixture", "version" => "2.0.0", "requirements" => %{}},
+          %{"name" => "reader_fixture", "version" => "0.15.0", "requirements" => %{}},
           ["reader_fixture"]
         )
 
@@ -561,7 +561,7 @@ defmodule Snakepit.PackageClosureTest do
 
     manifest = %{
       "schema" => "sub.native/2",
-      "family_version" => "0.2.0",
+      "family_version" => "0.1.0",
       "protocol" => %{"major" => 3, "minor" => 0},
       "products" => products
     }

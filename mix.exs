@@ -4,7 +4,7 @@ defmodule Snakepit.Workspace.MixProject do
   def project do
     [
       app: :snakepit_workspace,
-      version: "2.0.0",
+      version: "0.15.0",
       elixir: "~> 1.18",
       elixirc_paths: [],
       deps: [{:blitz, "== 0.5.0", only: [:dev, :test], runtime: false}],

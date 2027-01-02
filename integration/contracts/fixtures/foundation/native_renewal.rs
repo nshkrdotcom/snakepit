@@ -129,7 +129,7 @@ impl Handler for Foreign {
             "target":target(),"pid":std::process::id(),"marker":marker,"fence":self.context.as_value()["fence"],
             "token":barrier["token"],"source_sha256":hash(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/bin/native_renewal.rs"))),
             "executable_sha256":hash(&fs::read(std::env::current_exe().expect("executable")).expect("actual executable")),
-            "config_sha256":self.config_hash,"sdk_version":"2.0.0","interpreter":Value::Null,"sdk_files":Value::Null});
+            "config_sha256":self.config_hash,"sdk_version":"0.15.0","interpreter":Value::Null,"sdk_files":Value::Null});
         let packet=serde_json::to_vec(&receipt).expect("receipt");assert!(packet.len()<=4096);
         let mut peer=TcpStream::connect_timeout(&SocketAddr::new(address,port),left(end)).expect("entered barrier");
         let mut bytes=(packet.len()as u32).to_be_bytes().to_vec();bytes.extend(packet);

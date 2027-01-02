@@ -96,7 +96,7 @@ def main():
     family, address = numeric_address(barrier["address"])
     require(config["target"] == target())
     distribution = importlib.metadata.distribution("snakepit-guest")
-    require(distribution.version == "2.0.0")
+    require(distribution.version == "0.15.0")
     import snakepit_guest
     require(Path(snakepit_guest.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()))
     descriptor = GuestDescriptor(**config["descriptor"])

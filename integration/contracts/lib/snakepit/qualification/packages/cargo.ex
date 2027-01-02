@@ -1,5 +1,6 @@
 defmodule Snakepit.Qualification.Packages.Cargo do
   @moduledoc false
+  import Snakepit.Qualification.Packages, only: [sdk_version: 1]
   alias Snakepit.Qualification.Packages.{Files, Command}
   @names ~w(snakepit-wire snakepit-guest snakebridge-guest)
   defp machine(ctx, args, directory) do
@@ -19,7 +20,7 @@ defmodule Snakepit.Qualification.Packages.Cargo do
   end
 
   def manifest(package) do
-    unless package["name"] in @names and package["version"] == "2.0.0",
+    unless package["name"] in @names and package["version"] == sdk_version(package["name"]),
       do: Files.fail("SDK identity mismatch")
 
     {:ok, original} = package["manifest_path"] |> Files.read() |> Toml.decode()
@@ -87,7 +88,7 @@ defmodule Snakepit.Qualification.Packages.Cargo do
             spec =
               cond do
                 actual_name in @names ->
-                  unless spec["version"] == "=2.0.0",
+                  unless spec["version"] == "=" <> sdk_version(actual_name),
                     do: Files.fail("SDK dependency must use exact version")
 
                   Map.put(spec, "path", "../" <> actual_name)
@@ -240,11 +241,12 @@ defmodule Snakepit.Qualification.Packages.Cargo do
 
     artifacts =
       Enum.map(@names, fn name ->
-        path = Path.join([build, "package", name <> "-2.0.0.crate"])
+        basename = name <> "-" <> sdk_version(name)
+        path = Path.join([build, "package", basename <> ".crate"])
         dest = Path.join([ctx.output, "extracted", "cargo", name])
         File.mkdir_p!(dest)
         entries = Files.extract_tar!(path, dest)
-        package_root = Path.join(dest, name <> "-2.0.0")
+        package_root = Path.join(dest, basename)
         normalized = Files.read(Path.join(package_root, "Cargo.toml"))
         validate_normalized!(normalized, name)
 
@@ -268,7 +270,8 @@ defmodule Snakepit.Qualification.Packages.Cargo do
   def validate_normalized!(bytes, name) when name in @names do
     {:ok, manifest} = Toml.decode(bytes)
 
-    unless manifest["package"]["name"] == name and manifest["package"]["version"] == "2.0.0" and
+    unless manifest["package"]["name"] == name and
+             manifest["package"]["version"] == sdk_version(name) and
              Enum.all?(~w(workspace patch replace), &(not Map.has_key?(manifest, &1))),
            do:
              Files.fail(
@@ -289,9 +292,10 @@ defmodule Snakepit.Qualification.Packages.Cargo do
                ),
              do: Files.fail("normalized Cargo dependency is not a registry-only declaration")
 
-      if (specification["package"] || dependency) in @names and
-           specification["version"] != "=2.0.0",
-         do: Files.fail("normalized Cargo SDK dependency changed the coordinated version")
+      actual_name = specification["package"] || dependency
+
+      if actual_name in @names and specification["version"] != "=" <> sdk_version(actual_name),
+        do: Files.fail("normalized Cargo SDK dependency changed its exact version")
     end
 
     :ok
@@ -311,8 +315,8 @@ defmodule Snakepit.Qualification.Packages.Cargo do
     sdk = Enum.filter(packages, &(&1["name"] in @names))
 
     unless Enum.sort(Enum.map(sdk, & &1["name"])) == Enum.sort(@names) and
-             Enum.all?(sdk, &(&1["version"] == "2.0.0")),
-           do: Files.fail("Cargo graph lacks the three coordinated resolved SDK identities")
+             Enum.all?(sdk, &(&1["version"] == sdk_version(&1["name"]))),
+           do: Files.fail("Cargo graph differs from the pinned SDK versions")
 
     if not tls? and
          Enum.any?(packages, &(&1["name"] in ~w(rustls tokio-rustls native-tls openssl))),
@@ -376,7 +380,7 @@ defmodule Snakepit.Qualification.Packages.Cargo do
 
     deps =
       Enum.map(@names, fn name ->
-        fields = [{"version", "=2.0.0"}]
+        fields = [{"version", "=" <> sdk_version(name)}]
 
         fields =
           if name == "snakepit-guest",
@@ -424,8 +428,9 @@ defmodule Snakepit.Qualification.Packages.Cargo do
 
         a = Enum.find(artifacts, &(&1["name"] == p["name"]))
 
-        unless Path.dirname(p["manifest_path"]) == a["root"] and p["version"] == "2.0.0",
-          do: Files.fail("SDK resolved outside verified artifact")
+        unless Path.dirname(p["manifest_path"]) == a["root"] and
+                 p["version"] == sdk_version(p["name"]),
+               do: Files.fail("SDK resolved outside verified artifact")
       else
         unless p["source"] != nil or Path.dirname(p["manifest_path"]) == root,
           do: Files.fail("undeclared Cargo source path")

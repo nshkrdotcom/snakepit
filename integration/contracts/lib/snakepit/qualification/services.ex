@@ -1,5 +1,6 @@
 defmodule Snakepit.Qualification.Services do
   @moduledoc "Actual fresh external SDK processes, consuming only verified extracted packages."
+  import Snakepit.Qualification.Packages, only: [sdk_version: 1]
   alias Snakepit.Qualification.Packages.{Files, Command}
   alias Snakepit.Core.{Admission, Error, GuestMessage, Principal}
   alias Snakepit.Worker.Endpoint
@@ -168,7 +169,7 @@ defmodule Snakepit.Qualification.Services do
     File.write!(requirements, [
       Enum.map(
         packages,
-        &(&1["name"] <> "==2.0.0 --hash=sha256:" <> &1["wheel"]["sha256"] <> "\n")
+        &"#{&1["name"]}==#{sdk_version(&1["name"])} --hash=sha256:#{&1["wheel"]["sha256"]}\n"
       ),
       Files.read(ctx.artifacts["runtime_requirements"]["path"])
     ])
@@ -245,9 +246,9 @@ defmodule Snakepit.Qualification.Services do
     publish = false
     [workspace]
     [dependencies]
-    snakepit-guest = { version = "=2.0.0", features = ["tls"] }
-    snakepit-wire = "=2.0.0"
-    snakebridge-guest = "=2.0.0"
+    snakepit-guest = { version = "=#{sdk_version("snakepit-guest")}", features = ["tls"] }
+    snakepit-wire = "=#{sdk_version("snakepit-wire")}"
+    snakebridge-guest = "=#{sdk_version("snakebridge-guest")}"
     serde_json = "1"
     serde = "1"
     sha2 = "0.10"
@@ -285,7 +286,7 @@ defmodule Snakepit.Qualification.Services do
     for p <- ctx.cargo do
       [resolved] = Enum.filter(metadata["packages"], &(&1["name"] == p["name"]))
 
-      unless resolved["version"] == "2.0.0" and resolved["source"] == nil and
+      unless resolved["version"] == sdk_version(p["name"]) and resolved["source"] == nil and
                Path.expand(resolved["manifest_path"]) == Path.join(p["root"], "Cargo.toml"),
              do: Files.fail("SDK consumer escaped verified extraction")
     end

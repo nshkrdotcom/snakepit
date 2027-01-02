@@ -15,12 +15,16 @@ defmodule Snakepit.Qualification.Packages do
     Native
   }
 
+  @versions %{"sub" => "0.1.0", "snakepit" => "0.15.0", "snakebridge" => "0.19.0"}
   @repositories ~w(sub snakepit snakebridge)
   @schema "snake.packages.inputs/1"
   @graphs ~w(neutral runtime-only direct independent both-providers pooled-independent remote-only external-service authoring)
   @consumer_graphs @graphs ++ ~w(cargo-local cargo-tls python-wheel python-sdist)
   @targets ~w(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc)
   @fixtures Path.expand("../../../qualification/packages", __DIR__)
+
+  def sdk_version("snakebridge-guest"), do: @versions["snakebridge"]
+  def sdk_version(name) when name in ~w(snakepit-guest snakepit-wire), do: @versions["snakepit"]
 
   def inputs(repositories, configuration, output) do
     repositories = Files.checked_root!(repositories)
@@ -167,20 +171,20 @@ defmodule Snakepit.Qualification.Packages do
     unless Enum.sort(Enum.map(i["graphs"], & &1["name"])) == Enum.sort(@graphs),
       do: Files.fail("required detached graph missing")
 
-    names = Enum.map(i["packages"]["hex"], & &1["name"])
-    unless length(Enum.uniq(names)) == 16, do: Files.fail("duplicate package ownership")
+    versions = Map.new(i["packages"]["hex"], &{&1["name"], &1["version"]})
+    unless map_size(versions) == 16, do: Files.fail("duplicate package ownership")
 
     for p <- i["packages"]["hex"] do
       Files.keys!(p, ~w(name repository source version requirements extra_sources))
 
       unless p["repository"] in @repositories and
-               p["version"] == if(p["repository"] == "sub", do: "0.2.0", else: "2.0.0"),
-             do: Files.fail("coordinated package version mismatch")
+               p["version"] == @versions[p["repository"]],
+             do: Files.fail("package version differs from its repository pin")
 
       Files.safe!(p["source"])
 
-      for {name, r} <- p["requirements"], name in names do
-        expected = if String.starts_with?(name, "sub"), do: "0.2.0", else: "2.0.0"
+      for {name, r} <- p["requirements"], Map.has_key?(versions, name) do
+        expected = Map.fetch!(versions, name)
 
         unless r["requirement"] in [expected, "== " <> expected] and is_boolean(r["optional"]),
           do: Files.fail("nonexact internal package requirement")

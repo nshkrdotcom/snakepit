@@ -14,8 +14,6 @@ Snakepit runs calls from Elixir against persistent guests. It decides whether a 
 
 Use [SnakeBridge](https://github.com/nshkrdotcom/snakebridge) to generate Python and Rust bindings. Use [Sub](https://github.com/nshkrdotcom/sub) when your application should own the native process. You can also attach to an existing guest service without acquiring permission to stop it.
 
-> **Unreleased source.** Use sibling checkouts of Snakepit `2.0.0`, SnakeBridge `2.0.0` and Sub `0.2.0` for development. The Hex and HexDocs badges refer to the earlier published API. See [development evidence](#development-evidence-through-january-1-2027) for the scope of the checks.
-
 Start with [Direct execution](guides/direct.md) to choose who launches the guest and how calls reach it. See [invocation and settlement](guides/execution.md) for handling lost replies and scoped resources.
 
 ## Architectural separation
@@ -90,6 +88,8 @@ The [qualification record](https://github.com/nshkrdotcom/docs/blob/main/snake-v
 
 ## Toolchains, verification, and detached packaging
 
+This checkout contains a breaking rewrite of the [published Snakepit API](https://hex.pm/packages/snakepit). Use sibling checkouts of `snakepit`, `snakebridge` and `sub` to work with the examples here.
+
 Pinned development toolchains: **Elixir 1.20.5**, **OTP 29.1.2**, **Rust 1.98.0**, and **Python 3.13+** across x86-64 Linux (GNU) and Windows (MSVC). A passing run on one host target never substitutes for execution on another.
 
 ```sh
@@ -105,7 +105,7 @@ mix test --include slow test/python_tls_test.exs
 mix test fixtures/foundation/tests/service_owner_test.exs --warnings-as-errors
 ```
 
-All six Hex packages and both public neutral Cargo crates use candidate version `2.0.0` (pairing with Sub `0.2.0`). Before any release, run the [artifact-only prepublication coordinator](integration/contracts/qualification/packages/README.md) to verify detached Cargo, Hex, and Python consumers without live sibling source paths or temporary registries.
+The [package coordinator](integration/contracts/qualification/packages/README.md) verifies extracted Cargo, Hex and Python packages without sibling source paths or temporary registries.
 
 ## Guides
 

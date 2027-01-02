@@ -458,7 +458,7 @@ defmodule Snakepit.Qualification.Packages.Hex do
 
   def validate_witness!(result, "remote-only") do
     Files.keys!(result, ~w(schema mode versions result qualification))
-    versions = Map.new(~w(sub sub_core sub_host sub_agent sub_ind_core), &{&1, "0.2.0"})
+    versions = Map.new(~w(sub sub_core sub_host sub_agent sub_ind_core), &{&1, "0.1.0"})
 
     unless result["schema"] == "sub.package-witness/1" and result["mode"] == "remote-only" and
              result["qualification"] == "actual-installed-consumer" and

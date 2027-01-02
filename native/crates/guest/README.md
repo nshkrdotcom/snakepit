@@ -1,8 +1,6 @@
-# snakepit-guest 2.0.0
+# snakepit-guest
 
-**Release status:** unreleased, incomplete foundation candidate. Version 2.0.0 is a coordinated source identity, not source closure, publication or qualification.
-
-Provider-neutral Snakepit PG3 codec 3 / guest protocol 4 SDK. The source release
+Provider-neutral Snakepit PG3 codec 3 / guest protocol 4 SDK. The crate
 requires Rust 1.98 and is built for Linux GNU and Windows MSVC on x86_64/aarch64.
 The workspace `contracts/frame-vectors.json` is the shared discriminating corpus.
 

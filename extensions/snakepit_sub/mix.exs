@@ -14,13 +14,13 @@ defmodule Snakepit.Sub.MixProject do
         },
         files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "2.0.0",
+      version: "0.15.0",
       elixir: ">= 1.18.0",
       deps: [
-        dep(:snakepit, "2.0.0", "../../core/snakepit"),
-        dep(:snakepit_core, "2.0.0", "../../core/snakepit_core"),
-        dep(:sub_core, "0.2.0", "../../../sub/core/sub_core"),
-        dep(:sub, "0.2.0", "../../../sub/apps/sub")
+        dep(:snakepit, "0.15.0", "../../core/snakepit"),
+        dep(:snakepit_core, "0.15.0", "../../core/snakepit_core"),
+        dep(:sub_core, "0.1.0", "../../../sub/core/sub_core"),
+        dep(:sub, "0.1.0", "../../../sub/apps/sub")
       ]
     ]
   end

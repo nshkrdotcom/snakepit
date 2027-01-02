@@ -17,7 +17,7 @@ defmodule Snakepit.Qualification.Packages.Native do
 
     document = Files.read_json(manifest["path"])
 
-    unless document["schema"] == "sub.native/2" and document["family_version"] == "0.2.0" and
+    unless document["schema"] == "sub.native/2" and document["family_version"] == "0.1.0" and
              document["protocol"] == %{"major" => 3, "minor" => 0},
            do: Files.fail("wrong prepared native bundle generation")
 

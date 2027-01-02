@@ -5,7 +5,7 @@
         "name": "sub_core",
         "repository": "sub",
         "source": "core/sub_core",
-        "version": "0.2.0",
+        "version": "0.1.0",
         "requirements": {
           "boundary": {
             "requirement": "~> 0.12",
@@ -22,10 +22,10 @@
         "name": "sub_host",
         "repository": "sub",
         "source": "core/sub_host",
-        "version": "0.2.0",
+        "version": "0.1.0",
         "requirements": {
           "sub_core": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "boundary": {
@@ -43,10 +43,10 @@
         "name": "sub_agent",
         "repository": "sub",
         "source": "core/sub_agent",
-        "version": "0.2.0",
+        "version": "0.1.0",
         "requirements": {
           "sub_core": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "boundary": {
@@ -64,10 +64,10 @@
         "name": "sub_ind_core",
         "repository": "sub",
         "source": "core/sub_ind_core",
-        "version": "0.2.0",
+        "version": "0.1.0",
         "requirements": {
           "sub_core": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "boundary": {
@@ -85,22 +85,22 @@
         "name": "sub",
         "repository": "sub",
         "source": "apps/sub",
-        "version": "0.2.0",
+        "version": "0.1.0",
         "requirements": {
           "sub_core": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "sub_host": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "sub_agent": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "sub_ind_core": {
-            "requirement": "== 0.2.0",
+            "requirement": "== 0.1.0",
             "optional": false
           },
           "boundary": {
@@ -163,7 +163,7 @@
         "name": "snakepit_core",
         "repository": "snakepit",
         "source": "core/snakepit_core",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {},
         "extra_sources": []
       },
@@ -171,10 +171,10 @@
         "name": "snakepit",
         "repository": "snakepit",
         "source": "core/snakepit",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           }
         },
@@ -184,10 +184,10 @@
         "name": "snakepit_pool",
         "repository": "snakepit",
         "source": "core/snakepit_pool",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           }
         },
@@ -197,18 +197,18 @@
         "name": "snakepit_runtime",
         "repository": "snakepit",
         "source": "core/snakepit_runtime",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakepit": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakepit_pool": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": true
           },
           "telemetry": {
@@ -222,22 +222,22 @@
         "name": "snakepit_sub",
         "repository": "snakepit",
         "source": "extensions/snakepit_sub",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {
           "snakepit": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "sub_core": {
-            "requirement": "0.2.0",
+            "requirement": "0.1.0",
             "optional": false
           },
           "sub": {
-            "requirement": "0.2.0",
+            "requirement": "0.1.0",
             "optional": false
           }
         },
@@ -247,22 +247,22 @@
         "name": "snakepit_sub_ind",
         "repository": "snakepit",
         "source": "extensions/snakepit_sub_ind",
-        "version": "2.0.0",
+        "version": "0.15.0",
         "requirements": {
           "snakepit": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "sub_core": {
-            "requirement": "0.2.0",
+            "requirement": "0.1.0",
             "optional": false
           },
           "sub_ind_core": {
-            "requirement": "0.2.0",
+            "requirement": "0.1.0",
             "optional": false
           }
         },
@@ -272,10 +272,10 @@
         "name": "snakebridge_runtime",
         "repository": "snakebridge",
         "source": "core/snakebridge_runtime",
-        "version": "2.0.0",
+        "version": "0.19.0",
         "requirements": {
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           }
         },
@@ -285,7 +285,7 @@
         "name": "snakebridge_compiler",
         "repository": "snakebridge",
         "source": "core/snakebridge_compiler",
-        "version": "2.0.0",
+        "version": "0.19.0",
         "requirements": {},
         "extra_sources": []
       },
@@ -293,7 +293,7 @@
         "name": "snakebridge_env",
         "repository": "snakebridge",
         "source": "tools/snakebridge_env",
-        "version": "2.0.0",
+        "version": "0.19.0",
         "requirements": {},
         "extra_sources": []
       },
@@ -301,14 +301,14 @@
         "name": "snakebridge_observer",
         "repository": "snakebridge",
         "source": "tools/snakebridge_observer",
-        "version": "2.0.0",
+        "version": "0.19.0",
         "requirements": {
           "snakebridge_env": {
-            "requirement": "2.0.0",
+            "requirement": "0.19.0",
             "optional": false
           },
           "snakebridge_compiler": {
-            "requirement": "2.0.0",
+            "requirement": "0.19.0",
             "optional": false
           }
         },
@@ -318,18 +318,18 @@
         "name": "snakebridge",
         "repository": "snakebridge",
         "source": "apps/snakebridge",
-        "version": "2.0.0",
+        "version": "0.19.0",
         "requirements": {
           "snakepit": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakepit_core": {
-            "requirement": "2.0.0",
+            "requirement": "0.15.0",
             "optional": false
           },
           "snakebridge_runtime": {
-            "requirement": "2.0.0",
+            "requirement": "0.19.0",
             "optional": false
           }
         },
@@ -346,13 +346,13 @@
         "name": "snakepit-guest",
         "repository": "snakepit",
         "source": "python",
-        "version": "2.0.0"
+        "version": "0.15.0"
       },
       {
         "name": "snakebridge-guest",
         "repository": "snakebridge",
         "source": "python",
-        "version": "2.0.0"
+        "version": "0.19.0"
       }
     ]
   },

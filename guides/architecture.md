@@ -1,7 +1,5 @@
 # Architecture and dependency boundaries
 
-> **Release status:** Unreleased `2.0.0` foundation source candidate. Version `2.0.0` identifies the coordinated protocol and package format across Snakepit, SnakeBridge, and Sub (`0.2.0`); it does not assert Hex publication or final broad release sign-off.
-
 The OTP workers depend on a pure core. Custody adapters depend on the worker contracts and the Sub packages. The diagram shows the main dependency paths. A host using the Independent adapter also supplies the local or remote client from `:sub`.
 
 ## Layer responsibilities

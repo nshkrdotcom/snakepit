@@ -1,8 +1,6 @@
 # Builds, artifacts and release status
 
-**Release status:** this is an unreleased, incomplete foundation source candidate. Version `2.0.0` identifies the coordinated source format; it does not assert publication, source closure or qualification.
-
-The source pins Elixir 1.20.5/OTP 29.1.2 and Rust 1.98.0; Python SDK metadata requires 3.13 or later. Public SDK/Hex candidates are 2.0.0. Private native helper identity is an independent version boundary. The selected native targets are GNU Linux and MSVC Windows for x86_64/aarch64.
+This workspace pins Elixir 1.20.5, OTP 29.1.2 and Rust 1.98.0. The Python SDK requires Python 3.13 or later. The package inventory records exact dependencies for each project independently. The selected native targets are GNU Linux and MSVC Windows for x86_64/aarch64.
 
 Locks and generated artifacts must come from their genuine producers. Do not manufacture checksums, signatures, seals or native programs. Existing incompatible lock bytes are preserved only under non-executable `evidence/regeneration`. Regenerate the real Cargo workspace lock and contracts Mix lock with the pinned toolchains, inspect exact dependency/feature changes and run the corresponding package and runtime gates. From `integration/contracts` run `mix snakepit.frames` to regenerate the PG3 corpus from `contracts/frame-source.json` and its Python source-package copy. Use `mix snakepit.frames --check` to check both byte for byte. Edit and review the guest schema directly in `contracts/pit-guest.schema.json`.
 

@@ -1,6 +1,4 @@
-# Snakepit Pool 2.0.0
-
-**Release status:** this is an unreleased, incomplete foundation source candidate. Version `2.0.0` identifies the coordinated source format; it does not assert publication, source closure or qualification.
+# Snakepit Pool
 
 Explicit bounded scheduling over selected members. Eligibility is advisory; checkout reserves capacity for the original caller, which submits to final execution authority. Unknown dispatch never triggers transparent replay. Withdrawal, caller death and a replacement member do not erase original physical cleanup obligations.
 

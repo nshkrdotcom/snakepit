@@ -12,7 +12,7 @@ defmodule SnakepitCore.MixProject do
         },
         files: ~w(lib mix.exs README.md LICENSE)
       ],
-      version: "2.0.0",
+      version: "0.15.0",
       elixir: "~> 1.18",
       deps: []
     ]

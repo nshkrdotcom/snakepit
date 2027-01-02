@@ -92,7 +92,7 @@ retirement syncs matching local proof, forgets the local SubInd handle and
 registration, and only then removes the local intent. Forgetting that handle
 closes its local binding; the native terminal catalog record remains available
 until explicit native namespace retirement. Reclaim requires a matching portable anchor and lease from authorized
-inspection. Use matching Sub controller and agent builds at the [coordinated source candidate](../README.md).
+inspection. Use matching builds of the Sub controller and agent.
 Fence the previous controller before recovery. A locked live attachment
 requires takeover at the observed epoch and cleanup of the original session.
 

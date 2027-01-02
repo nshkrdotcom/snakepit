@@ -23,7 +23,7 @@ defmodule Snakepit.Qualification.Packages.Runner do
     File.write!(Path.join(root, "mix.exs"), """
     defmodule Snakepit.PackageCoordinator.MixProject do
       use Mix.Project
-      def project, do: [app: :snakepit_package_coordinator, version: "2.0.0", elixir: "~> 1.18",
+      def project, do: [app: :snakepit_package_coordinator, version: "0.15.0", elixir: "~> 1.18",
         deps: [{:toml, "0.7.0", runtime: false}]]
       def application, do: [extra_applications: [:crypto]]
     end

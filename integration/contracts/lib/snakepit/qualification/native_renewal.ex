@@ -502,7 +502,7 @@ defmodule Snakepit.Qualification.NativeRenewal do
             entered["source_sha256"] == expected_source and
             entered["executable_sha256"] == expected_exe and
             entered["config_sha256"] == Files.sha(config_raw) and
-            entered["sdk_version"] == "2.0.0" and
+            entered["sdk_version"] == "0.15.0" and
             entered["sdk_files"] == sdk and is_integer(entered["pid"]) and entered["pid"] > 0 and
             GuestMessage.fence?(entered["fence"]) and entered["fence"]["worker_id"] == worker,
           "actual entered foreign receipt does not match its approved source/SDK/process/attempt"
