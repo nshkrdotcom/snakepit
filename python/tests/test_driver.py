@@ -1,7 +1,6 @@
-import copy
 import unittest
 from unittest.mock import patch
-from snakepit_guest import decode, encode
+from snakepit_guest import decode
 from snakepit_guest.context import Complete, Unresolved, Refused, cleanup_result
 from snakepit_guest.driver import run, _Owned, _normal_error
 from support import DESCRIPTOR, CONFIG, FENCE, hello, packet, invocation, Handler, MemoryIO
