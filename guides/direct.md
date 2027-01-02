@@ -1,18 +1,44 @@
-# Direct execution
+# Direct execution and carrier selection
 
-`Snakepit.Direct.start_link(profile, custody)` selects an explicit provider. `profile` supplies the reviewed Catalog, release/deployment digests, static handler descriptor, authenticated session-principal policy, arguments, environment, interaction and channel. `custody` names the provider and native route or original intent owner. It is not inferred from the channel.
+`Snakepit.Direct.start_link(profile, custody)` starts a single persistent worker with explicit execution policy and explicit process custody. Neither `custody` nor authentication policy is ever guessed from a socket path or channel atom.
 
-`Direct.context(pid)` returns the original target, executor and bounded inlet options. The same context remains tied to one workload incarnation. `Direct.member(pid)` supplies scheduling metadata; Pool still rechecks the final authority at dispatch. Runtime composition can select one worker or an explicit pool.
+## Profile and custody inputs
 
-The default channel is `:stdio`. A selected local channel is `:local` on supported Linux socket ABIs or `{:local, absolute_helper_path}` for a native helper. Application TLS is `{:carrier, Snakepit.Carrier.TLS, closed_route_map}` with explicit transport credentials/trust references. Preparation reserves the carrier before acquisition; binding pins the acquired peer afterwards. A prepared listener must not publish a ready frame before acquired-peer binding.
+- **`profile`:** Supplies the reviewed `Catalog`, release and deployment digests, static guest handler descriptor, authenticated session-principal policy, argv/environment overrides, interaction mode (`:managed`, `:custody_only`, or `:hybrid`), and application `:channel`.
+- **`custody`** is a map. For local Direct use `%{provider: Snakepit.Sub.Binding}`. Remote Direct adds `:client`, `:namespace`, `:profile` and `:containment`. Independent uses `Snakepit.Sub.Independent` with the selected `SubInd` client, namespace, absolute record path, containment and, for remote execution, the approved profile.
 
-For verified Local Direct managed stdio only, the installed guest transport may select `qualified_linked_custody: true`. Independent and Remote Direct installations use a separate managed grant; local/TLS conversations use fixed finite grants. Copying a Local Direct permission into another installation is invalid. Native Direct CHALLENGE/PING ownership belongs to Sub and does not become an Independent renewal lease.
+For a prepared local profile, start the guest and wait for readiness before requesting its context:
 
-An external PG3 service is installed through `Snakepit.Binding.Guest` behind Endpoint, with an explicit authenticated principal and host admission policy. Its SDK factory runs after authentication. It does not create Sub handles or grant Endpoint external process control.
+```elixir
+{:ok, pid} = Snakepit.Direct.start_link(profile, %{provider: Snakepit.Sub.Binding})
+:ok = Snakepit.Direct.await_ready(pid, 10_000)
+{:ok, target, executor, options} = Snakepit.Direct.context(pid)
+```
 
-The complete twelve-configuration linked matrix and target-native renewal joins are still ordinary implementation/qualification work in this candidate. See [verification](verification.md); no unsupported result counts as a positive cell.
+Keep the PID for `Snakepit.Direct.stop/1` and inspect its cleanup receipt. Use `Snakepit.Direct.member/1` to supply a ready member to a pool. The worker checks admission again on every dispatch.
 
-For a directly started attached Guest, call `Snakepit.Worker.Endpoint.prepare_options/1`
-once in the stable host. Retain that value across restarts. A child specification
-performs this step for supervised workers. The prepared capability fixes the
-authority and worker. Replacing it cannot reconcile an old connection.
+## Selecting an application carrier
+
+| `:channel` configuration | Wire mechanism | Grant & bootstrap discipline |
+| --- | --- | --- |
+| `:stdio` (default) | PG3 over Sub-managed stdin and stdout. Requires `interaction: :managed`. | Local Direct uses a linked session. Independent and Remote Direct use managed leases. |
+| `:local` | Linux abstract Unix socket using OTP `:socket` and `SO_PEERCRED`. | Requires a supported local Linux host and an authenticated local peer. |
+| `{:local, helper_path}` | Explicit native relay for a Windows named pipe or a Linux Unix socket. | Both local carriers verify the acquired guest's PID. Remote launch refuses either form before acquisition. |
+| `{:carrier, Snakepit.Carrier.TLS, route_map}` | Mutual TLS 1.3 with resumption tickets disabled. | Configure numeric routing and certificate identity separately. The application connection is independent of Sub's agent connection. |
+
+For IPC and TLS, choose `interaction: :custody_only` to disable managed streams or `:hybrid` to capture diagnostics. Both use a fixed application grant. In hybrid mode Snakepit drains stderr. Unexpected stdout is a protocol error. Neither mode grants a new controller access to the old guest conversation.
+
+The SDK's `qualified_linked_custody` setting belongs to a verified Local Direct managed stdio installation. It is not a `Snakepit.Direct.start_link/2` profile key.
+
+## Attached external services (without Sub)
+
+To talk to an independently operated Python or Rust PG3 service whose process lifetime belongs to another system (systemd, Kubernetes, or an external orchestrator), install `Snakepit.Binding.Guest` behind `Snakepit.Worker.Endpoint`:
+
+1. Call `Snakepit.Worker.Endpoint.prepare_options/1` once in the stable supervising host and retain that prepared value across child restarts (standard child specs handle this automatically).
+2. Configure the explicit authenticated principal and host admission policy.
+3. The foreign SDK validates its static `Descriptor` and runs `factory(SessionContext)` only after mutual TLS authentication succeeds.
+4. `Endpoint` acquires zero Sub handles and claims zero authority to stop or signal the external OS process when the conversation closes.
+
+## Development matrix status (through January 1, 2027)
+
+All twelve custody and interaction configurations (`Direct`/`Independent` x `Local`/`Remote` x `Managed`/`Custody-only`/`Hybrid`) have been executed in development with both Python and Rust guests across x86-64 WSL Linux and development-signed Windows (48 combinations, plus all 20 direct cross-host mTLS follow-ups without loopback relays), alongside standalone attached mTLS SDK services without Sub. See [`verification.md`](verification.md) and the shared [qualification record](https://github.com/nshkrdotcom/docs/blob/main/snake-v2-architecture/qualification.md) for exact commit pins and remaining pre-release gates.
